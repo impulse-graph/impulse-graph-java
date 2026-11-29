@@ -450,7 +450,7 @@ public final class CypherCompiler {
 			return false;
 		}
 		int attrIdx = ld.getAttributeIndex(pred.field());
-		return attrIdx >= 0 && gs.hasSecondaryIndex(ld.domainId(), attrIdx);
+		return attrIdx >= 0 && gs.hasRangeSecondaryIndex(ld.domainId(), attrIdx);
 	}
 
 	private static boolean isConstantScalarLiteral(String raw) {

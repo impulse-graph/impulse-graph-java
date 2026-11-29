@@ -352,7 +352,8 @@ public final class DefaultSnapshotBuilder {
 	private static byte[] buildPermutationPayload(byte typeCode, int n, byte[] data, byte[] validity) {
 		int baseType = typeCode & 0x7F;
 		boolean nullable = (typeCode & 0x80) != 0;
-		if (baseType != 0x03 && baseType != 0x04 && baseType != 0x06 && baseType != 0x07 && baseType != 0x15) {
+		if (baseType != 0x03 && baseType != 0x04 && baseType != 0x06 && baseType != 0x07 && baseType != 0x08
+				&& baseType != 0x09 && baseType != 0x15) {
 			throw new IllegalArgumentException(
 					"Permutation unsupported for attribute base type 0x" + Integer.toHexString(baseType));
 		}
@@ -384,6 +385,21 @@ public final class DefaultSnapshotBuilder {
 				long xa = (baseType == 0x03) ? src.getInt(a * 4) : src.getLong(a * 8);
 				long xb = (baseType == 0x03) ? src.getInt(b * 4) : src.getLong(b * 8);
 				int cmp = Long.compare(xa, xb);
+				return cmp != 0 ? cmp : Integer.compare(a, b);
+			});
+		} else if (baseType == 0x08 || baseType == 0x09) {
+			Arrays.sort(perm, (a, b) -> {
+				boolean va = isBitValid(validity, nullable, a);
+				boolean vb = isBitValid(validity, nullable, b);
+				if (va != vb) {
+					return va ? -1 : 1; // NULLs sort deterministically last
+				}
+				if (!va) {
+					return Integer.compare(a, b);
+				}
+				long xa = src.getLong(a * 8);
+				long xb = src.getLong(b * 8);
+				int cmp = Long.compareUnsigned(xa, xb);
 				return cmp != 0 ? cmp : Integer.compare(a, b);
 			});
 		} else {

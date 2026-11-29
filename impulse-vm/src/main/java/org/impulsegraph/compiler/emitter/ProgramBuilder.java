@@ -289,6 +289,13 @@ public final class ProgramBuilder {
 		return out;
 	}
 
+	public void replaceWords(long[] newWords) {
+		words.clear();
+		for (long w : newWords) {
+			words.add(w);
+		}
+	}
+
 	public ImpulseImpbContainer buildImpb(int maxCallDepth, int entryPc, int requiredDomains) {
 		return ImpulseImpbContainer.encode(toWordArray(), constPool, maxCallDepth, entryPc, requiredDomains);
 	}
