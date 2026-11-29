@@ -3127,7 +3127,8 @@ public final class ImpScmCompiler {
 		ctx.b.emit(ImpulseIsaTables.OP_HALT, ImpulseIsaTables.SUBOP_HALT_OK, 0, 0, 0, 0, 0, 0);
 
 		if (enableOptimizations) {
-			ctx.b.replaceWords(eliminateDeadCode(ctx.b.toWordArray()));
+			long[] optWords = deduplicateStraightLine(ctx.b.toWordArray());
+			ctx.b.replaceWords(eliminateDeadCode(optWords));
 		}
 
 		int reqDoms = (snapshot != null && snapshot.getDomainNames() != null) ? snapshot.getDomainNames().size() : 0;
@@ -3139,6 +3140,931 @@ public final class ImpScmCompiler {
 		return new CompileResult(container, ctx.paramMap, ctx.outputNames, List.copyOf(ctx.outputSchema));
 	}
 
+	private record ConstKey(int subop, int imm16Lo, int imm16Hi, boolean hasExt, long extWord) {
+	}
+
+	private record ColKey(int subop, int imm16Lo, int imm16Hi) {
+	}
+
+	/**
+	 * Post-lowering forward straight-line Common Subexpression Elimination (CSE)
+	 * and peephole deduplication pass over {@code impOps} v0.11 bytecode:
+	 * <ol>
+	 * <li>Deduplicates identical {@code OP_LOAD_CONST} scalar loads across
+	 * {@code R0..R15} with alias-based source-operand rewriting.</li>
+	 * <li>Deduplicates identical {@code OP_LOAD_COLUMN} vector column loads across
+	 * {@code V0..V15} with alias-based source-operand rewriting.</li>
+	 * <li>Eliminates redundant self-moves ({@code OP_MOV} copy with
+	 * {@code dst == s1}).</li>
+	 * </ol>
+	 * Safely bails out unchanged on any program containing control-flow jumps,
+	 * calls, morsel blocks, stack spills, or unknown opcodes.
+	 */
+	static long[] deduplicateStraightLine(long[] words) {
+		if (words.length == 0) {
+			return words;
+		}
+		// 1. Parse instruction spans, verify straight-line known opcodes, record write
+		// targets, and pre-scan in-place accumulator targets.
+		int[] starts = new int[words.length];
+		int[] lens = new int[words.length];
+		int[] writeBank = new int[words.length];
+		int[] writeReg = new int[words.length];
+		int[] readRMask = new int[words.length];
+		int[] readVMask = new int[words.length];
+		boolean[] isRawSelfMove = new boolean[words.length];
+		int accumRMask = 0;
+		int accumVMask = 0;
+		int nInsns = 0;
+
+		for (int i = 0; i < words.length;) {
+			long w = words[i];
+			int op = (int) (w & 0xFFL);
+			int subop = (int) ((w >>> 8) & 0x0FL);
+			int flags = (int) ((w >>> 12) & 0x0FL);
+			int s1 = (int) ((w >>> 16) & 0x0FL);
+			int dst = (int) ((w >>> 20) & 0x0FL);
+			boolean hasExt = (flags & ImpulseIsaTables.FLAG_EXTENDED) != 0;
+			if (hasExt && i + 1 >= words.length) {
+				return words;
+			}
+			int len = hasExt ? 2 : 1;
+			if (isDceBailoutOp(op)) {
+				return words;
+			}
+			if (op == ImpulseIsaTables.OP_ASSERT
+					&& (subop == ImpulseIsaTables.SUBOP_ASSERT_ZF_SET || subop == ImpulseIsaTables.SUBOP_ASSERT_ZF_CLEAR
+							|| subop == ImpulseIsaTables.SUBOP_ASSERT_ST_SET)) {
+				return words;
+			}
+			int wBank;
+			if (isSideEffectRootOp(op, subop)) {
+				wBank = (op == ImpulseIsaTables.OP_STABLE_CHECK && subop == ImpulseIsaTables.SUBOP_STABLE_CHECK_VEC_L1)
+						? 0
+						: -1;
+			} else {
+				wBank = pureDstBank(op, subop);
+				if (wBank < 0) {
+					return words;
+				}
+			}
+			if (wBank == 0 && (flags & ImpulseIsaTables.FLAG_ACCUM) != 0) {
+				accumRMask |= (1 << dst);
+			} else if (wBank == 2 && ((flags & ImpulseIsaTables.FLAG_ACCUM) != 0
+					|| (op == ImpulseIsaTables.OP_VEC_POINT && subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_SET))) {
+				accumVMask |= (1 << dst);
+			}
+			int packedReads = readRVMasks(w);
+			starts[nInsns] = i;
+			lens[nInsns] = len;
+			writeBank[nInsns] = wBank;
+			writeReg[nInsns] = dst;
+			readRMask[nInsns] = packedReads & 0xFFFF;
+			readVMask[nInsns] = (packedReads >>> 16) & 0xFFFF;
+			isRawSelfMove[nInsns] = (op == ImpulseIsaTables.OP_MOV && (subop == ImpulseIsaTables.SUBOP_MOV_R
+					|| subop == ImpulseIsaTables.SUBOP_MOV_F || subop == ImpulseIsaTables.SUBOP_MOV_V) && flags == 0
+					&& dst == s1);
+			nInsns++;
+			i += len;
+		}
+
+		// 2. Forward single pass with alias rewriting, self-move removal, and CSE.
+		int[] aliasR = new int[16];
+		int[] aliasV = new int[16];
+		Arrays.fill(aliasR, -1);
+		Arrays.fill(aliasV, -1);
+		ConstKey[] constVals = new ConstKey[16];
+		ColKey[] colVals = new ColKey[16];
+
+		long[] out = new long[words.length];
+		int outPos = 0;
+		boolean changed = false;
+
+		for (int idx = 0; idx < nInsns; idx++) {
+			int start = starts[idx];
+			int len = lens[idx];
+			long w = words[start];
+			int op = (int) (w & 0xFFL);
+			int subop = (int) ((w >>> 8) & 0x0FL);
+			int flags = (int) ((w >>> 12) & 0x0FL);
+			int dst = (int) ((w >>> 20) & 0x0FL);
+
+			// Rewrite read-only source R and V operands through active aliases.
+			long rw = rewriteSourceOperands(w, aliasR, aliasV);
+			if (rw != w) {
+				w = rw;
+				changed = true;
+			}
+
+			// Peephole: redundant self-move elimination (copy with dst == s1).
+			if (op == ImpulseIsaTables.OP_MOV && (subop == ImpulseIsaTables.SUBOP_MOV_R
+					|| subop == ImpulseIsaTables.SUBOP_MOV_F || subop == ImpulseIsaTables.SUBOP_MOV_V) && flags == 0) {
+				int s1 = (int) ((w >>> 16) & 0x0FL);
+				if (dst == s1) {
+					changed = true;
+					continue;
+				}
+			}
+
+			// CSE: OP_LOAD_CONST
+			if (op == ImpulseIsaTables.OP_LOAD_CONST && (flags == 0 || flags == ImpulseIsaTables.FLAG_EXTENDED)
+					&& ((accumRMask & (1 << dst)) == 0)) {
+				boolean hasExt = (flags & ImpulseIsaTables.FLAG_EXTENDED) != 0 && len == 2;
+				long extWord = hasExt ? words[start + 1] : 0L;
+				int immLo = (int) ((w >>> 32) & 0xFFFFL);
+				int immHi = (int) ((w >>> 48) & 0xFFFFL);
+				ConstKey key = new ConstKey(subop, immLo, immHi, hasExt, extWord);
+
+				int existing = -1;
+				if (key.equals(constVals[dst])) {
+					existing = dst;
+				} else {
+					for (int r = 0; r < 16; r++) {
+						if (key.equals(constVals[r])
+								&& isAliasSafe(idx, 0, dst, r, writeBank, writeReg, readRMask, isRawSelfMove, nInsns)) {
+							existing = r;
+							break;
+						}
+					}
+				}
+				if (existing >= 0) {
+					if (existing != dst) {
+						invalidateBankReg(dst, constVals, aliasR);
+						aliasR[dst] = existing;
+					}
+					changed = true;
+					continue;
+				}
+				// Keep instruction and record key in dst
+				out[outPos++] = w;
+				if (len == 2) {
+					out[outPos++] = words[start + 1];
+				}
+				invalidateBankReg(dst, constVals, aliasR);
+				constVals[dst] = key;
+				continue;
+			}
+
+			// CSE: OP_LOAD_COLUMN
+			if (op == ImpulseIsaTables.OP_LOAD_COLUMN && flags == 0 && ((accumVMask & (1 << dst)) == 0)) {
+				int immLo = (int) ((w >>> 32) & 0xFFFFL);
+				int immHi = (int) ((w >>> 48) & 0xFFFFL);
+				ColKey key = new ColKey(subop, immLo, immHi);
+
+				int existing = -1;
+				if (key.equals(colVals[dst])) {
+					existing = dst;
+				} else {
+					for (int v = 0; v < 16; v++) {
+						if (key.equals(colVals[v])
+								&& isAliasSafe(idx, 2, dst, v, writeBank, writeReg, readVMask, isRawSelfMove, nInsns)) {
+							existing = v;
+							break;
+						}
+					}
+				}
+				if (existing >= 0) {
+					if (existing != dst) {
+						invalidateBankReg(dst, colVals, aliasV);
+						aliasV[dst] = existing;
+					}
+					changed = true;
+					continue;
+				}
+				// Keep instruction and record key in dst
+				out[outPos++] = w;
+				if (len == 2) {
+					out[outPos++] = words[start + 1];
+				}
+				invalidateBankReg(dst, colVals, aliasV);
+				colVals[dst] = key;
+				continue;
+			}
+
+			// Emit kept instruction
+			out[outPos++] = w;
+			if (len == 2) {
+				out[outPos++] = words[start + 1];
+			}
+
+			// Invalidate written R or V register
+			int wBank = writeBank[idx];
+			if (wBank == 0) {
+				invalidateBankReg(dst, constVals, aliasR);
+			} else if (wBank == 2) {
+				invalidateBankReg(dst, colVals, aliasV);
+			}
+		}
+
+		if (!changed) {
+			return words;
+		}
+		return Arrays.copyOf(out, outPos);
+	}
+
+	private static boolean isSideEffectRootOp(int op, int subop) {
+		return switch (op) {
+			case ImpulseIsaTables.OP_HALT, ImpulseIsaTables.OP_NOP, ImpulseIsaTables.OP_TRAP, ImpulseIsaTables.OP_THROW,
+					ImpulseIsaTables.OP_SET_MAX_DOP, ImpulseIsaTables.OP_ASSERT, ImpulseIsaTables.OP_STABLE_CHECK,
+					ImpulseIsaTables.OP_COLLECT ->
+				true;
+			case ImpulseIsaTables.OP_VEC_3VL_OP -> subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_ASSERT_FINITE;
+			default -> false;
+		};
+	}
+
+	private static <T> void invalidateBankReg(int reg, T[] vals, int[] alias) {
+		vals[reg] = null;
+		alias[reg] = -1;
+		for (int k = 0; k < 16; k++) {
+			if (alias[k] == reg) {
+				alias[k] = -1;
+			}
+		}
+	}
+
+	/**
+	 * Verifies that aliasing {@code dst -> existing} in {@code bank} is sound:
+	 * {@code dst} must not be read after {@code existing} is overwritten (before
+	 * {@code dst} is redefined or the end of the straight-line program).
+	 */
+	private static boolean isAliasSafe(int idx, int bank, int dst, int existing, int[] writeBank, int[] writeReg,
+			int[] readMask, boolean[] isRawSelfMove, int nInsns) {
+		if (existing == dst) {
+			return true;
+		}
+		int dstBit = 1 << dst;
+		boolean existingClobbered = false;
+		for (int j = idx + 1; j < nInsns; j++) {
+			if (isRawSelfMove[j]) {
+				continue;
+			}
+			if (existingClobbered && (readMask[j] & dstBit) != 0) {
+				return false;
+			}
+			if (writeBank[j] == bank) {
+				if (writeReg[j] == dst) {
+					return true;
+				}
+				if (writeReg[j] == existing) {
+					existingClobbered = true;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Returns a packed 32-bit mask of source registers read by instruction word
+	 * {@code w}: bits {@code 0..15} are {@code R0..R15} and bits {@code 16..31} are
+	 * {@code V0..V15}.
+	 */
+	private static int readRVMasks(long w) {
+		int op = (int) (w & 0xFFL);
+		int subop = (int) ((w >>> 8) & 0x0FL);
+		int flags = (int) ((w >>> 12) & 0x0FL);
+		int s1 = (int) ((w >>> 16) & 0x0FL);
+		int s3 = (int) ((w >>> 24) & 0x0FL);
+		int s2 = (int) ((w >>> 28) & 0x0FL);
+		boolean scalarRhs = (flags & ImpulseIsaTables.FLAG_SCALAR_RHS) != 0;
+		int rMask = 0;
+		int vMask = 0;
+
+		switch (op) {
+			case ImpulseIsaTables.OP_HALT, ImpulseIsaTables.OP_NOP, ImpulseIsaTables.OP_TRAP,
+					ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.OP_LOAD_CONST_POOL, ImpulseIsaTables.OP_LOAD_PARAM,
+					ImpulseIsaTables.OP_LOAD_COLUMN, ImpulseIsaTables.OP_HAS_TOPOLOGY, ImpulseIsaTables.OP_SET_OP,
+					ImpulseIsaTables.OP_SET_COMPLEMENT, ImpulseIsaTables.OP_SET_CARDINALITY, ImpulseIsaTables.OP_WALK ->
+				{
+				}
+			case ImpulseIsaTables.OP_THROW -> {
+				if (subop == ImpulseIsaTables.SUBOP_THROW_REG) {
+					rMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_SET_MAX_DOP -> {
+				if (subop == ImpulseIsaTables.SUBOP_SET_MAX_DOP_REG) {
+					rMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_STABLE_CHECK -> {
+				if (subop == ImpulseIsaTables.SUBOP_STABLE_CHECK_VEC_L1) {
+					vMask |= (1 << s1) | (1 << s2);
+					rMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_DEGREE -> {
+				if (subop == ImpulseIsaTables.SUBOP_DEGREE_NODE_FWD_R
+						|| subop == ImpulseIsaTables.SUBOP_DEGREE_NODE_REV_R) {
+					rMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_ASSERT -> {
+				if (subop == ImpulseIsaTables.SUBOP_ASSERT_TRUE_R || subop == ImpulseIsaTables.SUBOP_ASSERT_NOT_NULL_R
+						|| subop == ImpulseIsaTables.SUBOP_ASSERT_IS_NULL_R) {
+					rMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_COLLECT -> {
+				if (subop == ImpulseIsaTables.SUBOP_COLLECT_VEC || subop == ImpulseIsaTables.SUBOP_COLLECT_TABLE_COL) {
+					vMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_COLLECT_SCALAR) {
+					rMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_INIT_DOMAIN_SPAN -> {
+				if (subop != ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN) {
+					rMask |= (1 << s1) | (1 << s2);
+				}
+			}
+			case ImpulseIsaTables.OP_FSEED -> {
+				if (subop == ImpulseIsaTables.SUBOP_FSEED_SINGLE_REG || subop == ImpulseIsaTables.SUBOP_FSEED_INSERT_REG
+						|| subop == ImpulseIsaTables.SUBOP_FSEED_REMOVE_REG) {
+					rMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_MOV -> {
+				if (subop == ImpulseIsaTables.SUBOP_MOV_R) {
+					rMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_MOV_V) {
+					vMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_SCALAR_INT_ALU -> {
+				rMask |= (1 << s1);
+				if (s3 == 0 && subop != ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_NOT) {
+					rMask |= (1 << s2);
+				}
+			}
+			case ImpulseIsaTables.OP_SCALAR_FP_ALU -> {
+				rMask |= (1 << s1);
+				if (subop <= ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_DIV
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_MIN
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_MAX
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_FMA
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_SAFE_DIV) {
+					rMask |= (1 << s2);
+				}
+				if (subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_FMA) {
+					rMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_SCALAR_3VL -> {
+				rMask |= (1 << s1);
+				if (subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_NOT && subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NULL
+						&& subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NOT_NULL) {
+					rMask |= (1 << s2);
+				}
+			}
+			case ImpulseIsaTables.OP_SCALAR_DECIMAL_ALU -> {
+				rMask |= (1 << s1);
+				if (subop <= ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_DIV_ROUND
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_DIV_SAFE) {
+					rMask |= (1 << s2);
+				}
+				if (subop == ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_MUL_DIV_ROUND) {
+					rMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_SET_CONTAINS -> rMask |= (1 << s2);
+			case ImpulseIsaTables.OP_SET_CONVERT -> {
+				if (subop != ImpulseIsaTables.SUBOP_SET_CONVERT_F2V_IDS
+						&& subop != ImpulseIsaTables.SUBOP_SET_CONVERT_F2B) {
+					vMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_WALK_FILTERED -> {
+				if ((subop & 7) <= 5) {
+					rMask |= (1 << s2);
+				}
+			}
+			case ImpulseIsaTables.OP_SPMV -> {
+				if (subop != ImpulseIsaTables.SUBOP_SPMV_FWD_FIRST_SRC) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+			}
+			case ImpulseIsaTables.OP_GATHER_NODE_ATTR -> {
+				if (subop == ImpulseIsaTables.SUBOP_GATHER_NODE_ATTR_VEC) {
+					vMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_GATHER_NODE_ATTR_SCALAR) {
+					rMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_GATHER_EDGE_ATTR -> {
+				if (subop == ImpulseIsaTables.SUBOP_GATHER_EDGE_ATTR_VEC) {
+					vMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_GATHER_EDGE_ATTR_SCALAR) {
+					rMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_GATHER_VEC -> vMask |= (1 << s1) | (1 << s2);
+			case ImpulseIsaTables.OP_NODE_FILTER -> {
+				if (subop != ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NULL
+						&& subop != ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NOT_NULL) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+						if (subop == ImpulseIsaTables.SUBOP_NODE_FILTER_BETWEEN) {
+							rMask |= (1 << s3);
+						}
+					} else {
+						vMask |= (1 << s2);
+						if (subop == ImpulseIsaTables.SUBOP_NODE_FILTER_BETWEEN) {
+							vMask |= (1 << s3);
+						}
+					}
+				}
+			}
+			case ImpulseIsaTables.OP_INDEX_SCAN -> {
+				rMask |= (1 << s2);
+				if (subop == ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC
+						|| subop == ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CO) {
+					rMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_CMP -> {
+				vMask |= (1 << s1);
+				if (subop != ImpulseIsaTables.SUBOP_VEC_CMP_IN_SET) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+				if (subop == ImpulseIsaTables.SUBOP_VEC_CMP_BETWEEN) {
+					if (scalarRhs) {
+						rMask |= (1 << s3);
+					} else {
+						vMask |= (1 << s3);
+					}
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_3VL_OP -> {
+				vMask |= (1 << s1);
+				if (subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_AND || subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_OR
+						|| subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_XOR) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_STR_PRED, ImpulseIsaTables.OP_COALESCE -> {
+				vMask |= (1 << s1);
+				if (scalarRhs) {
+					rMask |= (1 << s2);
+				} else {
+					vMask |= (1 << s2);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_MATH_ARITH -> {
+				vMask |= (1 << s1);
+				if (subop <= 7) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_MATH_EXP_LOG -> {
+				vMask |= (1 << s1);
+				if (subop == ImpulseIsaTables.SUBOP_VEC_MATH_EXP_LOG_POW
+						|| subop == ImpulseIsaTables.SUBOP_VEC_MATH_EXP_LOG_HYPOT) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_MATH_TRIG_HYP -> {
+				vMask |= (1 << s1);
+				if (subop == ImpulseIsaTables.SUBOP_VEC_MATH_TRIG_HYP_ATAN2) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_MATH_ACT -> {
+				vMask |= (1 << s1);
+				if (subop == ImpulseIsaTables.SUBOP_VEC_MATH_ACT_LEAKY_RELU) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_INT_BITWISE -> {
+				vMask |= (1 << s1);
+				if (subop != ImpulseIsaTables.SUBOP_VEC_INT_BITWISE_NOT
+						&& subop != ImpulseIsaTables.SUBOP_VEC_INT_BITWISE_POPCOUNT
+						&& subop != ImpulseIsaTables.SUBOP_VEC_INT_BITWISE_CLZ
+						&& subop != ImpulseIsaTables.SUBOP_VEC_INT_BITWISE_CTZ
+						&& subop != ImpulseIsaTables.SUBOP_VEC_INT_BITWISE_BSWAP) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_TERNARY -> {
+				vMask |= (1 << s1);
+				if (scalarRhs) {
+					rMask |= (1 << s2);
+				} else {
+					vMask |= (1 << s2);
+				}
+				if (subop == 0 || subop == 2 || subop == 4 || subop == 6) {
+					vMask |= (1 << s3);
+				} else if (subop == 1 || subop == 3 || subop == 5 || subop == 7 || subop == 8 || subop == 9) {
+					rMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_BLEND -> {
+				vMask |= (1 << s1);
+				if (scalarRhs) {
+					rMask |= (1 << s2);
+				} else {
+					vMask |= (1 << s2);
+				}
+				if ((subop & 1) != 0) {
+					rMask |= (1 << s3);
+				} else {
+					vMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_INIT -> {
+				if (scalarRhs) {
+					rMask |= (1 << s2);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_POINT -> {
+				if (subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_GET) {
+					vMask |= (1 << s1);
+					rMask |= (1 << s2);
+				} else if (subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_SET) {
+					rMask |= (1 << s1) | (1 << s2);
+				} else {
+					vMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_REDUCE -> vMask |= (1 << s1);
+			case ImpulseIsaTables.OP_VEC_DECIMAL_ALU -> {
+				vMask |= (1 << s1);
+				if (subop <= ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_DIV_SAFE
+						|| subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_SAFE_R) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+				if (subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_R
+						|| subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_SAFE_R) {
+					rMask |= (1 << s3);
+				} else if (subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_V) {
+					vMask |= (1 << s3);
+				}
+			}
+			default -> {
+			}
+		}
+		return (rMask & 0xFFFF) | ((vMask & 0xFFFF) << 16);
+	}
+
+	private static long rewriteS1(long w, int newReg) {
+		return (w & ~(0x0FL << 16)) | ((newReg & 0x0FL) << 16);
+	}
+
+	private static long rewriteS3(long w, int newReg) {
+		return (w & ~(0x0FL << 24)) | ((newReg & 0x0FL) << 24);
+	}
+
+	private static long rewriteS2(long w, int newReg) {
+		return (w & ~(0x0FL << 28)) | ((newReg & 0x0FL) << 28);
+	}
+
+	private static int mapAlias(int reg, int[] alias) {
+		int m = alias[reg];
+		return m >= 0 ? m : reg;
+	}
+
+	private static long rewriteSourceOperands(long w, int[] aliasR, int[] aliasV) {
+		int op = (int) (w & 0xFFL);
+		int subop = (int) ((w >>> 8) & 0x0FL);
+		int flags = (int) ((w >>> 12) & 0x0FL);
+		int s1 = (int) ((w >>> 16) & 0x0FL);
+		int s3 = (int) ((w >>> 24) & 0x0FL);
+		int s2 = (int) ((w >>> 28) & 0x0FL);
+		boolean scalarRhs = (flags & ImpulseIsaTables.FLAG_SCALAR_RHS) != 0;
+
+		switch (op) {
+			case ImpulseIsaTables.OP_HALT, ImpulseIsaTables.OP_NOP, ImpulseIsaTables.OP_TRAP,
+					ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.OP_LOAD_CONST_POOL, ImpulseIsaTables.OP_LOAD_PARAM,
+					ImpulseIsaTables.OP_LOAD_COLUMN, ImpulseIsaTables.OP_HAS_TOPOLOGY, ImpulseIsaTables.OP_SET_OP,
+					ImpulseIsaTables.OP_SET_COMPLEMENT, ImpulseIsaTables.OP_SET_CARDINALITY,
+					ImpulseIsaTables.OP_WALK -> {
+				return w;
+			}
+			case ImpulseIsaTables.OP_THROW -> {
+				if (subop == ImpulseIsaTables.SUBOP_THROW_REG) {
+					return rewriteS1(w, mapAlias(s1, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_SET_MAX_DOP -> {
+				if (subop == ImpulseIsaTables.SUBOP_SET_MAX_DOP_REG) {
+					return rewriteS1(w, mapAlias(s1, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_STABLE_CHECK -> {
+				if (subop == ImpulseIsaTables.SUBOP_STABLE_CHECK_VEC_L1) {
+					w = rewriteS1(w, mapAlias(s1, aliasV));
+					w = rewriteS2(w, mapAlias(s2, aliasV));
+					w = rewriteS3(w, mapAlias(s3, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_DEGREE -> {
+				if (subop == ImpulseIsaTables.SUBOP_DEGREE_NODE_FWD_R
+						|| subop == ImpulseIsaTables.SUBOP_DEGREE_NODE_REV_R) {
+					return rewriteS1(w, mapAlias(s1, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_ASSERT -> {
+				if (subop == ImpulseIsaTables.SUBOP_ASSERT_TRUE_R || subop == ImpulseIsaTables.SUBOP_ASSERT_NOT_NULL_R
+						|| subop == ImpulseIsaTables.SUBOP_ASSERT_IS_NULL_R) {
+					return rewriteS1(w, mapAlias(s1, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_COLLECT -> {
+				if (subop == ImpulseIsaTables.SUBOP_COLLECT_VEC || subop == ImpulseIsaTables.SUBOP_COLLECT_TABLE_COL) {
+					return rewriteS1(w, mapAlias(s1, aliasV));
+				}
+				if (subop == ImpulseIsaTables.SUBOP_COLLECT_SCALAR) {
+					return rewriteS1(w, mapAlias(s1, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_INIT_DOMAIN_SPAN -> {
+				if (subop != ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN) {
+					w = rewriteS1(w, mapAlias(s1, aliasR));
+					w = rewriteS2(w, mapAlias(s2, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_FSEED -> {
+				if (subop == ImpulseIsaTables.SUBOP_FSEED_SINGLE_REG || subop == ImpulseIsaTables.SUBOP_FSEED_INSERT_REG
+						|| subop == ImpulseIsaTables.SUBOP_FSEED_REMOVE_REG) {
+					return rewriteS1(w, mapAlias(s1, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_MOV -> {
+				if (subop == ImpulseIsaTables.SUBOP_MOV_R) {
+					return rewriteS1(w, mapAlias(s1, aliasR));
+				}
+				if (subop == ImpulseIsaTables.SUBOP_MOV_V) {
+					return rewriteS1(w, mapAlias(s1, aliasV));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_SCALAR_INT_ALU -> {
+				w = rewriteS1(w, mapAlias(s1, aliasR));
+				if (s3 == 0 && subop != ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_NOT) {
+					w = rewriteS2(w, mapAlias(s2, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_SCALAR_FP_ALU -> {
+				w = rewriteS1(w, mapAlias(s1, aliasR));
+				if (subop <= ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_DIV
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_MIN
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_MAX
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_FMA
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_SAFE_DIV) {
+					w = rewriteS2(w, mapAlias(s2, aliasR));
+				}
+				if (subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_FMA) {
+					w = rewriteS3(w, mapAlias(s3, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_SCALAR_3VL -> {
+				w = rewriteS1(w, mapAlias(s1, aliasR));
+				if (subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_NOT && subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NULL
+						&& subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NOT_NULL) {
+					w = rewriteS2(w, mapAlias(s2, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_SCALAR_DECIMAL_ALU -> {
+				w = rewriteS1(w, mapAlias(s1, aliasR));
+				if (subop <= ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_DIV_ROUND
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_DIV_SAFE) {
+					w = rewriteS2(w, mapAlias(s2, aliasR));
+				}
+				if (subop == ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_MUL_DIV_ROUND) {
+					w = rewriteS3(w, mapAlias(s3, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_SET_CONTAINS -> {
+				return rewriteS2(w, mapAlias(s2, aliasR));
+			}
+			case ImpulseIsaTables.OP_SET_CONVERT -> {
+				if (subop != ImpulseIsaTables.SUBOP_SET_CONVERT_F2V_IDS
+						&& subop != ImpulseIsaTables.SUBOP_SET_CONVERT_F2B) {
+					return rewriteS1(w, mapAlias(s1, aliasV));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_WALK_FILTERED -> {
+				if ((subop & 7) <= 5) {
+					return rewriteS2(w, mapAlias(s2, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_SPMV -> {
+				if (subop != ImpulseIsaTables.SUBOP_SPMV_FWD_FIRST_SRC) {
+					w = rewriteS2(w, mapAlias(s2, scalarRhs ? aliasR : aliasV));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_GATHER_NODE_ATTR -> {
+				if (subop == ImpulseIsaTables.SUBOP_GATHER_NODE_ATTR_VEC) {
+					return rewriteS1(w, mapAlias(s1, aliasV));
+				}
+				if (subop == ImpulseIsaTables.SUBOP_GATHER_NODE_ATTR_SCALAR) {
+					return rewriteS1(w, mapAlias(s1, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_GATHER_EDGE_ATTR -> {
+				if (subop == ImpulseIsaTables.SUBOP_GATHER_EDGE_ATTR_VEC) {
+					return rewriteS1(w, mapAlias(s1, aliasV));
+				}
+				if (subop == ImpulseIsaTables.SUBOP_GATHER_EDGE_ATTR_SCALAR) {
+					return rewriteS1(w, mapAlias(s1, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_GATHER_VEC -> {
+				w = rewriteS1(w, mapAlias(s1, aliasV));
+				w = rewriteS2(w, mapAlias(s2, aliasV));
+				return w;
+			}
+			case ImpulseIsaTables.OP_NODE_FILTER -> {
+				if (subop != ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NULL
+						&& subop != ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NOT_NULL) {
+					int[] rhsAlias = scalarRhs ? aliasR : aliasV;
+					w = rewriteS2(w, mapAlias(s2, rhsAlias));
+					if (subop == ImpulseIsaTables.SUBOP_NODE_FILTER_BETWEEN) {
+						w = rewriteS3(w, mapAlias(s3, rhsAlias));
+					}
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_INDEX_SCAN -> {
+				w = rewriteS2(w, mapAlias(s2, aliasR));
+				if (subop == ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC
+						|| subop == ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CO) {
+					w = rewriteS3(w, mapAlias(s3, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_CMP -> {
+				w = rewriteS1(w, mapAlias(s1, aliasV));
+				if (subop != ImpulseIsaTables.SUBOP_VEC_CMP_IN_SET) {
+					w = rewriteS2(w, mapAlias(s2, scalarRhs ? aliasR : aliasV));
+				}
+				if (subop == ImpulseIsaTables.SUBOP_VEC_CMP_BETWEEN) {
+					w = rewriteS3(w, mapAlias(s3, scalarRhs ? aliasR : aliasV));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_3VL_OP -> {
+				w = rewriteS1(w, mapAlias(s1, aliasV));
+				if (subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_AND || subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_OR
+						|| subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_XOR) {
+					w = rewriteS2(w, mapAlias(s2, scalarRhs ? aliasR : aliasV));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_STR_PRED, ImpulseIsaTables.OP_COALESCE -> {
+				w = rewriteS1(w, mapAlias(s1, aliasV));
+				w = rewriteS2(w, mapAlias(s2, scalarRhs ? aliasR : aliasV));
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_MATH_ARITH -> {
+				w = rewriteS1(w, mapAlias(s1, aliasV));
+				if (subop <= 7) {
+					w = rewriteS2(w, mapAlias(s2, scalarRhs ? aliasR : aliasV));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_MATH_EXP_LOG -> {
+				w = rewriteS1(w, mapAlias(s1, aliasV));
+				if (subop == ImpulseIsaTables.SUBOP_VEC_MATH_EXP_LOG_POW
+						|| subop == ImpulseIsaTables.SUBOP_VEC_MATH_EXP_LOG_HYPOT) {
+					w = rewriteS2(w, mapAlias(s2, scalarRhs ? aliasR : aliasV));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_MATH_TRIG_HYP -> {
+				w = rewriteS1(w, mapAlias(s1, aliasV));
+				if (subop == ImpulseIsaTables.SUBOP_VEC_MATH_TRIG_HYP_ATAN2) {
+					w = rewriteS2(w, mapAlias(s2, scalarRhs ? aliasR : aliasV));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_MATH_ACT -> {
+				w = rewriteS1(w, mapAlias(s1, aliasV));
+				if (subop == ImpulseIsaTables.SUBOP_VEC_MATH_ACT_LEAKY_RELU) {
+					w = rewriteS2(w, mapAlias(s2, scalarRhs ? aliasR : aliasV));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_INT_BITWISE -> {
+				w = rewriteS1(w, mapAlias(s1, aliasV));
+				if (subop != ImpulseIsaTables.SUBOP_VEC_INT_BITWISE_NOT
+						&& subop != ImpulseIsaTables.SUBOP_VEC_INT_BITWISE_POPCOUNT
+						&& subop != ImpulseIsaTables.SUBOP_VEC_INT_BITWISE_CLZ
+						&& subop != ImpulseIsaTables.SUBOP_VEC_INT_BITWISE_CTZ
+						&& subop != ImpulseIsaTables.SUBOP_VEC_INT_BITWISE_BSWAP) {
+					w = rewriteS2(w, mapAlias(s2, scalarRhs ? aliasR : aliasV));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_TERNARY -> {
+				w = rewriteS1(w, mapAlias(s1, aliasV));
+				w = rewriteS2(w, mapAlias(s2, scalarRhs ? aliasR : aliasV));
+				if (subop == 0 || subop == 2 || subop == 4 || subop == 6) {
+					w = rewriteS3(w, mapAlias(s3, aliasV));
+				} else if (subop == 1 || subop == 3 || subop == 5 || subop == 7 || subop == 8 || subop == 9) {
+					w = rewriteS3(w, mapAlias(s3, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_BLEND -> {
+				w = rewriteS1(w, mapAlias(s1, aliasV));
+				w = rewriteS2(w, mapAlias(s2, scalarRhs ? aliasR : aliasV));
+				w = rewriteS3(w, mapAlias(s3, (subop & 1) != 0 ? aliasR : aliasV));
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_INIT -> {
+				if (scalarRhs) {
+					return rewriteS2(w, mapAlias(s2, aliasR));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_POINT -> {
+				if (subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_GET) {
+					w = rewriteS1(w, mapAlias(s1, aliasV));
+					w = rewriteS2(w, mapAlias(s2, aliasR));
+				} else if (subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_SET) {
+					w = rewriteS1(w, mapAlias(s1, aliasR));
+					w = rewriteS2(w, mapAlias(s2, aliasR));
+				} else {
+					w = rewriteS1(w, mapAlias(s1, aliasV));
+				}
+				return w;
+			}
+			case ImpulseIsaTables.OP_VEC_REDUCE -> {
+				return rewriteS1(w, mapAlias(s1, aliasV));
+			}
+			case ImpulseIsaTables.OP_VEC_DECIMAL_ALU -> {
+				w = rewriteS1(w, mapAlias(s1, aliasV));
+				if (subop <= ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_DIV_SAFE
+						|| subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_SAFE_R) {
+					w = rewriteS2(w, mapAlias(s2, scalarRhs ? aliasR : aliasV));
+				}
+				if (subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_R
+						|| subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_SAFE_R) {
+					w = rewriteS3(w, mapAlias(s3, aliasR));
+				} else if (subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_V) {
+					w = rewriteS3(w, mapAlias(s3, aliasV));
+				}
+				return w;
+			}
+			default -> {
+				return w;
+			}
+		}
+	}
+
 	/**
 	 * Post-lowering backward register-liveness Dead Code Elimination (DCE) pass
 	 * over straight-line {@code impOps} v0.11 bytecode. Preserves
@@ -3146,7 +4072,7 @@ public final class ImpScmCompiler {
 	 * set, and safely bails out on any program containing control-flow jumps,
 	 * calls, morsel blocks, or stack spills.
 	 */
-	private static long[] eliminateDeadCode(long[] words) {
+	static long[] eliminateDeadCode(long[] words) {
 		if (words.length == 0) {
 			return words;
 		}
@@ -3158,9 +4084,19 @@ public final class ImpScmCompiler {
 		for (int i = 0; i < words.length;) {
 			long w = words[i];
 			int op = (int) (w & 0xFFL);
+			int subop = (int) ((w >>> 8) & 0x0FL);
 			int flags = (int) ((w >>> 12) & 0x0FL);
-			int len = ((flags & ImpulseIsaTables.FLAG_EXTENDED) != 0 && i + 1 < words.length) ? 2 : 1;
+			boolean hasExt = (flags & ImpulseIsaTables.FLAG_EXTENDED) != 0;
+			if (hasExt && i + 1 >= words.length) {
+				return words;
+			}
+			int len = hasExt ? 2 : 1;
 			if (isDceBailoutOp(op)) {
+				return words;
+			}
+			if (op == ImpulseIsaTables.OP_ASSERT
+					&& (subop == ImpulseIsaTables.SUBOP_ASSERT_ZF_SET || subop == ImpulseIsaTables.SUBOP_ASSERT_ZF_CLEAR
+							|| subop == ImpulseIsaTables.SUBOP_ASSERT_ST_SET)) {
 				return words;
 			}
 			starts[nInsns] = i;
@@ -3191,23 +4127,62 @@ public final class ImpScmCompiler {
 
 			// Side-effecting / root ops: always keep
 			switch (op) {
-				case ImpulseIsaTables.OP_HALT, ImpulseIsaTables.OP_NOP, ImpulseIsaTables.OP_TRAP,
-						ImpulseIsaTables.OP_THROW, ImpulseIsaTables.OP_SET_MAX_DOP -> {
+				case ImpulseIsaTables.OP_HALT, ImpulseIsaTables.OP_NOP, ImpulseIsaTables.OP_TRAP -> {
 					keep[idx] = true;
 					keptWordCount += lens[idx];
+					continue;
+				}
+				case ImpulseIsaTables.OP_THROW -> {
+					keep[idx] = true;
+					keptWordCount += lens[idx];
+					if (subop == ImpulseIsaTables.SUBOP_THROW_REG) {
+						liveR |= (1 << s1);
+					}
+					continue;
+				}
+				case ImpulseIsaTables.OP_SET_MAX_DOP -> {
+					keep[idx] = true;
+					keptWordCount += lens[idx];
+					if (subop == ImpulseIsaTables.SUBOP_SET_MAX_DOP_REG) {
+						liveR |= (1 << s1);
+					}
 					continue;
 				}
 				case ImpulseIsaTables.OP_ASSERT -> {
 					keep[idx] = true;
 					keptWordCount += lens[idx];
-					liveR |= (1 << s1);
+					if (subop == ImpulseIsaTables.SUBOP_ASSERT_TRUE_R
+							|| subop == ImpulseIsaTables.SUBOP_ASSERT_NOT_NULL_R
+							|| subop == ImpulseIsaTables.SUBOP_ASSERT_IS_NULL_R) {
+						liveR |= (1 << s1);
+					} else if (subop == ImpulseIsaTables.SUBOP_ASSERT_NONEMPTY_F
+							|| subop == ImpulseIsaTables.SUBOP_ASSERT_EMPTY_F) {
+						liveF |= (1 << s1);
+					}
 					continue;
 				}
 				case ImpulseIsaTables.OP_STABLE_CHECK -> {
 					keep[idx] = true;
 					keptWordCount += lens[idx];
-					liveF |= (1 << s1) | (1 << s2);
+					if (subop == ImpulseIsaTables.SUBOP_STABLE_CHECK_VEC_L1) {
+						liveR &= ~(1 << dst);
+						liveV |= (1 << s1) | (1 << s2);
+						liveR |= (1 << s3);
+					} else {
+						liveF |= (1 << s1) | (1 << s2);
+					}
 					continue;
+				}
+				case ImpulseIsaTables.OP_VEC_3VL_OP -> {
+					if (subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_ASSERT_FINITE) {
+						keep[idx] = true;
+						keptWordCount += lens[idx];
+						liveV |= (1 << s1);
+						if (masked) {
+							liveF |= (1 << s3);
+						}
+						continue;
+					}
 				}
 				case ImpulseIsaTables.OP_COLLECT -> {
 					keep[idx] = true;
@@ -3288,17 +4263,17 @@ public final class ImpScmCompiler {
 					}
 				}
 				case ImpulseIsaTables.OP_MOV -> {
-					if (subop == 0) {
+					if (subop == ImpulseIsaTables.SUBOP_MOV_R) {
 						liveR |= (1 << s1);
-					} else if (subop == 1) {
+					} else if (subop == ImpulseIsaTables.SUBOP_MOV_F) {
 						liveF |= (1 << s1);
-					} else {
+					} else if (subop == ImpulseIsaTables.SUBOP_MOV_V) {
 						liveV |= (1 << s1);
 					}
 				}
 				case ImpulseIsaTables.OP_SCALAR_INT_ALU -> {
 					liveR |= (1 << s1);
-					if (subop != ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_NOT) {
+					if (s3 == 0 && subop != ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_NOT) {
 						liveR |= (1 << s2);
 					}
 				}
@@ -3325,7 +4300,8 @@ public final class ImpScmCompiler {
 				}
 				case ImpulseIsaTables.OP_SCALAR_DECIMAL_ALU -> {
 					liveR |= (1 << s1);
-					if (subop <= ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_DIV_SAFE) {
+					if (subop <= ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_DIV_ROUND
+							|| subop == ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_DIV_SAFE) {
 						liveR |= (1 << s2);
 					}
 					if (subop == ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_MUL_DIV_ROUND) {
@@ -3354,34 +4330,55 @@ public final class ImpScmCompiler {
 				}
 				case ImpulseIsaTables.OP_WALK_FILTERED -> {
 					liveF |= (1 << s1);
-					if (scalarRhs) {
+					if ((subop & 7) <= 5) {
 						liveR |= (1 << s2);
-					} else {
-						liveV |= (1 << s2);
 					}
 					if (masked) {
 						liveF |= (1 << s3);
 					}
 				}
 				case ImpulseIsaTables.OP_DEGREE -> {
+					if (subop == ImpulseIsaTables.SUBOP_DEGREE_NODE_FWD_R
+							|| subop == ImpulseIsaTables.SUBOP_DEGREE_NODE_REV_R) {
+						liveR |= (1 << s1);
+					} else if (subop == ImpulseIsaTables.SUBOP_DEGREE_SUM_FWD_R
+							|| subop == ImpulseIsaTables.SUBOP_DEGREE_SUM_REV_R) {
+						liveF |= (1 << s1);
+					}
 					if (masked) {
 						liveF |= (1 << s3);
 					}
 				}
 				case ImpulseIsaTables.OP_SPMV -> {
-					liveV |= (1 << s1);
-					if (subop >= 1) {
-						liveV |= (1 << s2);
+					liveF |= (1 << s1);
+					if (subop != ImpulseIsaTables.SUBOP_SPMV_FWD_FIRST_SRC) {
+						if (scalarRhs) {
+							liveR |= (1 << s2);
+						} else {
+							liveV |= (1 << s2);
+						}
 					}
 					if (masked) {
 						liveF |= (1 << s3);
 					}
 				}
-				case ImpulseIsaTables.OP_GATHER_NODE_ATTR, ImpulseIsaTables.OP_GATHER_EDGE_ATTR -> {
-					if (subop == 0) {
+				case ImpulseIsaTables.OP_GATHER_NODE_ATTR -> {
+					if (subop == ImpulseIsaTables.SUBOP_GATHER_NODE_ATTR_VEC) {
 						liveV |= (1 << s1);
+					} else if (subop == ImpulseIsaTables.SUBOP_GATHER_NODE_ATTR_SCALAR) {
+						liveR |= (1 << s1);
 					} else {
 						liveF |= (1 << s1);
+					}
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_GATHER_EDGE_ATTR -> {
+					if (subop == ImpulseIsaTables.SUBOP_GATHER_EDGE_ATTR_VEC) {
+						liveV |= (1 << s1);
+					} else {
+						liveR |= (1 << s1);
 					}
 					if (masked) {
 						liveF |= (1 << s3);
@@ -3420,20 +4417,27 @@ public final class ImpScmCompiler {
 				}
 				case ImpulseIsaTables.OP_VEC_CMP -> {
 					liveV |= (1 << s1);
-					if (subop != 7) { // not IS_NULL
-						if (scalarRhs) {
-							liveR |= (1 << s2);
-						} else {
-							liveV |= (1 << s2);
-						}
+					if (subop == ImpulseIsaTables.SUBOP_VEC_CMP_IN_SET) {
+						liveF |= (1 << s2);
+					} else if (scalarRhs) {
+						liveR |= (1 << s2);
+					} else {
+						liveV |= (1 << s2);
 					}
-					if (masked) {
+					if (subop == ImpulseIsaTables.SUBOP_VEC_CMP_BETWEEN) {
+						if (scalarRhs) {
+							liveR |= (1 << s3);
+						} else {
+							liveV |= (1 << s3);
+						}
+					} else if (masked) {
 						liveF |= (1 << s3);
 					}
 				}
 				case ImpulseIsaTables.OP_VEC_3VL_OP -> {
 					liveV |= (1 << s1);
-					if (subop != ImpulseIsaTables.SUBOP_VEC_3VL_OP_NOT) {
+					if (subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_AND || subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_OR
+							|| subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_XOR) {
 						if (scalarRhs) {
 							liveR |= (1 << s2);
 						} else {
@@ -3481,23 +4485,36 @@ public final class ImpScmCompiler {
 					}
 				}
 				case ImpulseIsaTables.OP_VEC_TERNARY -> {
-					liveV |= (1 << s1) | (1 << s3);
+					liveV |= (1 << s1);
 					if (scalarRhs) {
 						liveR |= (1 << s2);
 					} else {
 						liveV |= (1 << s2);
 					}
+					if (subop == 0 || subop == 2 || subop == 4 || subop == 6) {
+						liveV |= (1 << s3);
+					} else if (subop == 1 || subop == 3 || subop == 5 || subop == 7 || subop == 8 || subop == 9) {
+						liveR |= (1 << s3);
+					}
 				}
 				case ImpulseIsaTables.OP_VEC_BLEND -> {
-					liveV |= (1 << s1) | (1 << s3);
-					if (subop == ImpulseIsaTables.SUBOP_VEC_BLEND_KLEENE_VR
-							|| subop == ImpulseIsaTables.SUBOP_VEC_BLEND_CASE_VR || scalarRhs) {
+					liveV |= (1 << s1);
+					if (scalarRhs) {
 						liveR |= (1 << s2);
 					} else {
 						liveV |= (1 << s2);
 					}
+					if ((subop & 1) != 0) {
+						liveR |= (1 << s3);
+					} else {
+						liveV |= (1 << s3);
+					}
 				}
-				case ImpulseIsaTables.OP_VEC_INIT -> liveR |= (1 << s2);
+				case ImpulseIsaTables.OP_VEC_INIT -> {
+					if (scalarRhs) {
+						liveR |= (1 << s2);
+					}
+				}
 				case ImpulseIsaTables.OP_VEC_POINT -> {
 					if (subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_GET) {
 						liveV |= (1 << s1);
@@ -3516,7 +4533,8 @@ public final class ImpScmCompiler {
 				}
 				case ImpulseIsaTables.OP_VEC_DECIMAL_ALU -> {
 					liveV |= (1 << s1);
-					if (subop <= ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_DIV_SAFE) {
+					if (subop <= ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_DIV_SAFE
+							|| subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_SAFE_R) {
 						if (scalarRhs) {
 							liveR |= (1 << s2);
 						} else {
@@ -3580,17 +4598,38 @@ public final class ImpScmCompiler {
 					ImpulseIsaTables.OP_SET_COMPLEMENT, ImpulseIsaTables.OP_WALK, ImpulseIsaTables.OP_WALK_FILTERED,
 					ImpulseIsaTables.OP_NODE_FILTER, ImpulseIsaTables.OP_INDEX_SCAN ->
 				1; // F
-			case ImpulseIsaTables.OP_DEGREE, ImpulseIsaTables.OP_SPMV, ImpulseIsaTables.OP_LOAD_COLUMN,
-					ImpulseIsaTables.OP_GATHER_NODE_ATTR, ImpulseIsaTables.OP_GATHER_EDGE_ATTR,
-					ImpulseIsaTables.OP_GATHER_VEC, ImpulseIsaTables.OP_VEC_CMP, ImpulseIsaTables.OP_VEC_3VL_OP,
-					ImpulseIsaTables.OP_VEC_STR_PRED, ImpulseIsaTables.OP_VEC_MATH_ARITH,
+			case ImpulseIsaTables.OP_SPMV, ImpulseIsaTables.OP_LOAD_COLUMN, ImpulseIsaTables.OP_GATHER_VEC,
+					ImpulseIsaTables.OP_VEC_CMP, ImpulseIsaTables.OP_VEC_STR_PRED, ImpulseIsaTables.OP_VEC_MATH_ARITH,
 					ImpulseIsaTables.OP_VEC_MATH_EXP_LOG, ImpulseIsaTables.OP_VEC_MATH_TRIG_HYP,
 					ImpulseIsaTables.OP_VEC_MATH_ACT, ImpulseIsaTables.OP_VEC_INT_BITWISE,
 					ImpulseIsaTables.OP_VEC_TERNARY, ImpulseIsaTables.OP_VEC_BLEND, ImpulseIsaTables.OP_COALESCE,
 					ImpulseIsaTables.OP_VEC_INIT, ImpulseIsaTables.OP_VEC_DECIMAL_ALU ->
 				2; // V
-			case ImpulseIsaTables.OP_LOAD_CONST_POOL, ImpulseIsaTables.OP_LOAD_PARAM, ImpulseIsaTables.OP_MOV ->
-				(subop == 0) ? 0 : (subop == 1 ? 1 : 2);
+			case ImpulseIsaTables.OP_VEC_3VL_OP -> (subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_ASSERT_FINITE) ? -1 : 2;
+			case ImpulseIsaTables.OP_DEGREE -> switch (subop) {
+				case ImpulseIsaTables.SUBOP_DEGREE_SUM_FWD_R, ImpulseIsaTables.SUBOP_DEGREE_SUM_REV_R,
+						ImpulseIsaTables.SUBOP_DEGREE_NODE_FWD_R, ImpulseIsaTables.SUBOP_DEGREE_NODE_REV_R ->
+					0;
+				case ImpulseIsaTables.SUBOP_DEGREE_VEC_FWD_V, ImpulseIsaTables.SUBOP_DEGREE_VEC_REV_V -> 2;
+				default -> -1;
+			};
+			case ImpulseIsaTables.OP_GATHER_NODE_ATTR ->
+				(subop == ImpulseIsaTables.SUBOP_GATHER_NODE_ATTR_SCALAR) ? 0 : 2;
+			case ImpulseIsaTables.OP_GATHER_EDGE_ATTR ->
+				(subop == ImpulseIsaTables.SUBOP_GATHER_EDGE_ATTR_SCALAR) ? 0 : 2;
+			case ImpulseIsaTables.OP_LOAD_CONST_POOL -> switch (subop) {
+				case ImpulseIsaTables.SUBOP_LOAD_CONST_POOL_VEC -> 2;
+				case ImpulseIsaTables.SUBOP_LOAD_CONST_POOL_FRONTIER -> 1;
+				case ImpulseIsaTables.SUBOP_LOAD_CONST_POOL_STR -> 0;
+				default -> -1;
+			};
+			case ImpulseIsaTables.OP_LOAD_PARAM -> (subop == 0) ? 0 : (subop == 1 ? 1 : 2);
+			case ImpulseIsaTables.OP_MOV -> switch (subop) {
+				case ImpulseIsaTables.SUBOP_MOV_R, ImpulseIsaTables.SUBOP_MOV_CLEAR_R -> 0;
+				case ImpulseIsaTables.SUBOP_MOV_F, ImpulseIsaTables.SUBOP_MOV_CLEAR_F -> 1;
+				case ImpulseIsaTables.SUBOP_MOV_V, ImpulseIsaTables.SUBOP_MOV_CLEAR_V -> 2;
+				default -> -1;
+			};
 			case ImpulseIsaTables.OP_SET_CONVERT ->
 				(subop == ImpulseIsaTables.SUBOP_SET_CONVERT_V2F_IDS || subop == ImpulseIsaTables.SUBOP_SET_CONVERT_B2F)
 						? 1
