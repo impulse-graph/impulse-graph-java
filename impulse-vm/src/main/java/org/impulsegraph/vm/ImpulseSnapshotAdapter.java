@@ -52,9 +52,6 @@ public final class ImpulseSnapshotAdapter {
 		// 1. Validate and bind domains, off-heap node attributes, and off-heap key
 		// resolvers
 		if (snapshot instanceof GraphSnapshot gs) {
-			if (gs.getHeader() != null && gs.getHeader().version() >= 10) {
-				authoritativeDomainTable = true;
-			}
 			for (String domName : gs.getDomainNames()) {
 				BinarySnapshotLoader.LoadedDomain ld = gs.getDomain(domName);
 				if (ld == null)
