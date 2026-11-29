@@ -47,10 +47,14 @@ public final class ImpulseSnapshotAdapter {
 
 		int maxDomId = -1;
 		Map<Integer, Long> domCardMap = new HashMap<>();
+		boolean authoritativeDomainTable = false;
 
 		// 1. Validate and bind domains, off-heap node attributes, and off-heap key
 		// resolvers
 		if (snapshot instanceof GraphSnapshot gs) {
+			if (gs.getHeader() != null && gs.getHeader().version() >= 10) {
+				authoritativeDomainTable = true;
+			}
 			for (String domName : gs.getDomainNames()) {
 				BinarySnapshotLoader.LoadedDomain ld = gs.getDomain(domName);
 				if (ld == null)
@@ -62,6 +66,9 @@ public final class ImpulseSnapshotAdapter {
 				long nodeCount = ld.nodeCount();
 				if (nodeCount < 0 || nodeCount > Integer.MAX_VALUE) {
 					throw new IllegalArgumentException("Invalid nodeCount=" + nodeCount + " for domain " + domName);
+				}
+				if (nodeCount > 0) {
+					authoritativeDomainTable = true;
 				}
 				maxDomId = Math.max(maxDomId, did);
 				domCardMap.put(did, nodeCount);
@@ -166,18 +173,23 @@ public final class ImpulseSnapshotAdapter {
 			}
 		}
 
+		java.util.Set<Integer> declaredDomains = authoritativeDomainTable
+				? new java.util.HashSet<>(domCardMap.keySet())
+				: java.util.Set.of();
 		if (!relById.isEmpty()) {
 			for (RelationSnapshot rel : relById.values()) {
 				int sDom = rel.getSrcDomainId();
 				int tDom = rel.getTgtDomainId();
 				maxDomId = Math.max(maxDomId, Math.max(sDom, tDom));
-				if (rel.getNodeCount() > 0) {
+				if (!declaredDomains.contains(sDom) && rel.getNodeCount() > 0) {
 					domCardMap.merge(sDom, (long) rel.getNodeCount(), Math::max);
 				}
-				if (rel.hasCsc() && rel.getCscNodeCount() > 0) {
-					domCardMap.merge(tDom, (long) rel.getCscNodeCount(), Math::max);
-				} else if (rel.getNodeCount() > 0 && domCardMap.getOrDefault(tDom, 0L) == 0L) {
-					domCardMap.merge(tDom, (long) rel.getNodeCount(), Math::max);
+				if (!declaredDomains.contains(tDom)) {
+					if (rel.hasCsc() && rel.getCscNodeCount() > 0) {
+						domCardMap.merge(tDom, (long) rel.getCscNodeCount(), Math::max);
+					} else if (rel.getNodeCount() > 0 && domCardMap.getOrDefault(tDom, 0L) == 0L) {
+						domCardMap.merge(tDom, (long) rel.getNodeCount(), Math::max);
+					}
 				}
 			}
 		}
