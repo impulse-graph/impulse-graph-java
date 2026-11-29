@@ -145,9 +145,9 @@ public final class ImpScmCompiler {
 				pos++;
 			}
 			String tok = src.substring(start, pos);
-			if ("#t".equals(tok))
+			if ("#t".equals(tok) || "true".equals(tok))
 				return new SExpr(Kind.BOOL, tok, 0, 0, true, List.of());
-			if ("#f".equals(tok))
+			if ("#f".equals(tok) || "false".equals(tok))
 				return new SExpr(Kind.BOOL, tok, 0, 0, false, List.of());
 			if ("null".equals(tok))
 				return new SExpr(Kind.NULL, tok, 0, 0, false, List.of());
@@ -205,42 +205,55 @@ public final class ImpScmCompiler {
 	}
 
 	private record TypedVal(ValBank bank, int reg, int domId, int precision, int scale, boolean isConst, long constVal,
-			boolean knownEmpty) {
+			boolean knownEmpty, boolean isDomainAll) {
 
 		static TypedVal scalar(ValBank bank, int reg) {
-			return new TypedVal(bank, reg, 0xFFFF, 0, 0, false, 0L, false);
+			return new TypedVal(bank, reg, 0xFFFF, 0, 0, false, 0L, false, false);
 		}
 
 		static TypedVal scalarWithDom(ValBank bank, int reg, int domId) {
-			return new TypedVal(bank, reg, domId, 0, 0, false, 0L, false);
+			return new TypedVal(bank, reg, domId, 0, 0, false, 0L, false, false);
 		}
 
 		static TypedVal constInt(int reg, long val) {
-			return new TypedVal(ValBank.SCALAR_I64, reg, 0xFFFF, 0, 0, true, val, false);
+			return new TypedVal(ValBank.SCALAR_I64, reg, 0xFFFF, 0, 0, true, val, false, false);
+		}
+
+		static TypedVal constFloat(int reg, double val) {
+			return new TypedVal(ValBank.SCALAR_F64, reg, 0xFFFF, 0, 0, true, Double.doubleToRawLongBits(val), false,
+					false);
+		}
+
+		static TypedVal constBool(int reg, boolean val) {
+			return new TypedVal(ValBank.SCALAR_BOOL, reg, 0xFFFF, 0, 0, true, val ? 1L : 0L, false, false);
 		}
 
 		static TypedVal decimal(int reg, int precision, int scale) {
-			return new TypedVal(ValBank.SCALAR_DECIMAL, reg, 0xFFFF, precision, scale, false, 0L, false);
+			return new TypedVal(ValBank.SCALAR_DECIMAL, reg, 0xFFFF, precision, scale, false, 0L, false, false);
 		}
 
 		static TypedVal constDecimal(int reg, int precision, int scale, long unscaled) {
-			return new TypedVal(ValBank.SCALAR_DECIMAL, reg, 0xFFFF, precision, scale, true, unscaled, false);
+			return new TypedVal(ValBank.SCALAR_DECIMAL, reg, 0xFFFF, precision, scale, true, unscaled, false, false);
 		}
 
 		static TypedVal frontier(int reg, int domId) {
-			return new TypedVal(ValBank.FRONTIER, reg, domId, 0, 0, false, 0L, false);
+			return new TypedVal(ValBank.FRONTIER, reg, domId, 0, 0, false, 0L, false, false);
+		}
+
+		static TypedVal domainAllFrontier(int reg, int domId) {
+			return new TypedVal(ValBank.FRONTIER, reg, domId, 0, 0, false, 0L, false, true);
 		}
 
 		static TypedVal emptyFrontier(int reg, int domId) {
-			return new TypedVal(ValBank.FRONTIER, reg, domId, 0, 0, false, 0L, true);
+			return new TypedVal(ValBank.FRONTIER, reg, domId, 0, 0, false, 0L, true, false);
 		}
 
 		static TypedVal vec(ValBank bank, int reg, int domId) {
-			return new TypedVal(bank, reg, domId, 0, 0, false, 0L, false);
+			return new TypedVal(bank, reg, domId, 0, 0, false, 0L, false, false);
 		}
 
 		static TypedVal vecDecimal(int reg, int domId, int precision, int scale) {
-			return new TypedVal(ValBank.VEC_DECIMAL, reg, domId, precision, scale, false, 0L, false);
+			return new TypedVal(ValBank.VEC_DECIMAL, reg, domId, precision, scale, false, 0L, false, false);
 		}
 
 		OutputColumnMeta toOutputMeta(String name) {
@@ -1177,6 +1190,17 @@ public final class ImpScmCompiler {
 			return TypedVal.vec(ValBank.VEC_BOOL, dst, outDom);
 		}
 
+		private static boolean evalCmpOrder(DecimalBoundaryFolder.CmpOp op, int cmp) {
+			return switch (op) {
+				case EQ -> cmp == 0;
+				case NE -> cmp != 0;
+				case LT -> cmp < 0;
+				case LE -> cmp <= 0;
+				case GT -> cmp > 0;
+				case GE -> cmp >= 0;
+			};
+		}
+
 		private TypedVal evalComparison(String head, TypedVal lhs, TypedVal rhs) {
 			int savedPinR = pinR(lhs);
 			int savedPinV = pinV(lhs);
@@ -1191,6 +1215,16 @@ public final class ImpScmCompiler {
 					boolean lVec = dl.bank.isVec();
 					boolean rVec = dr.bank.isVec();
 					int outDom = lVec ? dl.domId : (rVec ? dr.domId : 0xFFFF);
+
+					// Compile-time constant scalar decimal comparison folding
+					if (!lVec && !rVec && dl.isConst && dr.isConst) {
+						int cmp = java.math.BigDecimal.valueOf(dl.constVal, dl.scale)
+								.compareTo(java.math.BigDecimal.valueOf(dr.constVal, dr.scale));
+						boolean res = evalCmpOrder(cmpOp, cmp);
+						int dst = allocR();
+						b.emitLoadConstI64(dst, res ? 1L : 0L);
+						return TypedVal.constBool(dst, res);
+					}
 
 					// Compile-time boundary folding (both vec <op> lit AND symmetric lit <op> vec)
 					if (lVec && !rVec && dr.isConst) {
@@ -1236,6 +1270,28 @@ public final class ImpScmCompiler {
 							"TYPE_MISMATCH: implicit int/float comparison forbidden; use (cast ...)");
 				}
 				if (!lhs.bank.isVec() && !rhs.bank.isVec()) {
+					if (lhs.isConst && rhs.isConst) {
+						boolean res;
+						if (lhs.bank.isFloat() && rhs.bank.isFloat()) {
+							double a = Double.longBitsToDouble(lhs.constVal);
+							double bv = Double.longBitsToDouble(rhs.constVal);
+							res = switch (cmpOp) {
+								case EQ -> a == bv;
+								case NE -> a != bv;
+								case LT -> a < bv;
+								case LE -> a <= bv;
+								case GT -> a > bv;
+								case GE -> a >= bv;
+							};
+						} else if (lhs.bank == ValBank.SCALAR_U64 && rhs.bank == ValBank.SCALAR_U64) {
+							res = evalCmpOrder(cmpOp, Long.compareUnsigned(lhs.constVal, rhs.constVal));
+						} else {
+							res = evalCmpOrder(cmpOp, Long.compare(lhs.constVal, rhs.constVal));
+						}
+						int dst = allocR();
+						b.emitLoadConstI64(dst, res ? 1L : 0L);
+						return TypedVal.constBool(dst, res);
+					}
 					int dst = allocR();
 					if (lhs.bank.isFloat()) {
 						emitScalarF64Cmp(cmpOp, dst, lhs.reg, rhs.reg);
@@ -1313,6 +1369,46 @@ public final class ImpScmCompiler {
 			return false;
 		}
 
+		private boolean hasRangeIndex(int domId, int attrId) {
+			return (snap instanceof GraphSnapshot gs) && gs.hasRangeSecondaryIndex(domId, attrId);
+		}
+
+		private boolean isNumericAttr(AttrInfo ai) {
+			if (ai.isDecimal()) {
+				return true;
+			}
+			ValBank vb = attrTypeToVecBank(ai);
+			return vb.isInt() || vb.isFloat();
+		}
+
+		private record AttrCmp(String attrName, DecimalBoundaryFolder.CmpOp op, String opStr, SExpr rhsExpr) {
+		}
+
+		private static AttrCmp extractSimpleAttrCmp(SExpr expr, String lamVar) {
+			if (expr == null || expr.kind != Kind.LIST || expr.elems.size() != 3) {
+				return null;
+			}
+			String opStr = expr.elems.get(0).text;
+			DecimalBoundaryFolder.CmpOp op = parseCmpOp(opStr);
+			if (op == null) {
+				return null;
+			}
+			SExpr lhsForm = expr.elems.get(1);
+			SExpr rhsForm = expr.elems.get(2);
+			if (lhsForm.kind == Kind.LIST && lhsForm.elems.size() == 3 && "attr".equals(lhsForm.elems.get(0).text)
+					&& lamVar.equals(lhsForm.elems.get(1).text) && lhsForm.elems.get(2).kind == Kind.STRING
+					&& !sexprMentionsSymbol(rhsForm, lamVar)) {
+				return new AttrCmp(lhsForm.elems.get(2).text, op, opStr, rhsForm);
+			}
+			if (rhsForm.kind == Kind.LIST && rhsForm.elems.size() == 3 && "attr".equals(rhsForm.elems.get(0).text)
+					&& lamVar.equals(rhsForm.elems.get(1).text) && rhsForm.elems.get(2).kind == Kind.STRING
+					&& !sexprMentionsSymbol(lhsForm, lamVar)) {
+				DecimalBoundaryFolder.CmpOp flipped = flipCmpOp(op);
+				return new AttrCmp(rhsForm.elems.get(2).text, flipped, opStr, lhsForm);
+			}
+			return null;
+		}
+
 		private TypedVal evalNodeFilter(SExpr e) {
 			// Form 1: (node-filter f "attr" op val)
 			// Form 2: (node-filter f (lambda (u) <expr>))
@@ -1322,6 +1418,7 @@ public final class ImpScmCompiler {
 			}
 			String attrName = null;
 			String opStr = null;
+			DecimalBoundaryFolder.CmpOp fastCmpOp = null;
 			SExpr rhsExpr = null;
 			boolean fastPath = false;
 			String lamVar = null;
@@ -1330,6 +1427,7 @@ public final class ImpScmCompiler {
 			if (e.elems.size() == 5 && e.elems.get(2).kind == Kind.STRING) {
 				attrName = e.elems.get(2).text;
 				opStr = e.elems.get(3).text;
+				fastCmpOp = parseCmpOp(opStr);
 				rhsExpr = e.elems.get(4);
 				fastPath = true;
 			} else if (e.elems.size() == 3 && e.elems.get(2).kind == Kind.LIST
@@ -1340,19 +1438,15 @@ public final class ImpScmCompiler {
 				}
 				lamVar = lam.elems.get(1).elems.get(0).text;
 				lamBody = lam.elems.get(2);
-				// Fast OP_NODE_FILTER pushdown for simple (cmpOp (attr u "name") scalarRhs)
-				if (lamBody.kind == Kind.LIST && lamBody.elems.size() == 3
-						&& parseCmpOp(lamBody.elems.get(0).text) != null) {
-					SExpr lhsForm = lamBody.elems.get(1);
-					SExpr candRhs = lamBody.elems.get(2);
-					if (lhsForm.kind == Kind.LIST && lhsForm.elems.size() == 3
-							&& "attr".equals(lhsForm.elems.get(0).text) && lamVar.equals(lhsForm.elems.get(1).text)
-							&& lhsForm.elems.get(2).kind == Kind.STRING && !sexprMentionsSymbol(candRhs, lamVar)) {
-						attrName = lhsForm.elems.get(2).text;
-						opStr = lamBody.elems.get(0).text;
-						rhsExpr = candRhs;
-						fastPath = true;
-					}
+				// Fast OP_NODE_FILTER / OP_INDEX_SCAN pushdown for simple (cmpOp (attr u
+				// "name") scalarRhs)
+				AttrCmp simple = extractSimpleAttrCmp(lamBody, lamVar);
+				if (simple != null) {
+					attrName = simple.attrName();
+					opStr = simple.opStr();
+					fastCmpOp = simple.op();
+					rhsExpr = simple.rhsExpr();
+					fastPath = true;
 				}
 			} else {
 				throw new IllegalArgumentException("PARSE_ERROR: malformed node-filter");
@@ -1360,12 +1454,52 @@ public final class ImpScmCompiler {
 
 			if (srcF.knownEmpty) {
 				if (fastPath) {
-					if (parseCmpOp(opStr) == null) {
+					if (fastCmpOp == null) {
 						throw new IllegalArgumentException("PARSE_ERROR: unsupported node-filter op '" + opStr + "'");
 					}
 					resolveNodeAttr(srcF.domId, attrName);
 				}
 				return srcF;
+			}
+
+			// Compound range lambda auto-pushdown to OP_INDEX_SCAN.between_cc / between_co:
+			// (node-filter (domain-all "Dom") (lambda (u) (and (>= (attr u "a") lo)
+			// (<=|< (attr u "a") hi))))
+			if (!fastPath && srcF.isDomainAll && lamBody != null && lamBody.kind == Kind.LIST
+					&& lamBody.elems.size() == 3 && "and".equals(lamBody.elems.get(0).text)) {
+				AttrCmp c1 = extractSimpleAttrCmp(lamBody.elems.get(1), lamVar);
+				AttrCmp c2 = extractSimpleAttrCmp(lamBody.elems.get(2), lamVar);
+				if (c1 != null && c2 != null && c1.attrName().equals(c2.attrName())) {
+					AttrCmp loC = null;
+					AttrCmp hiC = null;
+					if (c1.op() == DecimalBoundaryFolder.CmpOp.GE && (c2.op() == DecimalBoundaryFolder.CmpOp.LE
+							|| c2.op() == DecimalBoundaryFolder.CmpOp.LT)) {
+						loC = c1;
+						hiC = c2;
+					} else if (c2.op() == DecimalBoundaryFolder.CmpOp.GE && (c1.op() == DecimalBoundaryFolder.CmpOp.LE
+							|| c1.op() == DecimalBoundaryFolder.CmpOp.LT)) {
+						loC = c2;
+						hiC = c1;
+					}
+					if (loC != null) {
+						AttrInfo ai = resolveNodeAttr(srcF.domId, loC.attrName());
+						if (isNumericAttr(ai) && hasRangeIndex(srcF.domId, ai.attrId)) {
+							TypedVal loVal = eval(loC.rhsExpr());
+							int savedPin = pinR(loVal);
+							TypedVal hiVal;
+							try {
+								hiVal = eval(hiC.rhsExpr());
+							} finally {
+								pinnedRMask = savedPin;
+							}
+							if (!loVal.bank.isVec() && !hiVal.bank.isVec()) {
+								boolean isBetweenCC = (hiC.op() == DecimalBoundaryFolder.CmpOp.LE);
+								return emitBetweenIndexScan(srcF.domId, loC.attrName(), ai,
+										isBetweenCC ? "between" : "between-co", isBetweenCC, loVal, hiVal);
+							}
+						}
+					}
+				}
 			}
 
 			if (!fastPath) {
@@ -1382,6 +1516,15 @@ public final class ImpScmCompiler {
 					this.nodeFilterVar = prevVar;
 					this.nodeFilterDom = prevDom;
 				}
+				if (predVec.bank == ValBank.SCALAR_BOOL && predVec.isConst) {
+					if (predVec.constVal == 0L) {
+						int dstF = allocF();
+						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
+								srcF.domId, 0);
+						return TypedVal.emptyFrontier(dstF, srcF.domId);
+					}
+					return srcF;
+				}
 				if (predVec.bank != ValBank.VEC_BOOL) {
 					throw new IllegalArgumentException(
 							"TYPE_MISMATCH: node-filter predicate must evaluate to BOOL vector, got " + predVec.bank);
@@ -1395,7 +1538,7 @@ public final class ImpScmCompiler {
 				return TypedVal.frontier(dstF, srcF.domId);
 			}
 
-			DecimalBoundaryFolder.CmpOp cmpOp = parseCmpOp(opStr);
+			DecimalBoundaryFolder.CmpOp cmpOp = fastCmpOp;
 			if (cmpOp == null) {
 				throw new IllegalArgumentException("PARSE_ERROR: unsupported node-filter op '" + opStr + "'");
 			}
@@ -1428,6 +1571,15 @@ public final class ImpScmCompiler {
 						0);
 				return TypedVal.frontier(dstF, srcF.domId);
 			}
+
+			// Single-predicate auto-pushdown from (node-filter (domain-all "Dom") ...) to
+			// OP_INDEX_SCAN when a range secondary index (0x01 Permutation or 0x02 ZoneMap)
+			// exists on a numeric column.
+			if (srcF.isDomainAll && cmpOp != DecimalBoundaryFolder.CmpOp.NE && isNumericAttr(ai)
+					&& hasRangeIndex(srcF.domId, ai.attrId)) {
+				return emitSingleIndexScan(srcF.domId, attrName, ai, opStr, cmpOp, rhsVal, srcF);
+			}
+
 			int dstF = allocF();
 
 			if (ai.isDecimal() || rhsVal.bank.isDecimal()) {
@@ -1504,7 +1656,6 @@ public final class ImpScmCompiler {
 			String opStr = e.elems.get(3).text;
 			boolean isBetweenCC = "between".equals(opStr) || "between_cc".equals(opStr);
 			boolean isBetweenCO = "between-co".equals(opStr) || "between_co".equals(opStr);
-			int dstF = allocF();
 
 			if (isBetweenCC || isBetweenCO) {
 				if (e.elems.size() != 6) {
@@ -1518,106 +1669,7 @@ public final class ImpScmCompiler {
 				} finally {
 					pinnedRMask = savedPin;
 				}
-				if (ai.isDecimal() || loVal.bank.isDecimal() || hiVal.bank.isDecimal()) {
-					int colPrec;
-					int colScale;
-					if (ai.isDecimal()) {
-						colPrec = ai.precision;
-						colScale = ai.scale;
-					} else {
-						ValBank colBank = attrTypeToVecBank(ai);
-						if (!colBank.isInt()) {
-							throw new IllegalArgumentException("TYPE_MISMATCH: cannot index-scan non-decimal column '"
-									+ attrName + "' (" + colBank + ") with DECIMAL; use (cast ...)");
-						}
-						colPrec = 18;
-						colScale = 0;
-					}
-					TypedVal decLo = ensureDecimal(loVal, opStr);
-					TypedVal decHi = ensureDecimal(hiVal, opStr);
-					int rLo;
-					if (decLo.isConst) {
-						DecimalBoundaryFolder.FoldedComparison fcLo = DecimalBoundaryFolder.foldComparison(
-								DecimalBoundaryFolder.CmpOp.GE, colPrec, colScale, decLo.constVal, decLo.scale);
-						if (fcLo.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
-							b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
-									domId, 0);
-							return TypedVal.emptyFrontier(dstF, domId);
-						}
-						long loThresh = (fcLo.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE)
-								? (ai.isDecimal() ? -(Decimal64.POW10[colPrec] - 1L) : Long.MIN_VALUE)
-								: fcLo.thresholdUnscaled();
-						if (decLo.reg >= 0 && loThresh == decLo.constVal) {
-							rLo = decLo.reg;
-						} else {
-							rLo = allocR();
-							b.emitLoadConstI64(rLo, loThresh);
-						}
-					} else {
-						if (decLo.scale > colScale) {
-							throw new IllegalArgumentException("TYPE_MISMATCH: dynamic index-scan lo scale ("
-									+ decLo.scale + ") exceeds column scale (" + colScale + ")");
-						}
-						rLo = (decLo.scale < colScale) ? rescaleDecimalUp(decLo, colScale).reg : decLo.reg;
-					}
-					int savedPinLo = pinnedRMask;
-					pinnedRMask |= (1 << rLo);
-					int rHi;
-					int subop = isBetweenCC
-							? ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC
-							: ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CO;
-					try {
-						if (decHi.isConst) {
-							DecimalBoundaryFolder.CmpOp hiCmp = isBetweenCC
-									? DecimalBoundaryFolder.CmpOp.LE
-									: DecimalBoundaryFolder.CmpOp.LT;
-							DecimalBoundaryFolder.FoldedComparison fcHi = DecimalBoundaryFolder.foldComparison(hiCmp,
-									colPrec, colScale, decHi.constVal, decHi.scale);
-							if (fcHi.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
-								b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0,
-										0, domId, 0);
-								return TypedVal.emptyFrontier(dstF, domId);
-							}
-							long hiThresh;
-							if (fcHi.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE) {
-								hiThresh = ai.isDecimal() ? (Decimal64.POW10[colPrec] - 1L) : Long.MAX_VALUE;
-								subop = ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC;
-							} else {
-								hiThresh = fcHi.thresholdUnscaled();
-								subop = (fcHi.op() == DecimalBoundaryFolder.CmpOp.LT)
-										? ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CO
-										: ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC;
-							}
-							if (decHi.reg >= 0 && hiThresh == decHi.constVal) {
-								rHi = decHi.reg;
-							} else {
-								rHi = allocR();
-								b.emitLoadConstI64(rHi, hiThresh);
-							}
-						} else {
-							if (decHi.scale > colScale) {
-								throw new IllegalArgumentException("TYPE_MISMATCH: dynamic index-scan hi scale ("
-										+ decHi.scale + ") exceeds column scale (" + colScale + ")");
-							}
-							rHi = (decHi.scale < colScale) ? rescaleDecimalUp(decHi, colScale).reg : decHi.reg;
-						}
-					} finally {
-						pinnedRMask = savedPinLo;
-					}
-					b.emitU16(ImpulseIsaTables.OP_INDEX_SCAN, subop, 0, dstF, 0, rLo, rHi, domId, ai.attrId);
-					return TypedVal.frontier(dstF, domId);
-				}
-				ValBank colBank = attrTypeToVecBank(ai);
-				if ((colBank.isInt() && (loVal.bank.isFloat() || hiVal.bank.isFloat()))
-						|| (colBank.isFloat() && (loVal.bank.isInt() || hiVal.bank.isInt()))) {
-					throw new IllegalArgumentException(
-							"TYPE_MISMATCH: implicit int/float index-scan comparison forbidden; use (cast ...)");
-				}
-				int subop = isBetweenCC
-						? ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC
-						: ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CO;
-				b.emitU16(ImpulseIsaTables.OP_INDEX_SCAN, subop, 0, dstF, 0, loVal.reg, hiVal.reg, domId, ai.attrId);
-				return TypedVal.frontier(dstF, domId);
+				return emitBetweenIndexScan(domId, attrName, ai, opStr, isBetweenCC, loVal, hiVal);
 			}
 
 			DecimalBoundaryFolder.CmpOp cmpOp = parseCmpOp(opStr);
@@ -1625,6 +1677,117 @@ public final class ImpScmCompiler {
 				throw new IllegalArgumentException("PARSE_ERROR: unsupported index-scan op '" + opStr + "'");
 			}
 			TypedVal loVal = eval(e.elems.get(4));
+			return emitSingleIndexScan(domId, attrName, ai, opStr, cmpOp, loVal, null);
+		}
+
+		private TypedVal emitBetweenIndexScan(int domId, String attrName, AttrInfo ai, String opStr,
+				boolean isBetweenCC, TypedVal loVal, TypedVal hiVal) {
+			int dstF = allocF();
+			if (ai.isDecimal() || loVal.bank.isDecimal() || hiVal.bank.isDecimal()) {
+				int colPrec;
+				int colScale;
+				if (ai.isDecimal()) {
+					colPrec = ai.precision;
+					colScale = ai.scale;
+				} else {
+					ValBank colBank = attrTypeToVecBank(ai);
+					if (!colBank.isInt()) {
+						throw new IllegalArgumentException("TYPE_MISMATCH: cannot index-scan non-decimal column '"
+								+ attrName + "' (" + colBank + ") with DECIMAL; use (cast ...)");
+					}
+					colPrec = 18;
+					colScale = 0;
+				}
+				TypedVal decLo = ensureDecimal(loVal, opStr);
+				TypedVal decHi = ensureDecimal(hiVal, opStr);
+				int rLo;
+				if (decLo.isConst) {
+					DecimalBoundaryFolder.FoldedComparison fcLo = DecimalBoundaryFolder.foldComparison(
+							DecimalBoundaryFolder.CmpOp.GE, colPrec, colScale, decLo.constVal, decLo.scale);
+					if (fcLo.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
+						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
+								domId, 0);
+						return TypedVal.emptyFrontier(dstF, domId);
+					}
+					long loThresh = (fcLo.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE)
+							? (ai.isDecimal() ? -(Decimal64.POW10[colPrec] - 1L) : Long.MIN_VALUE)
+							: fcLo.thresholdUnscaled();
+					if (decLo.reg >= 0 && loThresh == decLo.constVal) {
+						rLo = decLo.reg;
+					} else {
+						rLo = allocR();
+						b.emitLoadConstI64(rLo, loThresh);
+					}
+				} else {
+					if (decLo.scale > colScale) {
+						throw new IllegalArgumentException("TYPE_MISMATCH: dynamic index-scan lo scale (" + decLo.scale
+								+ ") exceeds column scale (" + colScale + ")");
+					}
+					rLo = (decLo.scale < colScale) ? rescaleDecimalUp(decLo, colScale).reg : decLo.reg;
+				}
+				int savedPinLo = pinnedRMask;
+				pinnedRMask |= (1 << rLo);
+				int rHi;
+				int subop = isBetweenCC
+						? ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC
+						: ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CO;
+				try {
+					if (decHi.isConst) {
+						DecimalBoundaryFolder.CmpOp hiCmp = isBetweenCC
+								? DecimalBoundaryFolder.CmpOp.LE
+								: DecimalBoundaryFolder.CmpOp.LT;
+						DecimalBoundaryFolder.FoldedComparison fcHi = DecimalBoundaryFolder.foldComparison(hiCmp,
+								colPrec, colScale, decHi.constVal, decHi.scale);
+						if (fcHi.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
+							b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
+									domId, 0);
+							return TypedVal.emptyFrontier(dstF, domId);
+						}
+						long hiThresh;
+						if (fcHi.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE) {
+							hiThresh = ai.isDecimal() ? (Decimal64.POW10[colPrec] - 1L) : Long.MAX_VALUE;
+							subop = ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC;
+						} else {
+							hiThresh = fcHi.thresholdUnscaled();
+							subop = (fcHi.op() == DecimalBoundaryFolder.CmpOp.LT)
+									? ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CO
+									: ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC;
+						}
+						if (decHi.reg >= 0 && hiThresh == decHi.constVal) {
+							rHi = decHi.reg;
+						} else {
+							rHi = allocR();
+							b.emitLoadConstI64(rHi, hiThresh);
+						}
+					} else {
+						if (decHi.scale > colScale) {
+							throw new IllegalArgumentException("TYPE_MISMATCH: dynamic index-scan hi scale ("
+									+ decHi.scale + ") exceeds column scale (" + colScale + ")");
+						}
+						rHi = (decHi.scale < colScale) ? rescaleDecimalUp(decHi, colScale).reg : decHi.reg;
+					}
+				} finally {
+					pinnedRMask = savedPinLo;
+				}
+				b.emitU16(ImpulseIsaTables.OP_INDEX_SCAN, subop, 0, dstF, 0, rLo, rHi, domId, ai.attrId);
+				return TypedVal.frontier(dstF, domId);
+			}
+			ValBank colBank = attrTypeToVecBank(ai);
+			if ((colBank.isInt() && (loVal.bank.isFloat() || hiVal.bank.isFloat()))
+					|| (colBank.isFloat() && (loVal.bank.isInt() || hiVal.bank.isInt()))) {
+				throw new IllegalArgumentException(
+						"TYPE_MISMATCH: implicit int/float index-scan comparison forbidden; use (cast ...)");
+			}
+			int subop = isBetweenCC
+					? ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC
+					: ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CO;
+			b.emitU16(ImpulseIsaTables.OP_INDEX_SCAN, subop, 0, dstF, 0, loVal.reg, hiVal.reg, domId, ai.attrId);
+			return TypedVal.frontier(dstF, domId);
+		}
+
+		private TypedVal emitSingleIndexScan(int domId, String attrName, AttrInfo ai, String opStr,
+				DecimalBoundaryFolder.CmpOp cmpOp, TypedVal loVal, TypedVal existingAllF) {
+			int dstF = allocF();
 			if (ai.isDecimal() || loVal.bank.isDecimal()) {
 				int colPrec;
 				int colScale;
@@ -1651,13 +1814,21 @@ public final class ImpScmCompiler {
 					}
 					if (fc.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE) {
 						if (!ai.isNullable()) {
+							if (existingAllF != null) {
+								return existingAllF;
+							}
 							b.emitU16(ImpulseIsaTables.OP_INIT_DOMAIN_SPAN,
 									ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN, 0, dstF, 0, 0, 0, domId, 0);
-							return TypedVal.frontier(dstF, domId);
+							return TypedVal.domainAllFrontier(dstF, domId);
 						}
-						int fAll = allocF();
-						b.emitU16(ImpulseIsaTables.OP_INIT_DOMAIN_SPAN,
-								ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN, 0, fAll, 0, 0, 0, domId, 0);
+						int fAll;
+						if (existingAllF != null) {
+							fAll = existingAllF.reg;
+						} else {
+							fAll = allocF();
+							b.emitU16(ImpulseIsaTables.OP_INIT_DOMAIN_SPAN,
+									ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN, 0, fAll, 0, 0, 0, domId, 0);
+						}
 						b.emitU16(ImpulseIsaTables.OP_NODE_FILTER, ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NOT_NULL, 0,
 								dstF, fAll, 0, 0, domId, ai.attrId);
 						return TypedVal.frontier(dstF, domId);
@@ -1817,12 +1988,12 @@ public final class ImpScmCompiler {
 			if (e.kind == Kind.FLOAT) {
 				int r = allocR();
 				b.emitLoadConstF64(r, e.fVal);
-				return TypedVal.scalar(ValBank.SCALAR_F64, r);
+				return TypedVal.constFloat(r, e.fVal);
 			}
 			if (e.kind == Kind.BOOL) {
 				int r = allocR();
 				b.emitLoadConstI64(r, e.bVal ? 1L : 0L);
-				return TypedVal.scalar(ValBank.SCALAR_BOOL, r);
+				return TypedVal.constBool(r, e.bVal);
 			}
 			if (e.kind == Kind.STRING) {
 				int r = allocR();
@@ -1886,7 +2057,7 @@ public final class ImpScmCompiler {
 				int dst = allocF();
 				b.emitU16(ImpulseIsaTables.OP_INIT_DOMAIN_SPAN, ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN, 0,
 						dst, 0, 0, 0, dom, 0);
-				return TypedVal.frontier(dst, dom);
+				return TypedVal.domainAllFrontier(dst, dom);
 			}
 			if ("empty-frontier".equals(head)) {
 				int dom = resolveDomain(e.elems.get(1).text);
@@ -2569,6 +2740,10 @@ public final class ImpScmCompiler {
 		}
 		ctx.b.emit(ImpulseIsaTables.OP_HALT, ImpulseIsaTables.SUBOP_HALT_OK, 0, 0, 0, 0, 0, 0);
 
+		if (enableOptimizations) {
+			ctx.b.replaceWords(eliminateDeadCode(ctx.b.toWordArray()));
+		}
+
 		int reqDoms = (snapshot != null && snapshot.getDomainNames() != null) ? snapshot.getDomainNames().size() : 0;
 		ImpulseImpbContainer container = ctx.b.buildImpb(0, 0, reqDoms);
 		ImpulseValidator.ValidationResult vr = ImpulseValidator.validate(container.codeWords);
@@ -2576,5 +2751,469 @@ public final class ImpScmCompiler {
 			throw new IllegalStateException("VALIDATION_ERROR: invalid v0.11 bytecode at pc=" + vr.badPc());
 		}
 		return new CompileResult(container, ctx.paramMap, ctx.outputNames, List.copyOf(ctx.outputSchema));
+	}
+
+	/**
+	 * Post-lowering backward register-liveness Dead Code Elimination (DCE) pass
+	 * over straight-line {@code impOps} v0.11 bytecode. Preserves
+	 * {@code (word, extWord)} pairs when {@code FLAG_EXTENDED} ({@code 0x08}) is
+	 * set, and safely bails out on any program containing control-flow jumps,
+	 * calls, morsel blocks, or stack spills.
+	 */
+	private static long[] eliminateDeadCode(long[] words) {
+		if (words.length == 0) {
+			return words;
+		}
+		// 1. Parse words into instruction spans [startIdx, len] and check for bailout
+		// ops.
+		int[] starts = new int[words.length];
+		int[] lens = new int[words.length];
+		int nInsns = 0;
+		for (int i = 0; i < words.length;) {
+			long w = words[i];
+			int op = (int) (w & 0xFFL);
+			int flags = (int) ((w >>> 12) & 0x0FL);
+			int len = ((flags & ImpulseIsaTables.FLAG_EXTENDED) != 0 && i + 1 < words.length) ? 2 : 1;
+			if (isDceBailoutOp(op)) {
+				return words;
+			}
+			starts[nInsns] = i;
+			lens[nInsns] = len;
+			nInsns++;
+			i += len;
+		}
+
+		// 2. Walk instructions backwards tracking 16-bit live masks for R, F, V banks.
+		boolean[] keep = new boolean[nInsns];
+		int liveR = 0;
+		int liveF = 0;
+		int liveV = 0;
+		int keptWordCount = 0;
+
+		for (int idx = nInsns - 1; idx >= 0; idx--) {
+			long w = words[starts[idx]];
+			int op = (int) (w & 0xFFL);
+			int subop = (int) ((w >>> 8) & 0x0FL);
+			int flags = (int) ((w >>> 12) & 0x0FL);
+			int s1 = (int) ((w >>> 16) & 0x0FL);
+			int dst = (int) ((w >>> 20) & 0x0FL);
+			int s3 = (int) ((w >>> 24) & 0x0FL);
+			int s2 = (int) ((w >>> 28) & 0x0FL);
+			boolean masked = (flags & ImpulseIsaTables.FLAG_MASKED_S3) != 0;
+			boolean scalarRhs = (flags & ImpulseIsaTables.FLAG_SCALAR_RHS) != 0;
+			boolean accum = (flags & ImpulseIsaTables.FLAG_ACCUM) != 0;
+
+			// Side-effecting / root ops: always keep
+			switch (op) {
+				case ImpulseIsaTables.OP_HALT, ImpulseIsaTables.OP_NOP, ImpulseIsaTables.OP_TRAP,
+						ImpulseIsaTables.OP_THROW, ImpulseIsaTables.OP_SET_MAX_DOP -> {
+					keep[idx] = true;
+					keptWordCount += lens[idx];
+					continue;
+				}
+				case ImpulseIsaTables.OP_ASSERT -> {
+					keep[idx] = true;
+					keptWordCount += lens[idx];
+					liveR |= (1 << s1);
+					continue;
+				}
+				case ImpulseIsaTables.OP_STABLE_CHECK -> {
+					keep[idx] = true;
+					keptWordCount += lens[idx];
+					liveF |= (1 << s1) | (1 << s2);
+					continue;
+				}
+				case ImpulseIsaTables.OP_COLLECT -> {
+					keep[idx] = true;
+					keptWordCount += lens[idx];
+					if (subop == ImpulseIsaTables.SUBOP_COLLECT_FRONTIER_BITSET
+							|| subop == ImpulseIsaTables.SUBOP_COLLECT_FRONTIER_IDS) {
+						liveF |= (1 << s1);
+					} else if (subop == ImpulseIsaTables.SUBOP_COLLECT_VEC
+							|| subop == ImpulseIsaTables.SUBOP_COLLECT_TABLE_COL) {
+						liveV |= (1 << s1);
+					} else if (subop == ImpulseIsaTables.SUBOP_COLLECT_SCALAR) {
+						liveR |= (1 << s1);
+					}
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+					continue;
+				}
+				default -> {
+				}
+			}
+
+			// Pure register-producing ops: determine destination bank (0=R, 1=F, 2=V,
+			// -1=unknown)
+			int dstBank = pureDstBank(op, subop);
+			if (dstBank < 0) {
+				// Unknown / unhandled op: bail out conservatively
+				return words;
+			}
+
+			int dstBit = 1 << dst;
+			boolean dstLive = switch (dstBank) {
+				case 0 -> (liveR & dstBit) != 0;
+				case 1 -> (liveF & dstBit) != 0;
+				default -> (liveV & dstBit) != 0;
+			};
+			if (!dstLive) {
+				// Dead instruction — drop (including its 0xFF extension payload word if any)
+				continue;
+			}
+
+			keep[idx] = true;
+			keptWordCount += lens[idx];
+
+			// Clear dst from live mask unless instruction accumulates / mutates dst
+			// in-place
+			boolean inPlace = accum
+					|| (op == ImpulseIsaTables.OP_FSEED && (subop == ImpulseIsaTables.SUBOP_FSEED_INSERT_REG
+							|| subop == ImpulseIsaTables.SUBOP_FSEED_REMOVE_REG))
+					|| (op == ImpulseIsaTables.OP_VEC_POINT && subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_SET);
+			if (!inPlace) {
+				if (dstBank == 0) {
+					liveR &= ~dstBit;
+				} else if (dstBank == 1) {
+					liveF &= ~dstBit;
+				} else {
+					liveV &= ~dstBit;
+				}
+			}
+
+			// Mark all source registers live
+			switch (op) {
+				case ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.OP_LOAD_CONST_POOL,
+						ImpulseIsaTables.OP_LOAD_PARAM, ImpulseIsaTables.OP_LOAD_COLUMN,
+						ImpulseIsaTables.OP_HAS_TOPOLOGY -> {
+					// No register inputs
+				}
+				case ImpulseIsaTables.OP_INIT_DOMAIN_SPAN -> {
+					if (subop != ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN) {
+						liveR |= (1 << s1) | (1 << s2);
+					}
+				}
+				case ImpulseIsaTables.OP_FSEED -> {
+					if (subop == ImpulseIsaTables.SUBOP_FSEED_SINGLE_REG
+							|| subop == ImpulseIsaTables.SUBOP_FSEED_INSERT_REG
+							|| subop == ImpulseIsaTables.SUBOP_FSEED_REMOVE_REG) {
+						liveR |= (1 << s1);
+					}
+				}
+				case ImpulseIsaTables.OP_MOV -> {
+					if (subop == 0) {
+						liveR |= (1 << s1);
+					} else if (subop == 1) {
+						liveF |= (1 << s1);
+					} else {
+						liveV |= (1 << s1);
+					}
+				}
+				case ImpulseIsaTables.OP_SCALAR_INT_ALU -> {
+					liveR |= (1 << s1);
+					if (subop != ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_NOT) {
+						liveR |= (1 << s2);
+					}
+				}
+				case ImpulseIsaTables.OP_SCALAR_FP_ALU -> {
+					liveR |= (1 << s1);
+					if (subop <= ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_DIV
+							|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_MIN
+							|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_MAX
+							|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_FMA
+							|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_SAFE_DIV) {
+						liveR |= (1 << s2);
+					}
+					if (subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_FMA) {
+						liveR |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_SCALAR_3VL -> {
+					liveR |= (1 << s1);
+					if (subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_NOT
+							&& subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NULL
+							&& subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NOT_NULL) {
+						liveR |= (1 << s2);
+					}
+				}
+				case ImpulseIsaTables.OP_SCALAR_DECIMAL_ALU -> {
+					liveR |= (1 << s1);
+					if (subop <= ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_DIV_SAFE) {
+						liveR |= (1 << s2);
+					}
+					if (subop == ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_MUL_DIV_ROUND) {
+						liveR |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_SET_OP -> liveF |= (1 << s1) | (1 << s2);
+				case ImpulseIsaTables.OP_SET_COMPLEMENT, ImpulseIsaTables.OP_SET_CARDINALITY -> liveF |= (1 << s1);
+				case ImpulseIsaTables.OP_SET_CONTAINS -> {
+					liveF |= (1 << s1);
+					liveR |= (1 << s2);
+				}
+				case ImpulseIsaTables.OP_SET_CONVERT -> {
+					if (subop == ImpulseIsaTables.SUBOP_SET_CONVERT_F2V_IDS
+							|| subop == ImpulseIsaTables.SUBOP_SET_CONVERT_F2B) {
+						liveF |= (1 << s1);
+					} else {
+						liveV |= (1 << s1);
+					}
+				}
+				case ImpulseIsaTables.OP_WALK -> {
+					liveF |= (1 << s1);
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_WALK_FILTERED -> {
+					liveF |= (1 << s1);
+					if (scalarRhs) {
+						liveR |= (1 << s2);
+					} else {
+						liveV |= (1 << s2);
+					}
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_DEGREE -> {
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_SPMV -> {
+					liveV |= (1 << s1);
+					if (subop >= 1) {
+						liveV |= (1 << s2);
+					}
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_GATHER_NODE_ATTR, ImpulseIsaTables.OP_GATHER_EDGE_ATTR -> {
+					if (subop == 0) {
+						liveV |= (1 << s1);
+					} else {
+						liveF |= (1 << s1);
+					}
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_GATHER_VEC -> {
+					liveV |= (1 << s1) | (1 << s2);
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_NODE_FILTER -> {
+					liveF |= (1 << s1);
+					if (subop != ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NULL
+							&& subop != ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NOT_NULL) {
+						if (scalarRhs) {
+							liveR |= (1 << s2);
+						} else {
+							liveV |= (1 << s2);
+						}
+						if (subop == ImpulseIsaTables.SUBOP_NODE_FILTER_BETWEEN) {
+							if (scalarRhs) {
+								liveR |= (1 << s3);
+							} else {
+								liveV |= (1 << s3);
+							}
+						}
+					}
+				}
+				case ImpulseIsaTables.OP_INDEX_SCAN -> {
+					liveR |= (1 << s2);
+					if (subop == ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC
+							|| subop == ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CO) {
+						liveR |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_VEC_CMP -> {
+					liveV |= (1 << s1);
+					if (subop != 7) { // not IS_NULL
+						if (scalarRhs) {
+							liveR |= (1 << s2);
+						} else {
+							liveV |= (1 << s2);
+						}
+					}
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_VEC_3VL_OP -> {
+					liveV |= (1 << s1);
+					if (subop != ImpulseIsaTables.SUBOP_VEC_3VL_OP_NOT) {
+						if (scalarRhs) {
+							liveR |= (1 << s2);
+						} else {
+							liveV |= (1 << s2);
+						}
+					}
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_VEC_STR_PRED, ImpulseIsaTables.OP_COALESCE -> {
+					liveV |= (1 << s1);
+					if (scalarRhs) {
+						liveR |= (1 << s2);
+					} else {
+						liveV |= (1 << s2);
+					}
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_VEC_MATH_ARITH -> {
+					liveV |= (1 << s1);
+					if (subop <= 7) {
+						if (scalarRhs) {
+							liveR |= (1 << s2);
+						} else {
+							liveV |= (1 << s2);
+						}
+					}
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_VEC_MATH_EXP_LOG, ImpulseIsaTables.OP_VEC_MATH_TRIG_HYP,
+						ImpulseIsaTables.OP_VEC_MATH_ACT, ImpulseIsaTables.OP_VEC_INT_BITWISE -> {
+					liveV |= (1 << s1);
+					if (scalarRhs) {
+						liveR |= (1 << s2);
+					} else {
+						liveV |= (1 << s2);
+					}
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_VEC_TERNARY -> {
+					liveV |= (1 << s1) | (1 << s3);
+					if (scalarRhs) {
+						liveR |= (1 << s2);
+					} else {
+						liveV |= (1 << s2);
+					}
+				}
+				case ImpulseIsaTables.OP_VEC_BLEND -> {
+					liveV |= (1 << s1) | (1 << s3);
+					if (subop == ImpulseIsaTables.SUBOP_VEC_BLEND_KLEENE_VR
+							|| subop == ImpulseIsaTables.SUBOP_VEC_BLEND_CASE_VR || scalarRhs) {
+						liveR |= (1 << s2);
+					} else {
+						liveV |= (1 << s2);
+					}
+				}
+				case ImpulseIsaTables.OP_VEC_INIT -> liveR |= (1 << s2);
+				case ImpulseIsaTables.OP_VEC_POINT -> {
+					if (subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_GET) {
+						liveV |= (1 << s1);
+						liveR |= (1 << s2);
+					} else if (subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_SET) {
+						liveR |= (1 << s1) | (1 << s2);
+					} else {
+						liveV |= (1 << s1);
+					}
+				}
+				case ImpulseIsaTables.OP_VEC_REDUCE -> {
+					liveV |= (1 << s1);
+					if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				case ImpulseIsaTables.OP_VEC_DECIMAL_ALU -> {
+					liveV |= (1 << s1);
+					if (subop <= ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_DIV_SAFE) {
+						if (scalarRhs) {
+							liveR |= (1 << s2);
+						} else {
+							liveV |= (1 << s2);
+						}
+					}
+					if (subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_R
+							|| subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_SAFE_R) {
+						liveR |= (1 << s3);
+					} else if (subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_V) {
+						liveV |= (1 << s3);
+					} else if (masked) {
+						liveF |= (1 << s3);
+					}
+				}
+				default -> {
+					return words;
+				}
+			}
+		}
+
+		if (keptWordCount == words.length) {
+			return words;
+		}
+		long[] out = new long[keptWordCount];
+		int pos = 0;
+		for (int idx = 0; idx < nInsns; idx++) {
+			if (!keep[idx]) {
+				continue;
+			}
+			int start = starts[idx];
+			int len = lens[idx];
+			out[pos++] = words[start];
+			if (len == 2) {
+				out[pos++] = words[start + 1];
+			}
+		}
+		return out;
+	}
+
+	private static boolean isDceBailoutOp(int op) {
+		return switch (op) {
+			case ImpulseIsaTables.OP_JMP, ImpulseIsaTables.OP_JCC, ImpulseIsaTables.OP_LOOP_DECR,
+					ImpulseIsaTables.OP_CALL, ImpulseIsaTables.OP_RET, ImpulseIsaTables.OP_WALK_MORSEL,
+					ImpulseIsaTables.OP_FILTER_MORSEL, ImpulseIsaTables.OP_MORSEL_COMMIT,
+					ImpulseIsaTables.OP_MORSEL_END, ImpulseIsaTables.OP_SPILL, ImpulseIsaTables.OP_RELOAD,
+					ImpulseIsaTables.OP_SWAP ->
+				true;
+			default -> false;
+		};
+	}
+
+	private static int pureDstBank(int op, int subop) {
+		return switch (op) {
+			case ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.OP_SCALAR_INT_ALU, ImpulseIsaTables.OP_SCALAR_FP_ALU,
+					ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.OP_SCALAR_DECIMAL_ALU,
+					ImpulseIsaTables.OP_SET_CARDINALITY, ImpulseIsaTables.OP_SET_CONTAINS,
+					ImpulseIsaTables.OP_VEC_REDUCE, ImpulseIsaTables.OP_HAS_TOPOLOGY ->
+				0; // R
+			case ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.OP_INIT_DOMAIN_SPAN, ImpulseIsaTables.OP_SET_OP,
+					ImpulseIsaTables.OP_SET_COMPLEMENT, ImpulseIsaTables.OP_WALK, ImpulseIsaTables.OP_WALK_FILTERED,
+					ImpulseIsaTables.OP_NODE_FILTER, ImpulseIsaTables.OP_INDEX_SCAN ->
+				1; // F
+			case ImpulseIsaTables.OP_DEGREE, ImpulseIsaTables.OP_SPMV, ImpulseIsaTables.OP_LOAD_COLUMN,
+					ImpulseIsaTables.OP_GATHER_NODE_ATTR, ImpulseIsaTables.OP_GATHER_EDGE_ATTR,
+					ImpulseIsaTables.OP_GATHER_VEC, ImpulseIsaTables.OP_VEC_CMP, ImpulseIsaTables.OP_VEC_3VL_OP,
+					ImpulseIsaTables.OP_VEC_STR_PRED, ImpulseIsaTables.OP_VEC_MATH_ARITH,
+					ImpulseIsaTables.OP_VEC_MATH_EXP_LOG, ImpulseIsaTables.OP_VEC_MATH_TRIG_HYP,
+					ImpulseIsaTables.OP_VEC_MATH_ACT, ImpulseIsaTables.OP_VEC_INT_BITWISE,
+					ImpulseIsaTables.OP_VEC_TERNARY, ImpulseIsaTables.OP_VEC_BLEND, ImpulseIsaTables.OP_COALESCE,
+					ImpulseIsaTables.OP_VEC_INIT, ImpulseIsaTables.OP_VEC_DECIMAL_ALU ->
+				2; // V
+			case ImpulseIsaTables.OP_LOAD_CONST_POOL, ImpulseIsaTables.OP_LOAD_PARAM, ImpulseIsaTables.OP_MOV ->
+				(subop == 0) ? 0 : (subop == 1 ? 1 : 2);
+			case ImpulseIsaTables.OP_SET_CONVERT ->
+				(subop == ImpulseIsaTables.SUBOP_SET_CONVERT_V2F_IDS || subop == ImpulseIsaTables.SUBOP_SET_CONVERT_B2F)
+						? 1
+						: 2;
+			case ImpulseIsaTables.OP_VEC_POINT ->
+				(subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_GET || subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_LEN)
+						? 0
+						: 2;
+			default -> -1;
+		};
 	}
 }

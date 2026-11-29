@@ -189,6 +189,24 @@ public class GraphSnapshot
 		return false;
 	}
 
+	/**
+	 * Returns {@code true} iff a node-level range secondary index ({@code 0x01}
+	 * Permutation or {@code 0x02} ZoneMap, {@code relationId == 0xFFFF}) exists for
+	 * {@code (domainId, attributeIndex)}. Excludes non-range index types
+	 * ({@code 0x03..0x08}) so compilers do not false-positive into
+	 * {@code OP_INDEX_SCAN}.
+	 */
+	public boolean hasRangeSecondaryIndex(int domainId, int attributeIndex) {
+		for (BinarySnapshotLoader.LoadedIndex idx : secondaryIndices) {
+			if (idx.relationId() == 0xFFFF && idx.domainId() == domainId && idx.attributeIndex() == attributeIndex
+					&& (idx.indexType() == DefaultSnapshotBuilder.INDEX_TYPE_PERMUTATION
+							|| idx.indexType() == DefaultSnapshotBuilder.INDEX_TYPE_ZONE_MAP)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private static int parseNonNegativeSlot(String s) {
 		if (s == null || s.isEmpty()) {
 			return -1;

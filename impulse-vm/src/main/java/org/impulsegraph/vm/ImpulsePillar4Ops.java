@@ -2345,6 +2345,120 @@ public final class ImpulsePillar4Ops {
 		return lo;
 	}
 
+	private static boolean matchU64Subop(int subop, long x, long lo, boolean hiValid, long hi) {
+		return switch (subop) {
+			case SUBOP_INDEX_SCAN_EQ -> x == lo;
+			case SUBOP_INDEX_SCAN_BETWEEN_CC ->
+				hiValid && Long.compareUnsigned(x, lo) >= 0 && Long.compareUnsigned(x, hi) <= 0;
+			case SUBOP_INDEX_SCAN_BETWEEN_CO ->
+				hiValid && Long.compareUnsigned(x, lo) >= 0 && Long.compareUnsigned(x, hi) < 0;
+			case SUBOP_INDEX_SCAN_LT -> Long.compareUnsigned(x, lo) < 0;
+			case SUBOP_INDEX_SCAN_LE -> Long.compareUnsigned(x, lo) <= 0;
+			case SUBOP_INDEX_SCAN_GT -> Long.compareUnsigned(x, lo) > 0;
+			case SUBOP_INDEX_SCAN_GE -> Long.compareUnsigned(x, lo) >= 0;
+			default -> false;
+		};
+	}
+
+	private static boolean matchF64Subop(int subop, double x, double loF, boolean hiValid, double hiF) {
+		return switch (subop) {
+			case SUBOP_INDEX_SCAN_EQ -> x == loF;
+			case SUBOP_INDEX_SCAN_BETWEEN_CC -> hiValid && !Double.isNaN(hiF) && x >= loF && x <= hiF;
+			case SUBOP_INDEX_SCAN_BETWEEN_CO -> hiValid && !Double.isNaN(hiF) && x >= loF && x < hiF;
+			case SUBOP_INDEX_SCAN_LT -> x < loF;
+			case SUBOP_INDEX_SCAN_LE -> x <= loF;
+			case SUBOP_INDEX_SCAN_GT -> x > loF;
+			case SUBOP_INDEX_SCAN_GE -> x >= loF;
+			default -> false;
+		};
+	}
+
+	private static int lowerBoundPermU64(ImpulseSnapshotView.OffHeapSecondaryIndex perm,
+			ImpulseSnapshotView.OffHeapAttrColumn off, int count, long key) {
+		int lo = 0;
+		int hi = count;
+		while (lo < hi) {
+			int mid = (lo + hi) >>> 1;
+			int u = perm.permNodeId(mid);
+			if (u >= 0 && u < off.count() && off.isValidAt(u) && Long.compareUnsigned(off.readI64(u), key) < 0) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		return lo;
+	}
+
+	private static int upperBoundPermU64(ImpulseSnapshotView.OffHeapSecondaryIndex perm,
+			ImpulseSnapshotView.OffHeapAttrColumn off, int count, long key) {
+		int lo = 0;
+		int hi = count;
+		while (lo < hi) {
+			int mid = (lo + hi) >>> 1;
+			int u = perm.permNodeId(mid);
+			if (u >= 0 && u < off.count() && off.isValidAt(u) && Long.compareUnsigned(off.readI64(u), key) <= 0) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		return lo;
+	}
+
+	private static int lowerBoundPermF64(ImpulseSnapshotView.OffHeapSecondaryIndex perm,
+			ImpulseSnapshotView.OffHeapAttrColumn off, int count, double key) {
+		int lo = 0;
+		int hi = count;
+		while (lo < hi) {
+			int mid = (lo + hi) >>> 1;
+			int u = perm.permNodeId(mid);
+			if (u >= 0 && u < off.count() && off.isValidAt(u)) {
+				double x = off.readF64(u);
+				if (!Double.isNaN(x) && x < key) {
+					lo = mid + 1;
+					continue;
+				}
+			}
+			hi = mid;
+		}
+		return lo;
+	}
+
+	private static int upperBoundPermF64(ImpulseSnapshotView.OffHeapSecondaryIndex perm,
+			ImpulseSnapshotView.OffHeapAttrColumn off, int count, double key) {
+		int lo = 0;
+		int hi = count;
+		while (lo < hi) {
+			int mid = (lo + hi) >>> 1;
+			int u = perm.permNodeId(mid);
+			if (u >= 0 && u < off.count() && off.isValidAt(u)) {
+				double x = off.readF64(u);
+				if (!Double.isNaN(x) && x <= key) {
+					lo = mid + 1;
+					continue;
+				}
+			}
+			hi = mid;
+		}
+		return lo;
+	}
+
+	private static int validEndPermF64(ImpulseSnapshotView.OffHeapSecondaryIndex perm,
+			ImpulseSnapshotView.OffHeapAttrColumn off, int count) {
+		int lo = 0;
+		int hi = count;
+		while (lo < hi) {
+			int mid = (lo + hi) >>> 1;
+			int u = perm.permNodeId(mid);
+			if (u >= 0 && u < off.count() && off.isValidAt(u) && !Double.isNaN(off.readF64(u))) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		return lo;
+	}
+
 	private static int validEndPerm(ImpulseSnapshotView.OffHeapSecondaryIndex perm,
 			ImpulseSnapshotView.OffHeapAttrColumn off, int count) {
 		if (!off.nullable()) {
@@ -2501,24 +2615,66 @@ public final class ImpulsePillar4Ops {
 		}
 
 		if (tag == ImpulseVector.TAG_U64) {
+			if ((subop == SUBOP_INDEX_SCAN_BETWEEN_CC && (!hiValid || Long.compareUnsigned(loBits, hiBits) > 0))
+					|| (subop == SUBOP_INDEX_SCAN_BETWEEN_CO
+							&& (!hiValid || Long.compareUnsigned(loBits, hiBits) >= 0))) {
+				return;
+			}
+
+			// Path 1: Physical Permutation Index (0x01) — O(log N + K) exact u64 binary
+			// search.
+			ImpulseSnapshotView.OffHeapSecondaryIndex perm = view.getPermutationIndex(domId, attrId);
+			if (perm != null && (!off.nullable() || perm.permIsNullsLast())) {
+				int pCount = Math.min(perm.permCount(), n);
+				int startPos;
+				int endPos;
+				switch (subop) {
+					case SUBOP_INDEX_SCAN_EQ -> {
+						startPos = lowerBoundPermU64(perm, off, pCount, loBits);
+						endPos = upperBoundPermU64(perm, off, pCount, loBits);
+					}
+					case SUBOP_INDEX_SCAN_BETWEEN_CC -> {
+						startPos = lowerBoundPermU64(perm, off, pCount, loBits);
+						endPos = upperBoundPermU64(perm, off, pCount, hiBits);
+					}
+					case SUBOP_INDEX_SCAN_BETWEEN_CO -> {
+						startPos = lowerBoundPermU64(perm, off, pCount, loBits);
+						endPos = lowerBoundPermU64(perm, off, pCount, hiBits);
+					}
+					case SUBOP_INDEX_SCAN_LT -> {
+						startPos = 0;
+						endPos = lowerBoundPermU64(perm, off, pCount, loBits);
+					}
+					case SUBOP_INDEX_SCAN_LE -> {
+						startPos = 0;
+						endPos = upperBoundPermU64(perm, off, pCount, loBits);
+					}
+					case SUBOP_INDEX_SCAN_GT -> {
+						startPos = upperBoundPermU64(perm, off, pCount, loBits);
+						endPos = validEndPerm(perm, off, pCount);
+					}
+					case SUBOP_INDEX_SCAN_GE -> {
+						startPos = lowerBoundPermU64(perm, off, pCount, loBits);
+						endPos = validEndPerm(perm, off, pCount);
+					}
+					default -> {
+						return;
+					}
+				}
+				for (int pos = startPos; pos < endPos; pos++) {
+					int u = perm.permNodeId(pos);
+					if (u >= 0 && u < n && off.isValidAt(u)) {
+						out.add(u);
+					}
+				}
+				return;
+			}
+
 			for (int u = 0; u < n; u++) {
 				if (!off.isValidAt(u)) {
 					continue;
 				}
-				long x = off.readI64(u);
-				boolean keep = switch (subop) {
-					case SUBOP_INDEX_SCAN_EQ -> x == loBits;
-					case SUBOP_INDEX_SCAN_BETWEEN_CC ->
-						hiValid && Long.compareUnsigned(x, loBits) >= 0 && Long.compareUnsigned(x, hiBits) <= 0;
-					case SUBOP_INDEX_SCAN_BETWEEN_CO ->
-						hiValid && Long.compareUnsigned(x, loBits) >= 0 && Long.compareUnsigned(x, hiBits) < 0;
-					case SUBOP_INDEX_SCAN_LT -> Long.compareUnsigned(x, loBits) < 0;
-					case SUBOP_INDEX_SCAN_LE -> Long.compareUnsigned(x, loBits) <= 0;
-					case SUBOP_INDEX_SCAN_GT -> Long.compareUnsigned(x, loBits) > 0;
-					case SUBOP_INDEX_SCAN_GE -> Long.compareUnsigned(x, loBits) >= 0;
-					default -> false;
-				};
-				if (keep) {
+				if (matchU64Subop(subop, off.readI64(u), loBits, hiValid, hiBits)) {
 					out.add(u);
 				}
 			}
@@ -2531,22 +2687,109 @@ public final class ImpulsePillar4Ops {
 			if (Double.isNaN(loF)) {
 				return;
 			}
+			if ((subop == SUBOP_INDEX_SCAN_BETWEEN_CC && (!hiValid || Double.isNaN(hiF) || loF > hiF))
+					|| (subop == SUBOP_INDEX_SCAN_BETWEEN_CO && (!hiValid || Double.isNaN(hiF) || loF >= hiF))) {
+				return;
+			}
+
+			// Path 1: Physical Permutation Index (0x01) — O(log N + K) exact f64 binary
+			// search. NaNs and NULLs sort last; -0.0 and +0.0 compare equal under IEEE-754.
+			ImpulseSnapshotView.OffHeapSecondaryIndex perm = view.getPermutationIndex(domId, attrId);
+			if (perm != null && (!off.nullable() || perm.permIsNullsLast())) {
+				int pCount = Math.min(perm.permCount(), n);
+				int startPos;
+				int endPos;
+				switch (subop) {
+					case SUBOP_INDEX_SCAN_EQ -> {
+						startPos = lowerBoundPermF64(perm, off, pCount, loF);
+						endPos = upperBoundPermF64(perm, off, pCount, loF);
+					}
+					case SUBOP_INDEX_SCAN_BETWEEN_CC -> {
+						startPos = lowerBoundPermF64(perm, off, pCount, loF);
+						endPos = upperBoundPermF64(perm, off, pCount, hiF);
+					}
+					case SUBOP_INDEX_SCAN_BETWEEN_CO -> {
+						startPos = lowerBoundPermF64(perm, off, pCount, loF);
+						endPos = lowerBoundPermF64(perm, off, pCount, hiF);
+					}
+					case SUBOP_INDEX_SCAN_LT -> {
+						startPos = 0;
+						endPos = lowerBoundPermF64(perm, off, pCount, loF);
+					}
+					case SUBOP_INDEX_SCAN_LE -> {
+						startPos = 0;
+						endPos = upperBoundPermF64(perm, off, pCount, loF);
+					}
+					case SUBOP_INDEX_SCAN_GT -> {
+						startPos = upperBoundPermF64(perm, off, pCount, loF);
+						endPos = validEndPermF64(perm, off, pCount);
+					}
+					case SUBOP_INDEX_SCAN_GE -> {
+						startPos = lowerBoundPermF64(perm, off, pCount, loF);
+						endPos = validEndPermF64(perm, off, pCount);
+					}
+					default -> {
+						return;
+					}
+				}
+				for (int pos = startPos; pos < endPos; pos++) {
+					int u = perm.permNodeId(pos);
+					if (u >= 0 && u < n && off.isValidAt(u) && !Double.isNaN(off.readF64(u))) {
+						out.add(u);
+					}
+				}
+				return;
+			}
+
+			// Path 2: Physical ZoneMap Index (0x02) — O(pages) block pruning + exact f64
+			// row scan.
+			ImpulseSnapshotView.OffHeapSecondaryIndex zm = view.getZoneMapIndex(domId, attrId);
+			if (zm != null && !zm.zmIsExactI64()) {
+				int pageSize = zm.zmPageSize();
+				int pageCount = zm.zmPageCount();
+				for (int p = 0; p < pageCount; p++) {
+					double pMin = zm.zmMinF64(p);
+					double pMax = zm.zmMaxF64(p);
+					if (pMin > pMax || Double.isNaN(pMin) || Double.isNaN(pMax)) {
+						continue; // all-NULL or all-NaN page
+					}
+					boolean eligible = switch (subop) {
+						case SUBOP_INDEX_SCAN_EQ -> loF >= pMin && loF <= pMax;
+						case SUBOP_INDEX_SCAN_BETWEEN_CC -> pMax >= loF && pMin <= hiF;
+						case SUBOP_INDEX_SCAN_BETWEEN_CO -> pMax >= loF && pMin < hiF;
+						case SUBOP_INDEX_SCAN_LT -> pMin < loF;
+						case SUBOP_INDEX_SCAN_LE -> pMin <= loF;
+						case SUBOP_INDEX_SCAN_GT -> pMax > loF;
+						case SUBOP_INDEX_SCAN_GE -> pMax >= loF;
+						default -> false;
+					};
+					if (!eligible) {
+						continue;
+					}
+					long startL = (long) p * (long) pageSize;
+					if (startL >= n) {
+						break;
+					}
+					int start = (int) startL;
+					int end = (int) Math.min(startL + pageSize, n);
+					for (int u = start; u < end; u++) {
+						if (!off.isValidAt(u)) {
+							continue;
+						}
+						if (matchF64Subop(subop, off.readF64(u), loF, hiValid, hiF)) {
+							out.add(u);
+						}
+					}
+				}
+				return;
+			}
+
+			// Path 3: Direct off-heap fallback scan (zero-alloc)
 			for (int u = 0; u < n; u++) {
 				if (!off.isValidAt(u)) {
 					continue;
 				}
-				double x = off.readF64(u);
-				boolean keep = switch (subop) {
-					case SUBOP_INDEX_SCAN_EQ -> x == loF;
-					case SUBOP_INDEX_SCAN_BETWEEN_CC -> hiValid && !Double.isNaN(hiF) && x >= loF && x <= hiF;
-					case SUBOP_INDEX_SCAN_BETWEEN_CO -> hiValid && !Double.isNaN(hiF) && x >= loF && x < hiF;
-					case SUBOP_INDEX_SCAN_LT -> x < loF;
-					case SUBOP_INDEX_SCAN_LE -> x <= loF;
-					case SUBOP_INDEX_SCAN_GT -> x > loF;
-					case SUBOP_INDEX_SCAN_GE -> x >= loF;
-					default -> false;
-				};
-				if (keep) {
+				if (matchF64Subop(subop, off.readF64(u), loF, hiValid, hiF)) {
 					out.add(u);
 				}
 			}
