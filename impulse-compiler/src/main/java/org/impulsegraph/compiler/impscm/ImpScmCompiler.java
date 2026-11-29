@@ -310,7 +310,7 @@ public final class ImpScmCompiler {
 				if (nextMorselV > 15) {
 					nextMorselV = 12;
 				}
-				if (r == predReg || (pinnedVMask & (1 << r)) != 0) {
+				if ((pinnedVMask & (1 << r)) != 0) {
 					continue;
 				}
 				return r;
@@ -322,9 +322,13 @@ public final class ImpScmCompiler {
 	private static final class Ctx {
 		final ImpulseGraphSnapshot snap;
 		final ProgramBuilder b = new ProgramBuilder();
-		int nextR = 0, nextF = 0, nextV = 0, nextParamId = 0, outputSlot = 0;
+		int nextParamId = 0, outputSlot = 0;
 		int pinnedRMask = 0;
+		int pinnedFMask = 0;
 		int pinnedVMask = 0;
+		final int[] envRefR = new int[16];
+		final int[] envRefF = new int[16];
+		final int[] envRefV = new int[16];
 		Map<String, TypedVal> env = new HashMap<>();
 		final Map<String, Integer> paramMap = new LinkedHashMap<>();
 		final List<String> outputNames = new ArrayList<>();
@@ -345,11 +349,47 @@ public final class ImpScmCompiler {
 			return foldWs;
 		}
 
+		void retainEnv(TypedVal v) {
+			if (v == null || v.reg < 0 || v.reg >= 16) {
+				return;
+			}
+			if (v.bank.isScalar()) {
+				envRefR[v.reg]++;
+			} else if (v.bank == ValBank.FRONTIER) {
+				envRefF[v.reg]++;
+			} else if (v.bank.isVec()) {
+				envRefV[v.reg]++;
+			}
+		}
+
+		void releaseEnv(TypedVal v) {
+			if (v == null || v.reg < 0 || v.reg >= 16) {
+				return;
+			}
+			if (v.bank.isScalar() && envRefR[v.reg] > 0) {
+				envRefR[v.reg]--;
+			} else if (v.bank == ValBank.FRONTIER && envRefF[v.reg] > 0) {
+				envRefF[v.reg]--;
+			} else if (v.bank.isVec() && envRefV[v.reg] > 0) {
+				envRefV[v.reg]--;
+			}
+		}
+
 		int liveRMask() {
 			int mask = pinnedRMask;
-			for (TypedVal v : env.values()) {
-				if (v.bank.isScalar() && v.reg >= 0 && v.reg < 16) {
-					mask |= (1 << v.reg);
+			for (int r = 0; r < 16; r++) {
+				if (envRefR[r] > 0) {
+					mask |= (1 << r);
+				}
+			}
+			return mask;
+		}
+
+		int liveFMask() {
+			int mask = pinnedFMask;
+			for (int f = 0; f < 16; f++) {
+				if (envRefF[f] > 0) {
+					mask |= (1 << f);
 				}
 			}
 			return mask;
@@ -357,19 +397,15 @@ public final class ImpScmCompiler {
 
 		int liveVMask() {
 			int mask = pinnedVMask;
-			for (TypedVal v : env.values()) {
-				if (v.bank.isVec() && v.reg >= 0 && v.reg < 8) {
-					mask |= (1 << v.reg);
+			for (int v = 0; v < 16; v++) {
+				if (envRefV[v] > 0) {
+					mask |= (1 << v);
 				}
 			}
 			return mask;
 		}
 
 		int allocR() {
-			if (nextR < 16) {
-				int r = nextR++;
-				return r;
-			}
 			int live = liveRMask();
 			for (int r = 0; r < 16; r++) {
 				if ((live & (1 << r)) == 0) {
@@ -380,17 +416,35 @@ public final class ImpScmCompiler {
 		}
 
 		int allocF() {
-			if (nextF >= 16)
-				throw new IllegalStateException("REGISTER_EXHAUSTION: F0..F15");
-			return nextF++;
+			int live = liveFMask();
+			if (morsel != null) {
+				// F8 is the VM morsel active-lane mask; F9..F15 are morsel-private frontier
+				// scratch registers. Prefer F9..F15 not in outer env, then any unpinned
+				// F9..F15 (live outer F8..F15 are spilled/reloaded across edge-stream).
+				for (int f = 9; f < 16; f++) {
+					if ((live & (1 << f)) == 0) {
+						return f;
+					}
+				}
+				for (int f = 9; f < 16; f++) {
+					if ((pinnedFMask & (1 << f)) == 0) {
+						return f;
+					}
+				}
+				throw new IllegalStateException("REGISTER_EXHAUSTION: morsel F9..F15");
+			}
+			for (int f = 0; f < 16; f++) {
+				if ((live & (1 << f)) == 0) {
+					return f;
+				}
+			}
+			throw new IllegalStateException("REGISTER_EXHAUSTION: F0..F15");
 		}
 
 		int allocV() {
 			if (morsel != null) {
-				return morsel.allocTempV(pinnedVMask);
+				return morsel.allocTempV(liveVMask());
 			}
-			if (nextV < 8)
-				return nextV++;
 			int live = liveVMask();
 			for (int v = 0; v < 8; v++) {
 				if ((live & (1 << v)) == 0) {
@@ -404,6 +458,14 @@ public final class ImpScmCompiler {
 			int prev = pinnedRMask;
 			if (v != null && v.bank.isScalar() && v.reg >= 0 && v.reg < 16) {
 				pinnedRMask |= (1 << v.reg);
+			}
+			return prev;
+		}
+
+		int pinF(TypedVal v) {
+			int prev = pinnedFMask;
+			if (v != null && v.bank == ValBank.FRONTIER && v.reg >= 0 && v.reg < 16) {
+				pinnedFMask |= (1 << v.reg);
 			}
 			return prev;
 		}
@@ -422,43 +484,95 @@ public final class ImpScmCompiler {
 			return r;
 		}
 
+		int allocPinnedF() {
+			int f = allocF();
+			pinnedFMask |= (1 << f);
+			return f;
+		}
+
 		int allocPinnedV() {
 			int v = allocV();
 			pinnedVMask |= (1 << v);
 			return v;
 		}
 
-		boolean isVecInEnv(int reg) {
-			for (TypedVal v : env.values()) {
-				if (v.bank.isVec() && v.reg == reg) {
-					return true;
+		int allocDstR(TypedVal t1, TypedVal t2, int outerSavedR) {
+			int live = liveRMask();
+			if (t1 != null && t1.bank.isScalar() && t1.reg >= 0 && t1.reg < 16) {
+				live |= (1 << t1.reg);
+			}
+			if (t2 != null && t2.bank.isScalar() && t2.reg >= 0 && t2.reg < 16) {
+				live |= (1 << t2.reg);
+			}
+			for (int r = 0; r < 16; r++) {
+				if ((live & (1 << r)) == 0) {
+					return r;
 				}
 			}
-			return false;
+			if (t1 != null && t1.bank.isScalar() && t1.reg >= 0 && t1.reg < 16 && (outerSavedR & (1 << t1.reg)) == 0
+					&& envRefR[t1.reg] == 0) {
+				return t1.reg;
+			}
+			if (t2 != null && t2.bank.isScalar() && t2.reg >= 0 && t2.reg < 16 && (outerSavedR & (1 << t2.reg)) == 0
+					&& envRefR[t2.reg] == 0) {
+				return t2.reg;
+			}
+			throw new IllegalStateException("REGISTER_EXHAUSTION: R0..R15");
 		}
 
 		/**
 		 * Allocates a destination vector register, allowing safe in-place reuse of a
-		 * non-env temporary operand register when all V0..V7 slots are occupied (VM
-		 * vector ops read inputs before writing {@code ws.vVectors[dst]}).
+		 * non-env, non-outer-pinned temporary operand register when all V0..V7 (or
+		 * morsel V12..V15) slots are occupied (VM vector ops read inputs before writing
+		 * {@code ws.vVectors[dst]}).
 		 */
-		int allocDstV(TypedVal t1, TypedVal t2) {
+		int allocDstV(TypedVal t1, TypedVal t2, int outerSavedV) {
 			if (morsel != null) {
-				return morsel.allocTempV(pinnedVMask);
-			}
-			if (nextV < 8) {
-				return nextV++;
+				int live = liveVMask();
+				if (t1 != null && t1.bank.isVec() && t1.reg >= 12 && t1.reg <= 15) {
+					live |= (1 << t1.reg);
+				}
+				if (t2 != null && t2.bank.isVec() && t2.reg >= 12 && t2.reg <= 15) {
+					live |= (1 << t2.reg);
+				}
+				for (int attempt = 0; attempt < 4; attempt++) {
+					int r = morsel.nextMorselV++;
+					if (morsel.nextMorselV > 15) {
+						morsel.nextMorselV = 12;
+					}
+					if ((live & (1 << r)) != 0) {
+						continue;
+					}
+					return r;
+				}
+				if (t1 != null && t1.bank.isVec() && t1.reg >= 12 && t1.reg <= 15 && (outerSavedV & (1 << t1.reg)) == 0
+						&& envRefV[t1.reg] == 0) {
+					return t1.reg;
+				}
+				if (t2 != null && t2.bank.isVec() && t2.reg >= 12 && t2.reg <= 15 && (outerSavedV & (1 << t2.reg)) == 0
+						&& envRefV[t2.reg] == 0) {
+					return t2.reg;
+				}
+				throw new IllegalStateException("REGISTER_EXHAUSTION: morsel V12..V15");
 			}
 			int live = liveVMask();
+			if (t1 != null && t1.bank.isVec() && t1.reg >= 0 && t1.reg < 8) {
+				live |= (1 << t1.reg);
+			}
+			if (t2 != null && t2.bank.isVec() && t2.reg >= 0 && t2.reg < 8) {
+				live |= (1 << t2.reg);
+			}
 			for (int v = 0; v < 8; v++) {
 				if ((live & (1 << v)) == 0) {
 					return v;
 				}
 			}
-			if (t1 != null && t1.bank.isVec() && t1.reg >= 0 && t1.reg < 8 && !isVecInEnv(t1.reg)) {
+			if (t1 != null && t1.bank.isVec() && t1.reg >= 0 && t1.reg < 8 && (outerSavedV & (1 << t1.reg)) == 0
+					&& envRefV[t1.reg] == 0) {
 				return t1.reg;
 			}
-			if (t2 != null && t2.bank.isVec() && t2.reg >= 0 && t2.reg < 8 && !isVecInEnv(t2.reg)) {
+			if (t2 != null && t2.bank.isVec() && t2.reg >= 0 && t2.reg < 8 && (outerSavedV & (1 << t2.reg)) == 0
+					&& envRefV[t2.reg] == 0) {
 				return t2.reg;
 			}
 			throw new IllegalStateException("REGISTER_EXHAUSTION: V0..V7");
@@ -628,7 +742,9 @@ public final class ImpScmCompiler {
 				b.emitScalarDecRescale(dst, v.reg, delta, false);
 				return TypedVal.decimal(dst, newP, targetScale);
 			}
+			int savedPinV = pinV(v);
 			int dst = allocV();
+			pinnedVMask = savedPinV;
 			b.emitVecDecRescale(dst, v.reg, delta, false, 0, 0);
 			return TypedVal.vecDecimal(dst, v.domId, newP, targetScale);
 		}
@@ -687,7 +803,7 @@ public final class ImpScmCompiler {
 					pinV(bVal);
 
 					if (!lVec && !rVec) {
-						int dst = allocR();
+						int dst = allocDstR(a, bVal, savedPinR);
 						if ("+".equals(head)) {
 							b.emitScalarDecAddChk(dst, a.reg, bVal.reg);
 						} else {
@@ -696,7 +812,7 @@ public final class ImpScmCompiler {
 						return TypedVal.decimal(dst, p, s);
 					}
 					if (lVec && rVec) {
-						int dst = allocDstV(a, bVal);
+						int dst = allocDstV(a, bVal, savedPinV);
 						if ("+".equals(head)) {
 							b.emitVecDecAddChk(dst, a.reg, bVal.reg, 0, 0);
 						} else {
@@ -705,7 +821,7 @@ public final class ImpScmCompiler {
 						return TypedVal.vecDecimal(dst, outDom, p, s);
 					}
 					if (lVec) {
-						int dst = allocDstV(a, null);
+						int dst = allocDstV(a, null, savedPinV);
 						if ("+".equals(head)) {
 							b.emitVecDecAddChk(dst, a.reg, bVal.reg, ImpulseIsaTables.FLAG_SCALAR_RHS, 0);
 						} else {
@@ -715,14 +831,14 @@ public final class ImpScmCompiler {
 					}
 					// scalar +/- vec
 					if ("+".equals(head)) {
-						int dst = allocDstV(bVal, null);
+						int dst = allocDstV(bVal, null, savedPinV);
 						b.emitVecDecAddChk(dst, bVal.reg, a.reg, ImpulseIsaTables.FLAG_SCALAR_RHS, 0);
 						return TypedVal.vecDecimal(dst, outDom, p, s);
 					}
 					// scalar - vec => (-vec) + scalar
 					int negV = allocPinnedV();
 					b.emitVecDecNegChk(negV, bVal.reg, 0, 0);
-					int dst = allocDstV(bVal, null);
+					int dst = allocDstV(bVal, null, savedPinV);
 					b.emitVecDecAddChk(dst, negV, a.reg, ImpulseIsaTables.FLAG_SCALAR_RHS, 0);
 					return TypedVal.vecDecimal(dst, outDom, p, s);
 				}
@@ -762,7 +878,7 @@ public final class ImpScmCompiler {
 					TypedVal other = lVec ? rhs : lhs;
 					boolean scalarRhs = !other.bank.isVec();
 					int flags = scalarRhs ? ImpulseIsaTables.FLAG_SCALAR_RHS : 0;
-					int dst = allocDstV(vOp, scalarRhs ? null : other);
+					int dst = allocDstV(vOp, scalarRhs ? null : other, savedPinV);
 					if (divPow == 0) {
 						b.emitVecDecMulChk(dst, vOp.reg, other.reg, flags, 0);
 					} else {
@@ -888,7 +1004,7 @@ public final class ImpScmCompiler {
 						pinV(num);
 						k = 18;
 					}
-					int dst = allocV();
+					int dst = allocDstV(num, null, savedPinV);
 					int rMul = allocR();
 					b.emitLoadConstI64(rMul, Decimal64.POW10[k]);
 					if (isSafe) {
@@ -930,7 +1046,8 @@ public final class ImpScmCompiler {
 					}
 					int rMul = allocR();
 					b.emitLoadConstI64(rMul, Decimal64.POW10[k]);
-					int dst = allocV();
+					int dst = allocDstV(num, TypedVal.vecDecimal(vSafeRhs, outDom, rhs.precision, rhs.scale),
+							savedPinV);
 					b.emitVecDecMulDivV(dst, num.reg, rMul, vSafeRhs, ImpulseIsaTables.FLAG_SCALAR_RHS);
 					return TypedVal.vecDecimal(dst, outDom, p, s);
 				}
@@ -940,7 +1057,7 @@ public final class ImpScmCompiler {
 					pinV(num);
 					k = 18;
 				}
-				int dst = allocV();
+				int dst = allocDstV(num, rhs, savedPinV);
 				int rMul = allocR();
 				b.emitLoadConstI64(rMul, Decimal64.POW10[k]);
 				b.emitVecDecMulDivV(dst, num.reg, rMul, rhs.reg, ImpulseIsaTables.FLAG_SCALAR_RHS);
@@ -965,13 +1082,13 @@ public final class ImpScmCompiler {
 						if (ts > v.scale) {
 							int delta = ts - v.scale;
 							if (!isVec) {
-								int r1 = allocR();
+								int r1 = allocPinnedR();
 								b.emitScalarDecRescale(r1, v.reg, delta, false);
 								int r2 = allocR();
 								b.emitScalarDecBoundChk(r2, r1, tp);
 								return TypedVal.decimal(r2, tp, ts);
 							}
-							int v1 = allocV();
+							int v1 = allocPinnedV();
 							b.emitVecDecRescale(v1, v.reg, delta, false, 0, 0);
 							int v2 = allocV();
 							b.emitVecDecBoundChk(v2, v1, tp, 0, 0);
@@ -979,13 +1096,13 @@ public final class ImpScmCompiler {
 						} else if (ts < v.scale) {
 							int delta = v.scale - ts;
 							if (!isVec) {
-								int r1 = allocR();
+								int r1 = allocPinnedR();
 								b.emitScalarDecRoundScale(r1, v.reg, delta);
 								int r2 = allocR();
 								b.emitScalarDecBoundChk(r2, r1, tp);
 								return TypedVal.decimal(r2, tp, ts);
 							}
-							int v1 = allocV();
+							int v1 = allocPinnedV();
 							b.emitVecDecRoundScale(v1, v.reg, delta, 0, 0);
 							int v2 = allocV();
 							b.emitVecDecBoundChk(v2, v1, tp, 0, 0);
@@ -1011,7 +1128,7 @@ public final class ImpScmCompiler {
 						if (!isVec) {
 							int curR = v.reg;
 							if (ts > 0) {
-								int r1 = allocR();
+								int r1 = allocPinnedR();
 								b.emitScalarDecRescale(r1, curR, ts, false);
 								curR = r1;
 							}
@@ -1021,7 +1138,7 @@ public final class ImpScmCompiler {
 						}
 						int curV = v.reg;
 						if (ts > 0) {
-							int v1 = allocV();
+							int v1 = allocPinnedV();
 							b.emitVecDecRescale(v1, curV, ts, false, 0, 0);
 							curV = v1;
 						}
@@ -1416,6 +1533,15 @@ public final class ImpScmCompiler {
 			if (srcF.bank != ValBank.FRONTIER) {
 				throw new IllegalArgumentException("TYPE_MISMATCH: node-filter expects frontier");
 			}
+			int savedPinF = pinF(srcF);
+			try {
+				return evalNodeFilterWithPinnedSrc(e, srcF);
+			} finally {
+				pinnedFMask = savedPinF;
+			}
+		}
+
+		private TypedVal evalNodeFilterWithPinnedSrc(SExpr e, TypedVal srcF) {
 			String attrName = null;
 			String opStr = null;
 			DecimalBoundaryFolder.CmpOp fastCmpOp = null;
@@ -1529,7 +1655,7 @@ public final class ImpScmCompiler {
 					throw new IllegalArgumentException(
 							"TYPE_MISMATCH: node-filter predicate must evaluate to BOOL vector, got " + predVec.bank);
 				}
-				int fPred = allocF();
+				int fPred = allocPinnedF();
 				b.emitU16(ImpulseIsaTables.OP_SET_CONVERT, ImpulseIsaTables.SUBOP_SET_CONVERT_B2F, 0, fPred,
 						predVec.reg, 0, 0, srcF.domId, 0);
 				int dstF = allocF();
@@ -1546,24 +1672,30 @@ public final class ImpScmCompiler {
 			TypedVal rhsVal = eval(rhsExpr);
 			if (rhsVal.bank.isVec()) {
 				// If RHS evaluated to a vector (e.g. a WITH alias), use general vector path
-				String prevVar = this.nodeFilterVar;
-				int prevDom = this.nodeFilterDom;
-				this.nodeFilterVar = lamVar != null ? lamVar : "__u";
-				this.nodeFilterDom = srcF.domId;
-				TypedVal colVec;
+				int savedPinV = pinV(rhsVal);
+				TypedVal predVec;
 				try {
-					int vCol = allocV();
-					b.emitU16(ImpulseIsaTables.OP_LOAD_COLUMN, ImpulseIsaTables.SUBOP_LOAD_COLUMN_NODE_ATTR, 0, vCol, 0,
-							0, 0, srcF.domId, ai.attrId);
-					colVec = ai.isDecimal()
-							? TypedVal.vecDecimal(vCol, srcF.domId, ai.precision, ai.scale)
-							: TypedVal.vec(attrTypeToVecBank(ai), vCol, srcF.domId);
+					String prevVar = this.nodeFilterVar;
+					int prevDom = this.nodeFilterDom;
+					this.nodeFilterVar = lamVar != null ? lamVar : "__u";
+					this.nodeFilterDom = srcF.domId;
+					TypedVal colVec;
+					try {
+						int vCol = allocV();
+						b.emitU16(ImpulseIsaTables.OP_LOAD_COLUMN, ImpulseIsaTables.SUBOP_LOAD_COLUMN_NODE_ATTR, 0,
+								vCol, 0, 0, 0, srcF.domId, ai.attrId);
+						colVec = ai.isDecimal()
+								? TypedVal.vecDecimal(vCol, srcF.domId, ai.precision, ai.scale)
+								: TypedVal.vec(attrTypeToVecBank(ai), vCol, srcF.domId);
+					} finally {
+						this.nodeFilterVar = prevVar;
+						this.nodeFilterDom = prevDom;
+					}
+					predVec = evalComparison(opStr, colVec, rhsVal);
 				} finally {
-					this.nodeFilterVar = prevVar;
-					this.nodeFilterDom = prevDom;
+					pinnedVMask = savedPinV;
 				}
-				TypedVal predVec = evalComparison(opStr, colVec, rhsVal);
-				int fPred = allocF();
+				int fPred = allocPinnedF();
 				b.emitU16(ImpulseIsaTables.OP_SET_CONVERT, ImpulseIsaTables.SUBOP_SET_CONVERT_B2F, 0, fPred,
 						predVec.reg, 0, 0, srcF.domId, 0);
 				int dstF = allocF();
@@ -1682,6 +1814,17 @@ public final class ImpScmCompiler {
 
 		private TypedVal emitBetweenIndexScan(int domId, String attrName, AttrInfo ai, String opStr,
 				boolean isBetweenCC, TypedVal loVal, TypedVal hiVal) {
+			int savedPinR = pinR(loVal);
+			pinR(hiVal);
+			try {
+				return emitBetweenIndexScanPinned(domId, attrName, ai, opStr, isBetweenCC, loVal, hiVal);
+			} finally {
+				pinnedRMask = savedPinR;
+			}
+		}
+
+		private TypedVal emitBetweenIndexScanPinned(int domId, String attrName, AttrInfo ai, String opStr,
+				boolean isBetweenCC, TypedVal loVal, TypedVal hiVal) {
 			int dstF = allocF();
 			if (ai.isDecimal() || loVal.bank.isDecimal() || hiVal.bank.isDecimal()) {
 				int colPrec;
@@ -1787,7 +1930,18 @@ public final class ImpScmCompiler {
 
 		private TypedVal emitSingleIndexScan(int domId, String attrName, AttrInfo ai, String opStr,
 				DecimalBoundaryFolder.CmpOp cmpOp, TypedVal loVal, TypedVal existingAllF) {
-			int dstF = allocF();
+			int savedPinR = pinR(loVal);
+			int savedPinF = pinF(existingAllF);
+			try {
+				return emitSingleIndexScanPinned(domId, attrName, ai, opStr, cmpOp, loVal, existingAllF);
+			} finally {
+				pinnedRMask = savedPinR;
+				pinnedFMask = savedPinF;
+			}
+		}
+
+		private TypedVal emitSingleIndexScanPinned(int domId, String attrName, AttrInfo ai, String opStr,
+				DecimalBoundaryFolder.CmpOp cmpOp, TypedVal loVal, TypedVal existingAllF) {
 			if (ai.isDecimal() || loVal.bank.isDecimal()) {
 				int colPrec;
 				int colScale;
@@ -1808,6 +1962,7 @@ public final class ImpScmCompiler {
 					DecimalBoundaryFolder.FoldedComparison fc = DecimalBoundaryFolder.foldComparison(cmpOp, colPrec,
 							colScale, decLo.constVal, decLo.scale);
 					if (fc.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
+						int dstF = allocF();
 						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
 								domId, 0);
 						return TypedVal.emptyFrontier(dstF, domId);
@@ -1817,6 +1972,7 @@ public final class ImpScmCompiler {
 							if (existingAllF != null) {
 								return existingAllF;
 							}
+							int dstF = allocF();
 							b.emitU16(ImpulseIsaTables.OP_INIT_DOMAIN_SPAN,
 									ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN, 0, dstF, 0, 0, 0, domId, 0);
 							return TypedVal.domainAllFrontier(dstF, domId);
@@ -1825,10 +1981,11 @@ public final class ImpScmCompiler {
 						if (existingAllF != null) {
 							fAll = existingAllF.reg;
 						} else {
-							fAll = allocF();
+							fAll = allocPinnedF();
 							b.emitU16(ImpulseIsaTables.OP_INIT_DOMAIN_SPAN,
 									ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN, 0, fAll, 0, 0, 0, domId, 0);
 						}
+						int dstF = allocF();
 						b.emitU16(ImpulseIsaTables.OP_NODE_FILTER, ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NOT_NULL, 0,
 								dstF, fAll, 0, 0, domId, ai.attrId);
 						return TypedVal.frontier(dstF, domId);
@@ -1840,6 +1997,7 @@ public final class ImpScmCompiler {
 						rThresh = allocR();
 						b.emitLoadConstI64(rThresh, fc.thresholdUnscaled());
 					}
+					int dstF = allocF();
 					b.emitU16(ImpulseIsaTables.OP_INDEX_SCAN, cmpOpToIndexScanSubop(fc.op()), 0, dstF, 0, rThresh, 0,
 							domId, ai.attrId);
 					return TypedVal.frontier(dstF, domId);
@@ -1851,6 +2009,7 @@ public final class ImpScmCompiler {
 					throw new IllegalArgumentException("TYPE_MISMATCH: dynamic index-scan parameter scale ("
 							+ decLo.scale + ") exceeds column scale (" + colScale + "); cast parameter first");
 				}
+				int dstF = allocF();
 				b.emitU16(ImpulseIsaTables.OP_INDEX_SCAN, cmpOpToIndexScanSubop(cmpOp), 0, dstF, 0, rCmp, 0, domId,
 						ai.attrId);
 				return TypedVal.frontier(dstF, domId);
@@ -1861,6 +2020,7 @@ public final class ImpScmCompiler {
 				throw new IllegalArgumentException(
 						"TYPE_MISMATCH: implicit int/float index-scan comparison forbidden; use (cast ...)");
 			}
+			int dstF = allocF();
 			b.emitU16(ImpulseIsaTables.OP_INDEX_SCAN, cmpOpToIndexScanSubop(cmpOp), 0, dstF, 0, loVal.reg, 0, domId,
 					ai.attrId);
 			return TypedVal.frontier(dstF, domId);
@@ -1874,6 +2034,10 @@ public final class ImpScmCompiler {
 			TypedVal srcF = eval(e.elems.get(3));
 			if (srcF.bank != ValBank.FRONTIER) {
 				throw new IllegalArgumentException("TYPE_MISMATCH: edge-stream expects frontier");
+			}
+			if (srcF.reg >= 8) {
+				throw new IllegalStateException(
+						"REGISTER_EXHAUSTION: edge-stream source frontier must be in F0..F7, got F" + srcF.reg);
 			}
 			int expectedSrc = ":rev".equals(dir) ? rel.tgtDom : rel.srcDom;
 			if (srcF.domId != expectedSrc) {
@@ -1895,9 +2059,20 @@ public final class ImpScmCompiler {
 			int wSub = ":rev".equals(dir)
 					? ImpulseIsaTables.SUBOP_WALK_MORSEL_REV
 					: ImpulseIsaTables.SUBOP_WALK_MORSEL_FWD;
+			// OP_WALK_MORSEL clears morsel-private F8..F15 at morsel exit, so spill/reload
+			// any live outer F8..F15 around the morsel.
+			int outerLiveHighF = liveFMask() & 0xFF00;
+			for (int f = 8; f < 16; f++) {
+				if ((outerLiveHighF & (1 << f)) != 0) {
+					b.emitU16(ImpulseIsaTables.OP_SPILL, ImpulseIsaTables.SUBOP_SPILL_F, 0, 0, f, 0, 0, f - 8, 0);
+				}
+			}
 			int startPc = b.emitU16(ImpulseIsaTables.OP_WALK_MORSEL, wSub, 0, 0, srcF.reg, 0, 0, rel.relId, 0);
 
 			MorselScope prevMorsel = this.morsel;
+			int savedPinF = pinF(srcF);
+			int savedPinV = pinnedVMask;
+			int savedPinR = pinnedRMask;
 			this.morsel = new MorselScope(rel, srcVar, tgtVar, edgeVar);
 			TypedVal result = srcF;
 			try {
@@ -1912,52 +2087,75 @@ public final class ImpScmCompiler {
 						if (pred.bank != ValBank.VEC_BOOL) {
 							throw new IllegalArgumentException("TYPE_MISMATCH: where requires bool vector predicate");
 						}
-						// Convert 3VL bool vector into morsel frontier register F9 (or intersect F9 &
-						// F10 if multiple where clauses appear in one edge-stream)
+						// Dynamically allocate morsel-local F8..F15 predicate frontier register(s)
+						// without colliding with live outer F registers.
 						if (this.morsel.predReg < 0) {
-							b.emit(ImpulseIsaTables.OP_SET_CONVERT, ImpulseIsaTables.SUBOP_SET_CONVERT_B2F, 0, 9,
+							int predF = allocPinnedF();
+							b.emit(ImpulseIsaTables.OP_SET_CONVERT, ImpulseIsaTables.SUBOP_SET_CONVERT_B2F, 0, predF,
 									pred.reg, 0, 0, 0);
-							this.morsel.predReg = 9;
+							this.morsel.predReg = predF;
 						} else {
-							b.emit(ImpulseIsaTables.OP_SET_CONVERT, ImpulseIsaTables.SUBOP_SET_CONVERT_B2F, 0, 10,
+							int tmpF = allocF();
+							b.emit(ImpulseIsaTables.OP_SET_CONVERT, ImpulseIsaTables.SUBOP_SET_CONVERT_B2F, 0, tmpF,
 									pred.reg, 0, 0, 0);
-							b.emit(ImpulseIsaTables.OP_SET_OP, ImpulseIsaTables.SUBOP_SET_OP_INTERSECT, 0, 9, 9, 10, 0,
-									0);
+							b.emit(ImpulseIsaTables.OP_SET_OP, ImpulseIsaTables.SUBOP_SET_OP_INTERSECT, 0,
+									this.morsel.predReg, this.morsel.predReg, tmpF, 0, 0);
 						}
 					} else if ("scatter-add".equals(sh)) {
 						// (scatter-add out_vec tgt val_expr)
-						TypedVal outVec = eval(stmt.elems.get(1));
-						String idxSym = stmt.elems.get(2).text;
-						int idxReg = idxSym.equals(tgtVar) ? 9 : (idxSym.equals(srcVar) ? 8 : -1);
-						if (idxReg < 0) {
-							throw new IllegalArgumentException(
-									"PARSE_ERROR: scatter-add target must be src or tgt cursor");
-						}
-						TypedVal valExpr = eval(stmt.elems.get(3));
-						int flags = (this.morsel.predReg >= 0) ? ImpulseIsaTables.FLAG_MASKED_S3 : 0;
-						int predR = (this.morsel.predReg >= 0) ? this.morsel.predReg : 0;
-						if (outVec.bank.isDecimal() || valExpr.bank.isDecimal()) {
-							TypedVal decVal = ensureDecimal(valExpr, "scatter-add");
-							if (!outVec.bank.isDecimal()) {
+						int savedStmtPinV = pinnedVMask;
+						try {
+							TypedVal outVec = eval(stmt.elems.get(1));
+							if (outVec.reg >= 8) {
+								throw new IllegalStateException(
+										"REGISTER_EXHAUSTION: scatter-add destination must be in V0..V7");
+							}
+							pinV(outVec);
+							String idxSym = stmt.elems.get(2).text;
+							int idxReg = idxSym.equals(tgtVar) ? 9 : (idxSym.equals(srcVar) ? 8 : -1);
+							if (idxReg < 0) {
 								throw new IllegalArgumentException(
-										"TYPE_MISMATCH: scatter-add decimal value into non-decimal accumulator");
+										"PARSE_ERROR: scatter-add target must be src or tgt cursor");
 							}
-							if (decVal.scale < outVec.scale) {
-								decVal = rescaleDecimalUp(decVal, outVec.scale);
-							} else if (decVal.scale > outVec.scale) {
-								// Cast/round down to accumulator scale
-								int vRound = allocV();
-								b.emitVecDecRoundScale(vRound, decVal.reg, decVal.scale - outVec.scale, 0, 0);
-								decVal = TypedVal.vecDecimal(vRound, outVec.domId, outVec.precision, outVec.scale);
+							TypedVal valExpr = eval(stmt.elems.get(3));
+							int flags = (this.morsel.predReg >= 0) ? ImpulseIsaTables.FLAG_MASKED_S3 : 0;
+							int predR = (this.morsel.predReg >= 0) ? this.morsel.predReg : 0;
+							if (outVec.bank.isDecimal() || valExpr.bank.isDecimal()) {
+								TypedVal decVal = ensureDecimal(valExpr, "scatter-add");
+								if (!outVec.bank.isDecimal()) {
+									throw new IllegalArgumentException(
+											"TYPE_MISMATCH: scatter-add decimal value into non-decimal accumulator");
+								}
+								if (decVal.scale < outVec.scale) {
+									decVal = rescaleDecimalUp(decVal, outVec.scale);
+								} else if (decVal.scale > outVec.scale) {
+									// Cast/round down to accumulator scale
+									int savedDecPin = pinV(decVal);
+									int vRound = allocV();
+									pinnedVMask = savedDecPin;
+									b.emitVecDecRoundScale(vRound, decVal.reg, decVal.scale - outVec.scale, 0, 0);
+									decVal = TypedVal.vecDecimal(vRound, outVec.domId, outVec.precision, outVec.scale);
+								}
+								b.emitMorselCommitScatterAddChk(outVec.reg, idxReg, decVal.reg, flags, predR);
+							} else {
+								b.emit(ImpulseIsaTables.OP_MORSEL_COMMIT,
+										ImpulseIsaTables.SUBOP_MORSEL_COMMIT_SCATTER_ADD, flags, outVec.reg, idxReg,
+										valExpr.reg, predR, 0);
 							}
-							b.emitMorselCommitScatterAddChk(outVec.reg, idxReg, decVal.reg, flags, predR);
-						} else {
-							b.emit(ImpulseIsaTables.OP_MORSEL_COMMIT, ImpulseIsaTables.SUBOP_MORSEL_COMMIT_SCATTER_ADD,
-									flags, outVec.reg, idxReg, valExpr.reg, predR, 0);
+							result = outVec;
+						} finally {
+							pinnedVMask = savedStmtPinV;
 						}
-						result = outVec;
 					} else if ("yield-frontier".equals(sh)) {
 						TypedVal outF = eval(stmt.elems.get(1));
+						if (outF.bank != ValBank.FRONTIER) {
+							throw new IllegalArgumentException("TYPE_MISMATCH: yield-frontier expects frontier");
+						}
+						if (outF.reg >= 8) {
+							throw new IllegalStateException(
+									"REGISTER_EXHAUSTION: yield-frontier target must be in F0..F7, got F" + outF.reg);
+						}
+						pinF(outF);
 						String idxSym = stmt.elems.get(2).text;
 						int idxReg = idxSym.equals(tgtVar) ? 9 : 8;
 						int flags = (this.morsel.predReg >= 0) ? ImpulseIsaTables.FLAG_MASKED_S3 : 0;
@@ -1971,12 +2169,108 @@ public final class ImpScmCompiler {
 				}
 			} finally {
 				this.morsel = prevMorsel;
+				pinnedFMask = savedPinF;
+				pinnedVMask = savedPinV;
+				pinnedRMask = savedPinR;
 			}
 			int endPc = b.pc();
 			int bodyLen = endPc - startPc;
 			b.patchImm16Hi(startPc, bodyLen);
 			b.emitU16(ImpulseIsaTables.OP_MORSEL_END, 0, 0, 0, 0, 0, 0, rel.relId, bodyLen);
+			for (int f = 8; f < 16; f++) {
+				if ((outerLiveHighF & (1 << f)) != 0) {
+					b.emitU16(ImpulseIsaTables.OP_RELOAD, ImpulseIsaTables.SUBOP_RELOAD_F, 0, f, 0, 0, 0, f - 8, 0);
+				}
+			}
 			return result;
+		}
+
+		private static boolean exprUsesSymbol(SExpr expr, String sym) {
+			if (expr == null) {
+				return false;
+			}
+			if (expr.kind == Kind.SYMBOL || expr.kind == Kind.PARAM) {
+				return sym.equals(expr.text);
+			}
+			if (expr.kind == Kind.LIST && !expr.elems.isEmpty()) {
+				SExpr headExpr = expr.elems.get(0);
+				if (headExpr.kind == Kind.SYMBOL && "let".equals(headExpr.text) && expr.elems.size() >= 3
+						&& expr.elems.get(1).kind == Kind.LIST) {
+					for (SExpr bind : expr.elems.get(1).elems) {
+						if (bind.kind == Kind.LIST && bind.elems.size() == 2) {
+							if (exprUsesSymbol(bind.elems.get(1), sym)) {
+								return true;
+							}
+							if (bind.elems.get(0).kind == Kind.SYMBOL && sym.equals(bind.elems.get(0).text)) {
+								return false;
+							}
+						}
+					}
+					for (int i = 2; i < expr.elems.size(); i++) {
+						if (exprUsesSymbol(expr.elems.get(i), sym)) {
+							return true;
+						}
+					}
+					return false;
+				}
+				if (headExpr.kind == Kind.SYMBOL && "lambda".equals(headExpr.text) && expr.elems.size() >= 3
+						&& expr.elems.get(1).kind == Kind.LIST) {
+					for (SExpr param : expr.elems.get(1).elems) {
+						if (param.kind == Kind.SYMBOL && sym.equals(param.text)) {
+							return false;
+						}
+					}
+					for (int i = 2; i < expr.elems.size(); i++) {
+						if (exprUsesSymbol(expr.elems.get(i), sym)) {
+							return true;
+						}
+					}
+					return false;
+				}
+				for (SExpr ch : expr.elems) {
+					if (exprUsesSymbol(ch, sym)) {
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+
+		private static boolean isUsedAfter(String sym, List<SExpr> bindings, int nextBindIdx, List<SExpr> bodyForms,
+				int nextBodyIdx) {
+			if (bindings != null) {
+				for (int j = nextBindIdx; j < bindings.size(); j++) {
+					SExpr bj = bindings.get(j);
+					if (bj.kind == Kind.LIST && bj.elems.size() == 2) {
+						if (exprUsesSymbol(bj.elems.get(1), sym)) {
+							return true;
+						}
+						if (bj.elems.get(0).kind == Kind.SYMBOL && sym.equals(bj.elems.get(0).text)) {
+							return false;
+						}
+					}
+				}
+			}
+			for (int j = nextBodyIdx; j < bodyForms.size(); j++) {
+				if (exprUsesSymbol(bodyForms.get(j), sym)) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		private void pruneDeadLocals(Map<String, TypedVal> scopeLocal, List<SExpr> bindings, int nextBindIdx,
+				List<SExpr> bodyForms, int nextBodyIdx) {
+			Iterator<Map.Entry<String, TypedVal>> it = scopeLocal.entrySet().iterator();
+			while (it.hasNext()) {
+				Map.Entry<String, TypedVal> entry = it.next();
+				String sym = entry.getKey();
+				if (!isUsedAfter(sym, bindings, nextBindIdx, bodyForms, nextBodyIdx)) {
+					releaseEnv(entry.getValue());
+					env.remove(sym);
+					it.remove();
+				}
+			}
 		}
 
 		TypedVal eval(SExpr e) {
@@ -2040,17 +2334,46 @@ public final class ImpScmCompiler {
 			if ("let".equals(head)) {
 				if (e.elems.size() < 3 || e.elems.get(1).kind != Kind.LIST)
 					throw new IllegalArgumentException("PARSE_ERROR: malformed let");
+				List<SExpr> bindings = e.elems.get(1).elems;
 				Map<String, TypedVal> saved = new HashMap<>(env);
-				for (SExpr bind : e.elems.get(1).elems) {
-					if (bind.kind != Kind.LIST || bind.elems.size() != 2 || bind.elems.get(0).kind != Kind.SYMBOL)
-						throw new IllegalArgumentException("PARSE_ERROR: malformed let binding");
-					env.put(bind.elems.get(0).text, eval(bind.elems.get(1)));
+				Map<String, TypedVal> scopeLocal = new LinkedHashMap<>();
+				try {
+					for (int i = 0; i < bindings.size(); i++) {
+						SExpr bind = bindings.get(i);
+						if (bind.kind != Kind.LIST || bind.elems.size() != 2 || bind.elems.get(0).kind != Kind.SYMBOL)
+							throw new IllegalArgumentException("PARSE_ERROR: malformed let binding");
+						String bname = bind.elems.get(0).text;
+						TypedVal bval = eval(bind.elems.get(1));
+						if (isUsedAfter(bname, bindings, i + 1, e.elems, 2)) {
+							retainEnv(bval);
+							TypedVal prevInScope = scopeLocal.put(bname, bval);
+							if (prevInScope != null) {
+								releaseEnv(prevInScope);
+							}
+							env.put(bname, bval);
+						} else {
+							TypedVal prevInScope = scopeLocal.remove(bname);
+							if (prevInScope != null) {
+								releaseEnv(prevInScope);
+							}
+							env.remove(bname);
+						}
+						pruneDeadLocals(scopeLocal, bindings, i + 1, e.elems, 2);
+					}
+					TypedVal last = null;
+					for (int i = 2; i < e.elems.size(); i++) {
+						last = eval(e.elems.get(i));
+						if (i + 1 < e.elems.size()) {
+							pruneDeadLocals(scopeLocal, null, 0, e.elems, i + 1);
+						}
+					}
+					return last;
+				} finally {
+					env = saved;
+					for (TypedVal bound : scopeLocal.values()) {
+						releaseEnv(bound);
+					}
 				}
-				TypedVal last = null;
-				for (int i = 2; i < e.elems.size(); i++)
-					last = eval(e.elems.get(i));
-				env = saved;
-				return last;
 			}
 			if ("domain-all".equals(head)) {
 				int dom = resolveDomain(e.elems.get(1).text);
@@ -2067,22 +2390,28 @@ public final class ImpScmCompiler {
 			}
 			if ("seed".equals(head)) {
 				int dom = resolveDomain(e.elems.get(1).text);
-				int dst = allocF();
-				if (e.elems.size() == 2) {
-					b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0, dom, 0);
-					return TypedVal.emptyFrontier(dst, dom);
-				}
-				TypedVal id0 = eval(e.elems.get(2));
-				if (id0.domId != 0xFFFF && id0.domId != dom)
-					throw new IllegalArgumentException("DOMAIN_MISMATCH: seed id domain mismatch");
-				b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_SINGLE_REG, 0, dst, id0.reg, 0, 0,
-						dom, 0);
-				for (int i = 3; i < e.elems.size(); i++) {
-					TypedVal idi = eval(e.elems.get(i));
-					b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_INSERT_REG, 0, dst, idi.reg, 0, 0,
+				int savedPinF = pinnedFMask;
+				int dst = allocPinnedF();
+				try {
+					if (e.elems.size() == 2) {
+						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0, dom,
+								0);
+						return TypedVal.emptyFrontier(dst, dom);
+					}
+					TypedVal id0 = eval(e.elems.get(2));
+					if (id0.domId != 0xFFFF && id0.domId != dom)
+						throw new IllegalArgumentException("DOMAIN_MISMATCH: seed id domain mismatch");
+					b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_SINGLE_REG, 0, dst, id0.reg, 0, 0,
 							dom, 0);
+					for (int i = 3; i < e.elems.size(); i++) {
+						TypedVal idi = eval(e.elems.get(i));
+						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_INSERT_REG, 0, dst, idi.reg,
+								0, 0, dom, 0);
+					}
+					return TypedVal.frontier(dst, dom);
+				} finally {
+					pinnedFMask = savedPinF;
 				}
-				return TypedVal.frontier(dst, dom);
 			}
 			if ("walk".equals(head)) {
 				String dir = e.elems.get(1).text;
@@ -2092,100 +2421,112 @@ public final class ImpScmCompiler {
 				if (srcF.bank != ValBank.FRONTIER)
 					throw new IllegalArgumentException("TYPE_MISMATCH: walk expects frontier");
 
-				boolean transPlus = false, transStar = false, hasExcl = false;
-				TypedVal exclF = null;
-				for (int i = 4; i < e.elems.size(); i++) {
-					if (e.elems.get(i).kind == Kind.KEYWORD) {
-						String kw = e.elems.get(i).text;
-						if (":transitive+".equals(kw))
-							transPlus = true;
-						else if (":transitive*".equals(kw))
-							transStar = true;
-						else if (":exclude".equals(kw) && i + 1 < e.elems.size()) {
-							exclF = eval(e.elems.get(++i));
-							hasExcl = true;
+				int savedPinF = pinF(srcF);
+				try {
+					boolean transPlus = false, transStar = false, hasExcl = false;
+					TypedVal exclF = null;
+					for (int i = 4; i < e.elems.size(); i++) {
+						if (e.elems.get(i).kind == Kind.KEYWORD) {
+							String kw = e.elems.get(i).text;
+							if (":transitive+".equals(kw))
+								transPlus = true;
+							else if (":transitive*".equals(kw))
+								transStar = true;
+							else if (":exclude".equals(kw) && i + 1 < e.elems.size()) {
+								exclF = eval(e.elems.get(++i));
+								pinF(exclF);
+								hasExcl = true;
+							}
 						}
 					}
-				}
-				int expectedSrc = ":rev".equals(dir) ? rel.tgtDom : rel.srcDom;
-				int outDom = ":rev".equals(dir) ? rel.srcDom : rel.tgtDom;
-				if ((":both".equals(dir) || transPlus || transStar) && rel.srcDom != rel.tgtDom) {
-					throw new IllegalArgumentException("DOMAIN_MISMATCH: non-endo relation '" + relName + "'");
-				}
-				if (srcF.domId != expectedSrc) {
-					throw new IllegalArgumentException(
-							"DOMAIN_MISMATCH: walk source frontier domain mismatch on '" + relName + "'");
-				}
-				if (hasExcl && exclF.domId != outDom) {
-					throw new IllegalArgumentException("DOMAIN_MISMATCH: walk :exclude frontier domain mismatch");
-				}
-				if (srcF.knownEmpty) {
-					if (outDom == srcF.domId) {
-						return srcF;
+					int expectedSrc = ":rev".equals(dir) ? rel.tgtDom : rel.srcDom;
+					int outDom = ":rev".equals(dir) ? rel.srcDom : rel.tgtDom;
+					if ((":both".equals(dir) || transPlus || transStar) && rel.srcDom != rel.tgtDom) {
+						throw new IllegalArgumentException("DOMAIN_MISMATCH: non-endo relation '" + relName + "'");
+					}
+					if (srcF.domId != expectedSrc) {
+						throw new IllegalArgumentException(
+								"DOMAIN_MISMATCH: walk source frontier domain mismatch on '" + relName + "'");
+					}
+					if (hasExcl && exclF.domId != outDom) {
+						throw new IllegalArgumentException("DOMAIN_MISMATCH: walk :exclude frontier domain mismatch");
+					}
+					if (srcF.knownEmpty) {
+						if (outDom == srcF.domId) {
+							return srcF;
+						}
+						int dst = allocF();
+						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0,
+								outDom, 0);
+						return TypedVal.emptyFrontier(dst, outDom);
+					}
+					int wsub = ImpulseIsaTables.SUBOP_WALK_FWD;
+					if (":fwd".equals(dir)) {
+						wsub = transStar
+								? ImpulseIsaTables.SUBOP_WALK_FWD_FIXPOINT_STAR
+								: (transPlus
+										? ImpulseIsaTables.SUBOP_WALK_FWD_FIXPOINT_PLUS
+										: ImpulseIsaTables.SUBOP_WALK_FWD);
+					} else if (":rev".equals(dir)) {
+						wsub = transStar
+								? ImpulseIsaTables.SUBOP_WALK_REV_FIXPOINT_STAR
+								: (transPlus
+										? ImpulseIsaTables.SUBOP_WALK_REV_FIXPOINT_PLUS
+										: ImpulseIsaTables.SUBOP_WALK_REV);
+					} else if (":both".equals(dir)) {
+						wsub = ImpulseIsaTables.SUBOP_WALK_BOTH;
 					}
 					int dst = allocF();
-					b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0, outDom,
-							0);
-					return TypedVal.emptyFrontier(dst, outDom);
+					int flags = hasExcl ? ImpulseIsaTables.FLAG_MASKED_S3 : 0;
+					int s3 = hasExcl ? exclF.reg : 0;
+					b.emitU16(ImpulseIsaTables.OP_WALK, wsub, flags, dst, srcF.reg, 0, s3, rel.relId, 0);
+					return TypedVal.frontier(dst, outDom);
+				} finally {
+					pinnedFMask = savedPinF;
 				}
-				int wsub = ImpulseIsaTables.SUBOP_WALK_FWD;
-				if (":fwd".equals(dir)) {
-					wsub = transStar
-							? ImpulseIsaTables.SUBOP_WALK_FWD_FIXPOINT_STAR
-							: (transPlus
-									? ImpulseIsaTables.SUBOP_WALK_FWD_FIXPOINT_PLUS
-									: ImpulseIsaTables.SUBOP_WALK_FWD);
-				} else if (":rev".equals(dir)) {
-					wsub = transStar
-							? ImpulseIsaTables.SUBOP_WALK_REV_FIXPOINT_STAR
-							: (transPlus
-									? ImpulseIsaTables.SUBOP_WALK_REV_FIXPOINT_PLUS
-									: ImpulseIsaTables.SUBOP_WALK_REV);
-				} else if (":both".equals(dir)) {
-					wsub = ImpulseIsaTables.SUBOP_WALK_BOTH;
-				}
-				int dst = allocF();
-				int flags = hasExcl ? ImpulseIsaTables.FLAG_MASKED_S3 : 0;
-				int s3 = hasExcl ? exclF.reg : 0;
-				b.emitU16(ImpulseIsaTables.OP_WALK, wsub, flags, dst, srcF.reg, 0, s3, rel.relId, 0);
-				return TypedVal.frontier(dst, outDom);
 			}
 			if ("set-union".equals(head) || "set-intersect".equals(head) || "set-diff".equals(head)
 					|| "set-sym-diff".equals(head)) {
 				TypedVal a = eval(e.elems.get(1));
-				TypedVal bv = eval(e.elems.get(2));
-				if (a.bank != ValBank.FRONTIER || bv.bank != ValBank.FRONTIER)
-					throw new IllegalArgumentException("TYPE_MISMATCH: set-op requires frontiers");
-				if (a.domId != bv.domId)
-					throw new IllegalArgumentException("DOMAIN_MISMATCH: set-op domain mismatch");
-				if ("set-intersect".equals(head)) {
-					if (a.knownEmpty) {
-						return a;
+				int savedPinF = pinF(a);
+				try {
+					TypedVal bv = eval(e.elems.get(2));
+					pinF(bv);
+					if (a.bank != ValBank.FRONTIER || bv.bank != ValBank.FRONTIER)
+						throw new IllegalArgumentException("TYPE_MISMATCH: set-op requires frontiers");
+					if (a.domId != bv.domId)
+						throw new IllegalArgumentException("DOMAIN_MISMATCH: set-op domain mismatch");
+					if ("set-intersect".equals(head)) {
+						if (a.knownEmpty) {
+							return a;
+						}
+						if (bv.knownEmpty) {
+							return bv;
+						}
+					} else if ("set-diff".equals(head)) {
+						if (a.knownEmpty || bv.knownEmpty) {
+							return a;
+						}
+					} else if ("set-union".equals(head)) {
+						if (a.knownEmpty) {
+							return bv;
+						}
+						if (bv.knownEmpty) {
+							return a;
+						}
 					}
-					if (bv.knownEmpty) {
-						return bv;
-					}
-				} else if ("set-diff".equals(head)) {
-					if (a.knownEmpty || bv.knownEmpty) {
-						return a;
-					}
-				} else if ("set-union".equals(head)) {
-					if (a.knownEmpty) {
-						return bv;
-					}
-					if (bv.knownEmpty) {
-						return a;
-					}
+					int ssub = switch (head) {
+						case "set-intersect" -> ImpulseIsaTables.SUBOP_SET_OP_INTERSECT;
+						case "set-diff" -> ImpulseIsaTables.SUBOP_SET_OP_DIFF;
+						case "set-sym-diff" -> ImpulseIsaTables.SUBOP_SET_OP_SYM_DIFF;
+						default -> ImpulseIsaTables.SUBOP_SET_OP_UNION;
+					};
+					int dst = allocF();
+					b.emit(ImpulseIsaTables.OP_SET_OP, ssub, 0, dst, a.reg, bv.reg, 0, 0);
+					return TypedVal.frontier(dst, a.domId);
+				} finally {
+					pinnedFMask = savedPinF;
 				}
-				int ssub = switch (head) {
-					case "set-intersect" -> ImpulseIsaTables.SUBOP_SET_OP_INTERSECT;
-					case "set-diff" -> ImpulseIsaTables.SUBOP_SET_OP_DIFF;
-					case "set-sym-diff" -> ImpulseIsaTables.SUBOP_SET_OP_SYM_DIFF;
-					default -> ImpulseIsaTables.SUBOP_SET_OP_UNION;
-				};
-				int dst = allocF();
-				b.emit(ImpulseIsaTables.OP_SET_OP, ssub, 0, dst, a.reg, bv.reg, 0, 0);
-				return TypedVal.frontier(dst, a.domId);
 			}
 			if ("cardinality".equals(head)) {
 				TypedVal f = eval(e.elems.get(1));
@@ -2198,12 +2539,24 @@ public final class ImpScmCompiler {
 			}
 			if ("contains?".equals(head)) {
 				TypedVal f = eval(e.elems.get(1));
-				TypedVal id = eval(e.elems.get(2));
+				int savedPinF = pinF(f);
+				TypedVal id;
+				try {
+					id = eval(e.elems.get(2));
+				} finally {
+					pinnedFMask = savedPinF;
+				}
 				if (f.bank != ValBank.FRONTIER)
 					throw new IllegalArgumentException("TYPE_MISMATCH: contains? requires frontier");
 				if (id.domId != 0xFFFF && id.domId != f.domId)
 					throw new IllegalArgumentException("DOMAIN_MISMATCH: contains? id domain mismatch");
-				int dst = allocR();
+				int savedPinR = pinR(id);
+				int dst;
+				try {
+					dst = allocR();
+				} finally {
+					pinnedRMask = savedPinR;
+				}
 				b.emit(ImpulseIsaTables.OP_SET_CONTAINS, ImpulseIsaTables.SUBOP_SET_CONTAINS_CONTAINS_1BIT, 0, dst,
 						f.reg, id.reg, 0, 0);
 				return TypedVal.scalar(ValBank.SCALAR_BOOL, dst);
@@ -2325,7 +2678,7 @@ public final class ImpScmCompiler {
 					pinnedVMask = savedPinV;
 				}
 				if (lhs.bank == ValBank.VEC_BOOL && rhs.bank == ValBank.VEC_BOOL) {
-					int dst = allocDstV(lhs, rhs);
+					int dst = allocDstV(lhs, rhs, savedPinV);
 					int sub = "and".equals(head)
 							? ImpulseIsaTables.SUBOP_VEC_3VL_OP_AND
 							: ImpulseIsaTables.SUBOP_VEC_3VL_OP_OR;
@@ -2338,7 +2691,7 @@ public final class ImpScmCompiler {
 			if ("not".equals(head)) {
 				TypedVal v = eval(e.elems.get(1));
 				if (v.bank == ValBank.VEC_BOOL) {
-					int dst = allocDstV(v, null);
+					int dst = allocDstV(v, null, pinnedVMask);
 					b.emit(ImpulseIsaTables.OP_VEC_3VL_OP, ImpulseIsaTables.SUBOP_VEC_3VL_OP_NOT, 0, dst, v.reg, 0, 0,
 							0);
 					return TypedVal.vec(ValBank.VEC_BOOL, dst, v.domId);
@@ -2355,7 +2708,13 @@ public final class ImpScmCompiler {
 				if (idxV < 0) {
 					throw new IllegalArgumentException("UNBOUND_SYMBOL: unknown morsel cursor '" + cursor + "'");
 				}
-				int dstV = allocV();
+				int savedPinV = pinV(vec);
+				int dstV;
+				try {
+					dstV = allocV();
+				} finally {
+					pinnedVMask = savedPinV;
+				}
 				b.emit(ImpulseIsaTables.OP_GATHER_VEC, ImpulseIsaTables.SUBOP_GATHER_VEC_GATHER, 0, dstV, vec.reg, idxV,
 						0, 0);
 				return vec.bank.isDecimal()
@@ -2370,131 +2729,140 @@ public final class ImpScmCompiler {
 				if (!v.bank.isVec()) {
 					throw new IllegalArgumentException("TYPE_MISMATCH: reduce expects vector");
 				}
-				int flags = 0;
-				int maskF = 0;
-				if (e.elems.size() >= 5 && ":mask".equals(e.elems.get(3).text)) {
-					TypedVal mf = eval(e.elems.get(4));
-					if (mf.bank != ValBank.FRONTIER || mf.domId != v.domId) {
-						throw new IllegalArgumentException("DOMAIN_MISMATCH: reduce :mask frontier mismatch");
-					}
-					flags = ImpulseIsaTables.FLAG_MASKED_S3;
-					maskF = mf.reg;
-				}
-				if (v.bank == ValBank.VEC_DECIMAL) {
-					if (":sum".equals(kind)) {
-						int dst = allocR();
-						b.emitVecReduceSumI64Chk(dst, v.reg, flags, maskF);
-						return TypedVal.decimal(dst, 18, v.scale);
-					}
-					if (":min".equals(kind) || ":max".equals(kind)) {
-						// Exact signed 64-bit integer min/max loop over active valid lanes (zero f64
-						// precision loss above 2^53, 100% 4-way C++/Java/OCaml parity).
-						boolean isMin = ":min".equals(kind);
-						int savedPinR = pinnedRMask;
-						int savedPinV = pinV(v);
-						try {
-							int rAcc = allocPinnedR();
-							int rIdx = allocPinnedR();
-							int rLen = allocPinnedR();
-							int rOne = allocPinnedR();
-							int rCur = allocPinnedR();
-							int rTmp = allocPinnedR();
-
-							b.emit(ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.SUBOP_LOAD_CONST_NULL, 0, rAcc, 0,
-									0, 0, 0);
-							b.emitLoadConstI64(rIdx, 0L);
-							b.emitLoadConstI64(rOne, 1L);
-							b.emit(ImpulseIsaTables.OP_VEC_POINT, ImpulseIsaTables.SUBOP_VEC_POINT_VEC_LEN, 0, rLen,
-									v.reg, 0, 0, 0);
-
-							int loopPc = b.pc();
-							b.emit(ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.SUBOP_SCALAR_3VL_CMP_LT_I64, 0,
-									rTmp, rIdx, rLen, 0, 0);
-							int jccEndPc = b.emit(ImpulseIsaTables.OP_JCC, 7, 0, 0, rTmp, 0, 0, 0);
-
-							int jccSkipMaskPc = -1;
-							if ((flags & ImpulseIsaTables.FLAG_MASKED_S3) != 0) {
-								b.emit(ImpulseIsaTables.OP_SET_CONTAINS,
-										ImpulseIsaTables.SUBOP_SET_CONTAINS_CONTAINS_1BIT, 0, rTmp, maskF, rIdx, 0, 0);
-								jccSkipMaskPc = b.emit(ImpulseIsaTables.OP_JCC, 7, 0, 0, rTmp, 0, 0, 0);
-							}
-
-							b.emit(ImpulseIsaTables.OP_VEC_POINT, ImpulseIsaTables.SUBOP_VEC_POINT_VEC_GET, 0, rCur,
-									v.reg, rIdx, 0, 0);
-							b.emit(ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NULL, 0, rTmp,
-									rCur, 0, 0, 0);
-							int jccSkipNullPc = b.emit(ImpulseIsaTables.OP_JCC, 6, 0, 0, rTmp, 0, 0, 0);
-
-							b.emit(ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NULL, 0, rTmp,
-									rAcc, 0, 0, 0);
-							int jccTakeFirstPc = b.emit(ImpulseIsaTables.OP_JCC, 6, 0, 0, rTmp, 0, 0, 0);
-
-							if (isMin) {
-								b.emit(ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.SUBOP_SCALAR_3VL_CMP_LT_I64, 0,
-										rTmp, rCur, rAcc, 0, 0);
-							} else {
-								b.emit(ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.SUBOP_SCALAR_3VL_CMP_LT_I64, 0,
-										rTmp, rAcc, rCur, 0, 0);
-							}
-							int jccNotBetterPc = b.emit(ImpulseIsaTables.OP_JCC, 7, 0, 0, rTmp, 0, 0, 0);
-
-							int takePc = b.pc();
-							b.patchImm32(jccTakeFirstPc, takePc - jccTakeFirstPc);
-							b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_R, 0, rAcc, rCur, 0, 0, 0);
-
-							int nextPc = b.pc();
-							if (jccSkipMaskPc >= 0) {
-								b.patchImm32(jccSkipMaskPc, nextPc - jccSkipMaskPc);
-							}
-							b.patchImm32(jccSkipNullPc, nextPc - jccSkipNullPc);
-							b.patchImm32(jccNotBetterPc, nextPc - jccNotBetterPc);
-							b.emit(ImpulseIsaTables.OP_SCALAR_INT_ALU, ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_ADD, 0,
-									rIdx, rIdx, rOne, 0, 0);
-							int jmpLoopPc = b.emit(ImpulseIsaTables.OP_JMP, 0, 0, 0, 0, 0, 0, 0);
-							b.patchImm32(jmpLoopPc, loopPc - jmpLoopPc);
-
-							int endPc = b.pc();
-							b.patchImm32(jccEndPc, endPc - jccEndPc);
-							return TypedVal.decimal(rAcc, v.precision, v.scale);
-						} finally {
-							pinnedRMask = savedPinR;
-							pinnedVMask = savedPinV;
+				int savedPinV = pinV(v);
+				int savedPinF = pinnedFMask;
+				try {
+					int flags = 0;
+					int maskF = 0;
+					if (e.elems.size() >= 5 && ":mask".equals(e.elems.get(3).text)) {
+						TypedVal mf = eval(e.elems.get(4));
+						if (mf.bank != ValBank.FRONTIER || mf.domId != v.domId) {
+							throw new IllegalArgumentException("DOMAIN_MISMATCH: reduce :mask frontier mismatch");
 						}
+						pinF(mf);
+						flags = ImpulseIsaTables.FLAG_MASKED_S3;
+						maskF = mf.reg;
 					}
-					if (":count-valid".equals(kind)) {
-						int dst = allocR();
-						b.emit(ImpulseIsaTables.OP_VEC_REDUCE, ImpulseIsaTables.SUBOP_VEC_REDUCE_COUNT_VALID, flags,
-								dst, v.reg, 0, maskF, 0);
-						return TypedVal.scalar(ValBank.SCALAR_U64, dst);
+					if (v.bank == ValBank.VEC_DECIMAL) {
+						if (":sum".equals(kind)) {
+							int dst = allocR();
+							b.emitVecReduceSumI64Chk(dst, v.reg, flags, maskF);
+							return TypedVal.decimal(dst, 18, v.scale);
+						}
+						if (":min".equals(kind) || ":max".equals(kind)) {
+							// Exact signed 64-bit integer min/max loop over active valid lanes (zero f64
+							// precision loss above 2^53, 100% 4-way C++/Java/OCaml parity).
+							boolean isMin = ":min".equals(kind);
+							int savedPinR = pinnedRMask;
+							try {
+								int rAcc = allocPinnedR();
+								int rIdx = allocPinnedR();
+								int rLen = allocPinnedR();
+								int rOne = allocPinnedR();
+								int rCur = allocPinnedR();
+								int rTmp = allocPinnedR();
+
+								b.emit(ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.SUBOP_LOAD_CONST_NULL, 0, rAcc,
+										0, 0, 0, 0);
+								b.emitLoadConstI64(rIdx, 0L);
+								b.emitLoadConstI64(rOne, 1L);
+								b.emit(ImpulseIsaTables.OP_VEC_POINT, ImpulseIsaTables.SUBOP_VEC_POINT_VEC_LEN, 0, rLen,
+										v.reg, 0, 0, 0);
+
+								int loopPc = b.pc();
+								b.emit(ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.SUBOP_SCALAR_3VL_CMP_LT_I64, 0,
+										rTmp, rIdx, rLen, 0, 0);
+								int jccEndPc = b.emit(ImpulseIsaTables.OP_JCC, 7, 0, 0, rTmp, 0, 0, 0);
+
+								int jccSkipMaskPc = -1;
+								if ((flags & ImpulseIsaTables.FLAG_MASKED_S3) != 0) {
+									b.emit(ImpulseIsaTables.OP_SET_CONTAINS,
+											ImpulseIsaTables.SUBOP_SET_CONTAINS_CONTAINS_1BIT, 0, rTmp, maskF, rIdx, 0,
+											0);
+									jccSkipMaskPc = b.emit(ImpulseIsaTables.OP_JCC, 7, 0, 0, rTmp, 0, 0, 0);
+								}
+
+								b.emit(ImpulseIsaTables.OP_VEC_POINT, ImpulseIsaTables.SUBOP_VEC_POINT_VEC_GET, 0, rCur,
+										v.reg, rIdx, 0, 0);
+								b.emit(ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NULL, 0,
+										rTmp, rCur, 0, 0, 0);
+								int jccSkipNullPc = b.emit(ImpulseIsaTables.OP_JCC, 6, 0, 0, rTmp, 0, 0, 0);
+
+								b.emit(ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NULL, 0,
+										rTmp, rAcc, 0, 0, 0);
+								int jccTakeFirstPc = b.emit(ImpulseIsaTables.OP_JCC, 6, 0, 0, rTmp, 0, 0, 0);
+
+								if (isMin) {
+									b.emit(ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.SUBOP_SCALAR_3VL_CMP_LT_I64,
+											0, rTmp, rCur, rAcc, 0, 0);
+								} else {
+									b.emit(ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.SUBOP_SCALAR_3VL_CMP_LT_I64,
+											0, rTmp, rAcc, rCur, 0, 0);
+								}
+								int jccNotBetterPc = b.emit(ImpulseIsaTables.OP_JCC, 7, 0, 0, rTmp, 0, 0, 0);
+
+								int takePc = b.pc();
+								b.patchImm32(jccTakeFirstPc, takePc - jccTakeFirstPc);
+								b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_R, 0, rAcc, rCur, 0, 0, 0);
+
+								int nextPc = b.pc();
+								if (jccSkipMaskPc >= 0) {
+									b.patchImm32(jccSkipMaskPc, nextPc - jccSkipMaskPc);
+								}
+								b.patchImm32(jccSkipNullPc, nextPc - jccSkipNullPc);
+								b.patchImm32(jccNotBetterPc, nextPc - jccNotBetterPc);
+								b.emit(ImpulseIsaTables.OP_SCALAR_INT_ALU, ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_ADD, 0,
+										rIdx, rIdx, rOne, 0, 0);
+								int jmpLoopPc = b.emit(ImpulseIsaTables.OP_JMP, 0, 0, 0, 0, 0, 0, 0);
+								b.patchImm32(jmpLoopPc, loopPc - jmpLoopPc);
+
+								int endPc = b.pc();
+								b.patchImm32(jccEndPc, endPc - jccEndPc);
+								return TypedVal.decimal(rAcc, v.precision, v.scale);
+							} finally {
+								pinnedRMask = savedPinR;
+							}
+						}
+						if (":count-valid".equals(kind)) {
+							int dst = allocR();
+							b.emit(ImpulseIsaTables.OP_VEC_REDUCE, ImpulseIsaTables.SUBOP_VEC_REDUCE_COUNT_VALID, flags,
+									dst, v.reg, 0, maskF, 0);
+							return TypedVal.scalar(ValBank.SCALAR_U64, dst);
+						}
+						if (":avg".equals(kind) || ":mean".equals(kind)) {
+							int rSum = allocR();
+							int savedPin = pinnedRMask;
+							pinnedRMask |= (1 << rSum);
+							int rCnt = allocR();
+							pinnedRMask |= (1 << rCnt);
+							b.emitVecReduceSumI64Chk(rSum, v.reg, flags, maskF);
+							b.emit(ImpulseIsaTables.OP_VEC_REDUCE, ImpulseIsaTables.SUBOP_VEC_REDUCE_COUNT_VALID, flags,
+									rCnt, v.reg, 0, maskF, 0);
+							int dst = allocR();
+							pinnedRMask = savedPin;
+							b.emitScalarDecDivSafe(dst, rSum, rCnt);
+							return TypedVal.decimal(dst, 18, v.scale);
+						}
+						throw new IllegalArgumentException(
+								"TYPE_MISMATCH: unsupported decimal reduction '" + kind + "'");
 					}
-					if (":avg".equals(kind) || ":mean".equals(kind)) {
-						int rSum = allocR();
-						int savedPin = pinnedRMask;
-						pinnedRMask |= (1 << rSum);
-						int rCnt = allocR();
-						pinnedRMask |= (1 << rCnt);
-						b.emitVecReduceSumI64Chk(rSum, v.reg, flags, maskF);
-						b.emit(ImpulseIsaTables.OP_VEC_REDUCE, ImpulseIsaTables.SUBOP_VEC_REDUCE_COUNT_VALID, flags,
-								rCnt, v.reg, 0, maskF, 0);
-						int dst = allocR();
-						pinnedRMask = savedPin;
-						b.emitScalarDecDivSafe(dst, rSum, rCnt);
-						return TypedVal.decimal(dst, 18, v.scale);
-					}
-					throw new IllegalArgumentException("TYPE_MISMATCH: unsupported decimal reduction '" + kind + "'");
+					int rsub = switch (kind) {
+						case ":sum" -> ImpulseIsaTables.SUBOP_VEC_REDUCE_SUM;
+						case ":min" -> ImpulseIsaTables.SUBOP_VEC_REDUCE_MIN;
+						case ":max" -> ImpulseIsaTables.SUBOP_VEC_REDUCE_MAX;
+						case ":count-valid" -> ImpulseIsaTables.SUBOP_VEC_REDUCE_COUNT_VALID;
+						case ":mean", ":avg" -> ImpulseIsaTables.SUBOP_VEC_REDUCE_MEAN;
+						default ->
+							throw new IllegalArgumentException("PARSE_ERROR: unknown reduce kind '" + kind + "'");
+					};
+					int dst = allocR();
+					b.emit(ImpulseIsaTables.OP_VEC_REDUCE, rsub, flags, dst, v.reg, 0, maskF, 0);
+					ValBank outB = ":count-valid".equals(kind) ? ValBank.SCALAR_U64 : ValBank.SCALAR_F64;
+					return TypedVal.scalar(outB, dst);
+				} finally {
+					pinnedVMask = savedPinV;
+					pinnedFMask = savedPinF;
 				}
-				int rsub = switch (kind) {
-					case ":sum" -> ImpulseIsaTables.SUBOP_VEC_REDUCE_SUM;
-					case ":min" -> ImpulseIsaTables.SUBOP_VEC_REDUCE_MIN;
-					case ":max" -> ImpulseIsaTables.SUBOP_VEC_REDUCE_MAX;
-					case ":count-valid" -> ImpulseIsaTables.SUBOP_VEC_REDUCE_COUNT_VALID;
-					case ":mean", ":avg" -> ImpulseIsaTables.SUBOP_VEC_REDUCE_MEAN;
-					default -> throw new IllegalArgumentException("PARSE_ERROR: unknown reduce kind '" + kind + "'");
-				};
-				int dst = allocR();
-				b.emit(ImpulseIsaTables.OP_VEC_REDUCE, rsub, flags, dst, v.reg, 0, maskF, 0);
-				ValBank outB = ":count-valid".equals(kind) ? ValBank.SCALAR_U64 : ValBank.SCALAR_F64;
-				return TypedVal.scalar(outB, dst);
 			}
 
 			// Unary math & decimal ops
@@ -2502,7 +2870,7 @@ public final class ImpScmCompiler {
 				TypedVal v = eval(e.elems.get(1));
 				if (v.bank.isDecimal()) {
 					if (v.bank.isScalar()) {
-						int dst = allocR();
+						int dst = allocDstR(v, null, pinnedRMask);
 						if ("abs".equals(head)) {
 							b.emitScalarDecAbsChk(dst, v.reg);
 						} else {
@@ -2510,7 +2878,7 @@ public final class ImpScmCompiler {
 						}
 						return TypedVal.decimal(dst, v.precision, v.scale);
 					}
-					int dst = allocV();
+					int dst = allocDstV(v, null, pinnedVMask);
 					if ("abs".equals(head)) {
 						b.emitVecDecAbsChk(dst, v.reg, 0, 0);
 					} else {
@@ -2519,7 +2887,7 @@ public final class ImpScmCompiler {
 					return TypedVal.vecDecimal(dst, v.domId, v.precision, v.scale);
 				}
 				if (v.bank == ValBank.SCALAR_F64) {
-					int dst = allocR();
+					int dst = allocDstR(v, null, pinnedRMask);
 					b.emit(ImpulseIsaTables.OP_SCALAR_FP_ALU,
 							"abs".equals(head)
 									? ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_ABS
@@ -2528,7 +2896,7 @@ public final class ImpScmCompiler {
 					return TypedVal.scalar(ValBank.SCALAR_F64, dst);
 				}
 				if (v.bank == ValBank.VEC_F64) {
-					int dst = allocV();
+					int dst = allocDstV(v, null, pinnedVMask);
 					b.emit(ImpulseIsaTables.OP_VEC_MATH_ARITH,
 							"abs".equals(head)
 									? ImpulseIsaTables.SUBOP_VEC_MATH_ARITH_ABS
@@ -2545,7 +2913,7 @@ public final class ImpScmCompiler {
 							"TYPE_MISMATCH: transcendental math '" + head + "' forbids DECIMAL; use (cast expr f64)");
 				}
 				if (v.bank == ValBank.VEC_F64) {
-					int dst = allocV();
+					int dst = allocDstV(v, null, pinnedVMask);
 					if ("sqrt".equals(head)) {
 						b.emit(ImpulseIsaTables.OP_VEC_MATH_ARITH, ImpulseIsaTables.SUBOP_VEC_MATH_ARITH_SQRT, 0, dst,
 								v.reg, 0, 0, 0);
@@ -2558,7 +2926,7 @@ public final class ImpScmCompiler {
 					return TypedVal.vec(ValBank.VEC_F64, dst, v.domId);
 				}
 				if (v.bank == ValBank.SCALAR_F64 && "sqrt".equals(head)) {
-					int dst = allocR();
+					int dst = allocDstR(v, null, pinnedRMask);
 					b.emit(ImpulseIsaTables.OP_SCALAR_FP_ALU, ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_SQRT, 0, dst, v.reg,
 							0, 0, 0);
 					return TypedVal.scalar(ValBank.SCALAR_F64, dst);
@@ -2595,7 +2963,7 @@ public final class ImpScmCompiler {
 							"TYPE_MISMATCH: implicit int/float mixing forbidden; use (cast ...)");
 				}
 				if (!lhs.bank.isVec() && !rhs.bank.isVec()) {
-					int dst = allocR();
+					int dst = allocDstR(lhs, rhs, savedPinR);
 					if (li && ri) {
 						int asub = switch (head) {
 							case "-" -> ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_SUB;
@@ -2623,7 +2991,7 @@ public final class ImpScmCompiler {
 					default -> ImpulseIsaTables.SUBOP_VEC_MATH_ARITH_ADD;
 				};
 				int flags = (!rhs.bank.isVec()) ? ImpulseIsaTables.FLAG_SCALAR_RHS : 0;
-				int dst = allocV();
+				int dst = allocDstV(lhs, rhs, savedPinV);
 				b.emit(ImpulseIsaTables.OP_VEC_MATH_ARITH, msub, flags, dst, lhs.reg, rhs.reg, 0, 0);
 				return TypedVal.vec(lf ? ValBank.VEC_F64 : ValBank.VEC_I64, dst, outDom);
 			}
@@ -2654,25 +3022,35 @@ public final class ImpScmCompiler {
 				String kind = e.elems.get(1).text;
 				String cname = e.elems.get(2).text;
 				TypedVal v = eval(e.elems.get(3));
-				int slot = outputSlot++;
-				outputNames.add(cname);
-				outputSchema.add(v.toOutputMeta(cname));
-				int flags = 0;
-				int maskF = 0;
-				if (e.elems.size() >= 6 && ":mask".equals(e.elems.get(4).text)) {
-					TypedVal mf = eval(e.elems.get(5));
-					flags = ImpulseIsaTables.FLAG_MASKED_S3;
-					maskF = mf.reg;
+				int savedPinR = pinR(v);
+				int savedPinF = pinF(v);
+				int savedPinV = pinV(v);
+				try {
+					int slot = outputSlot++;
+					outputNames.add(cname);
+					outputSchema.add(v.toOutputMeta(cname));
+					int flags = 0;
+					int maskF = 0;
+					if (e.elems.size() >= 6 && ":mask".equals(e.elems.get(4).text)) {
+						TypedVal mf = eval(e.elems.get(5));
+						flags = ImpulseIsaTables.FLAG_MASKED_S3;
+						maskF = mf.reg;
+					}
+					int csub = switch (kind) {
+						case ":frontier-bitset" -> ImpulseIsaTables.SUBOP_COLLECT_FRONTIER_BITSET;
+						case ":frontier-ids" -> ImpulseIsaTables.SUBOP_COLLECT_FRONTIER_IDS;
+						case ":vec" -> ImpulseIsaTables.SUBOP_COLLECT_VEC;
+						case ":scalar" -> ImpulseIsaTables.SUBOP_COLLECT_SCALAR;
+						default ->
+							throw new IllegalArgumentException("PARSE_ERROR: unknown collect kind '" + kind + "'");
+					};
+					b.emitU16(ImpulseIsaTables.OP_COLLECT, csub, flags, 0, v.reg, 0, maskF, slot, 0);
+					return v;
+				} finally {
+					pinnedRMask = savedPinR;
+					pinnedFMask = savedPinF;
+					pinnedVMask = savedPinV;
 				}
-				int csub = switch (kind) {
-					case ":frontier-bitset" -> ImpulseIsaTables.SUBOP_COLLECT_FRONTIER_BITSET;
-					case ":frontier-ids" -> ImpulseIsaTables.SUBOP_COLLECT_FRONTIER_IDS;
-					case ":vec" -> ImpulseIsaTables.SUBOP_COLLECT_VEC;
-					case ":scalar" -> ImpulseIsaTables.SUBOP_COLLECT_SCALAR;
-					default -> throw new IllegalArgumentException("PARSE_ERROR: unknown collect kind '" + kind + "'");
-				};
-				b.emitU16(ImpulseIsaTables.OP_COLLECT, csub, flags, 0, v.reg, 0, maskF, slot, 0);
-				return v;
 			}
 			throw new IllegalArgumentException("PARSE_ERROR: unsupported ImpScheme v0.11 form '" + head + "'");
 		}
@@ -2696,19 +3074,25 @@ public final class ImpScmCompiler {
 					int r = ctx.allocR();
 					ctx.b.emitU16(ImpulseIsaTables.OP_LOAD_PARAM, ImpulseIsaTables.SUBOP_LOAD_PARAM_SCALAR, 0, r, 0, 0,
 							0, pid, ImpulseIsaTables.SCALAR_U64);
-					ctx.env.put(pname, TypedVal.scalarWithDom(ValBank.SCALAR_U64, r, dom));
+					TypedVal tv = TypedVal.scalarWithDom(ValBank.SCALAR_U64, r, dom);
+					ctx.retainEnv(tv);
+					ctx.env.put(pname, tv);
 				} else if (ty.kind == Kind.LIST && ty.elems.size() == 2 && "frontier".equals(ty.elems.get(0).text)) {
 					int dom = ctx.resolveDomain(ty.elems.get(1).text);
 					int f = ctx.allocF();
 					ctx.b.emitU16(ImpulseIsaTables.OP_LOAD_PARAM, ImpulseIsaTables.SUBOP_LOAD_PARAM_FRONTIER, 0, f, 0,
 							0, 0, pid, dom);
-					ctx.env.put(pname, TypedVal.frontier(f, dom));
+					TypedVal tv = TypedVal.frontier(f, dom);
+					ctx.retainEnv(tv);
+					ctx.env.put(pname, tv);
 				} else if (ty.kind == Kind.LIST && ty.elems.size() == 3 && "decimal".equals(ty.elems.get(0).text)) {
 					TypeSpec ts = ctx.parseScalarTypeSpec(ty);
 					int r = ctx.allocR();
 					ctx.b.emitU16(ImpulseIsaTables.OP_LOAD_PARAM, ImpulseIsaTables.SUBOP_LOAD_PARAM_SCALAR, 0, r, 0, 0,
 							0, pid, ImpulseIsaTables.SCALAR_I64);
-					ctx.env.put(pname, TypedVal.decimal(r, ts.precision, ts.scale));
+					TypedVal tv = TypedVal.decimal(r, ts.precision, ts.scale);
+					ctx.retainEnv(tv);
+					ctx.env.put(pname, tv);
 				} else if (ty.kind == Kind.SYMBOL) {
 					int r = ctx.allocR();
 					ValBank vb = switch (ty.text) {
@@ -2727,7 +3111,9 @@ public final class ImpScmCompiler {
 					};
 					ctx.b.emitU16(ImpulseIsaTables.OP_LOAD_PARAM, ImpulseIsaTables.SUBOP_LOAD_PARAM_SCALAR, 0, r, 0, 0,
 							0, pid, stag);
-					ctx.env.put(pname, TypedVal.scalar(vb, r));
+					TypedVal tv = TypedVal.scalar(vb, r);
+					ctx.retainEnv(tv);
+					ctx.env.put(pname, tv);
 				} else {
 					throw new IllegalArgumentException("PARSE_ERROR: unsupported param type");
 				}
