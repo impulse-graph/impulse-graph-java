@@ -326,7 +326,7 @@ public final class ImpulsePillar4MathOps {
 					case SUBOP_VEC_MATH_EXP_LOG_EXP10 -> Math.pow(10.0, a);
 					case SUBOP_VEC_MATH_EXP_LOG_EXPM1 -> Math.expm1(a);
 					case SUBOP_VEC_MATH_EXP_LOG_LOG -> (a <= 0.0) ? Double.NaN : Math.log(a);
-					case SUBOP_VEC_MATH_EXP_LOG_LOG2 -> (a <= 0.0) ? Double.NaN : (Math.log(a) / LN_2);
+					case SUBOP_VEC_MATH_EXP_LOG_LOG2 -> (a <= 0.0) ? Double.NaN : ImpulseMath.log2(a);
 					case SUBOP_VEC_MATH_EXP_LOG_LOG10 -> (a <= 0.0) ? Double.NaN : Math.log10(a);
 					case SUBOP_VEC_MATH_EXP_LOG_LOG1P -> (a <= -1.0) ? Double.NaN : Math.log1p(a);
 					case SUBOP_VEC_MATH_EXP_LOG_CBRT -> Math.cbrt(a);

@@ -2015,12 +2015,13 @@ public final class ImpulsePillar3Ops {
 			this.committedVI64 = ws.arena.allocBoolZeroed(8);
 			this.committedRCnt = ws.arena.allocBoolZeroed(8);
 
-			boolean[] accumF = ws.arena.allocBoolZeroed(8);
-			boolean[] accumMl = ws.arena.allocBoolZeroed(8);
-			boolean[] accumVF64 = ws.arena.allocBoolZeroed(8);
-			boolean[] accumVU64 = ws.arena.allocBoolZeroed(8);
-			boolean[] accumVI64 = ws.arena.allocBoolZeroed(8);
-			boolean[] accumR = ws.arena.allocBoolZeroed(8);
+			boolean[] resetF = ws.arena.allocBoolZeroed(8);
+			boolean[] resetMl = ws.arena.allocBoolZeroed(8);
+			int[] f64InitMode = ws.arena.allocInt(8); // 0=copy(accum), 1=0.0 valid(scatter_add), 2=null(min/max)
+			Arrays.fill(f64InitMode, 0, 8, 0);
+			boolean[] resetVU64 = ws.arena.allocBoolZeroed(8);
+			boolean[] resetVI64 = ws.arena.allocBoolZeroed(8);
+			boolean[] resetR = ws.arena.allocBoolZeroed(8);
 
 			for (int p = hdrPc + 1; p < endPc; p++) {
 				long cw = program[p];
@@ -2034,33 +2035,38 @@ public final class ImpulsePillar3Ops {
 					switch (cSub) {
 						case 0 -> {
 							committedFDom[cDst] = dom;
-							if (cAccum)
-								accumF[cDst] = true;
+							if (!cAccum)
+								resetF[cDst] = true;
 						}
 						case 1 -> {
 							committedMlDom[cDst] = dom;
-							if (cAccum)
-								accumMl[cDst] = true;
+							if (!cAccum)
+								resetMl[cDst] = true;
 						}
-						case 2, 3, 4 -> {
+						case 2 -> {
 							committedVF64[cDst] = true;
-							if (cAccum)
-								accumVF64[cDst] = true;
+							if (!cAccum)
+								f64InitMode[cDst] = 1;
+						}
+						case 3, 4 -> {
+							committedVF64[cDst] = true;
+							if (!cAccum)
+								f64InitMode[cDst] = 2;
 						}
 						case 5, 6, 7 -> {
 							committedVU64[cDst] = true;
-							if (cAccum)
-								accumVU64[cDst] = true;
+							if (!cAccum)
+								resetVU64[cDst] = true;
 						}
 						case 8 -> {
 							committedRCnt[cDst] = true;
-							if (cAccum)
-								accumR[cDst] = true;
+							if (!cAccum)
+								resetR[cDst] = true;
 						}
 						case 9 -> {
 							committedVI64[cDst] = true;
-							if (cAccum)
-								accumVI64[cDst] = true;
+							if (!cAccum)
+								resetVI64[cDst] = true;
 						}
 						default -> {
 						}
@@ -2074,7 +2080,7 @@ public final class ImpulsePillar3Ops {
 					int fdom = committedFDom[d];
 					int fdcard = (fdom >= 0 && fdom < view.domainCards.length) ? (int) view.domainCards[fdom] : 64;
 					ImpulseFrontier af = ws.arena.allocFrontier(Math.max(fdcard, 64));
-					if (accumF[d] && ws.isFInitialized(d) && !ws.fRegs[d].multiLane) {
+					if (!resetF[d] && ws.isFInitialized(d) && !ws.fRegs[d].multiLane) {
 						af.copyFrom(ws.fRegs[d]);
 					} else {
 						af.resetEmpty(fdom, fdcard);
@@ -2087,7 +2093,7 @@ public final class ImpulsePillar3Ops {
 					if (mdcard > 0 && mdcard <= (1 << 22)) {
 						slot.mlDense = ws.arena.allocLongZeroed(mdcard);
 					}
-					if (accumMl[d] && ws.isFInitialized(d) && ws.fRegs[d].multiLane) {
+					if (!resetMl[d] && ws.isFInitialized(d) && ws.fRegs[d].multiLane) {
 						ImpulseFrontier fd = ws.fRegs[d];
 						long[] dense = slot.mlDense;
 						for (int k = 0; k < fd.mlCount; k++) {
@@ -2107,22 +2113,26 @@ public final class ImpulsePillar3Ops {
 				if (committedVF64[d] && vd != null && vd.elemTag == ImpulseVector.TAG_F64) {
 					int vlen = vd.length;
 					slot.vF64Len = vlen;
-					if (accumVF64[d]) {
+					int mode = f64InitMode[d];
+					if (mode == 0) {
 						slot.vF64 = ws.arena.allocDouble(vlen);
 						System.arraycopy(vd.f64Data, 0, slot.vF64, 0, vlen);
 						slot.vF64Valid = ws.arena.allocBool(vlen);
 						for (int i = 0; i < vlen; i++)
 							slot.vF64Valid[i] = vd.isValidAt(i);
+					} else if (mode == 1) {
+						slot.vF64 = ws.arena.allocDoubleZeroed(vlen);
+						slot.vF64Valid = null; // Lazy all-valid (0.0) for non-accum scatter_add
 					} else {
 						slot.vF64 = ws.arena.allocDoubleZeroed(vlen);
-						slot.vF64Valid = null; // Lazy all-valid for non-accum scatter_add
+						slot.vF64Valid = ws.arena.allocBoolZeroed(vlen); // All-null for non-accum min/max
 					}
 				}
 				if (committedVU64[d] && vd != null
 						&& (vd.elemTag == ImpulseVector.TAG_U64 || vd.elemTag == ImpulseVector.TAG_I64)) {
 					int vlen = vd.length;
 					slot.vU64Len = vlen;
-					if (accumVU64[d]) {
+					if (!resetVU64[d]) {
 						slot.vU64 = ws.arena.allocLong(vlen);
 						System.arraycopy(vd.i64Data, 0, slot.vU64, 0, vlen);
 						slot.vU64Valid = ws.arena.allocBool(vlen);
@@ -2136,7 +2146,7 @@ public final class ImpulsePillar3Ops {
 				if (committedVI64[d] && vd != null && vd.elemTag == ImpulseVector.TAG_I64) {
 					int vlen = vd.length;
 					slot.vI64Len = vlen;
-					if (accumVI64[d]) {
+					if (!resetVI64[d]) {
 						slot.vI64 = ws.arena.allocLong(vlen);
 						System.arraycopy(vd.i64Data, 0, slot.vI64, 0, vlen);
 						slot.vI64Valid = ws.arena.allocBool(vlen);
@@ -2148,23 +2158,7 @@ public final class ImpulsePillar3Ops {
 					}
 				}
 				if (committedRCnt[d]) {
-					accRCnt[d] = (accumR[d] && ws.isRValid(d)) ? ws.rRegs[d] : 0L;
-				}
-			}
-
-			// Non-accum subops 3,4 (min/max) start invalid; subop 2 (scatter_add) keeps
-			// vF64Valid==null
-			for (int p = hdrPc + 1; p < endPc; p++) {
-				long cw = program[p];
-				if ((int) (cw & 0xFFL) == OP_MORSEL_COMMIT) {
-					int cSub = (int) ((cw >>> 8) & 0xFL);
-					int cFlags = (int) ((cw >>> 12) & 0xFL);
-					int cDst = (int) ((cw >>> 20) & 0xFL);
-					boolean cAccum = (cFlags & FLAG_ACCUM) != 0;
-					MorselAccSlot slot = acc[cDst];
-					if ((cSub == 3 || cSub == 4) && !cAccum && slot.vF64 != null && slot.vF64Valid == null) {
-						slot.vF64Valid = ws.arena.allocBoolZeroed(slot.vF64Len);
-					}
+					accRCnt[d] = (!resetR[d] && ws.isRValid(d)) ? ws.rRegs[d] : 0L;
 				}
 			}
 
