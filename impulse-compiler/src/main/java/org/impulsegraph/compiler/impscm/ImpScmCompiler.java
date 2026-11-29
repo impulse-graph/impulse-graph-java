@@ -24,8 +24,297 @@ import java.util.*;
  */
 public final class ImpScmCompiler {
 
+	public static final long OPT_NONE = 0L;
+	public static final long OPT_REGISTER_REUSE = 1L << 0;
+	public static final long OPT_CSE_PEEPHOLE = 1L << 1;
+	public static final long OPT_INDEX_PUSHDOWN = 1L << 2;
+	public static final long OPT_CONJUNCTIVE_SPLIT = 1L << 3;
+	public static final long OPT_DCE = 1L << 4;
+	public static final long OPT_WALK_FILTER_FUSION = 1L << 5;
+	public static final long OPT_COST_BASED_PLANNING = 1L << 6;
+	public static final long OPT_DEFAULT = (1L << 7) - 1L;
+
 	private static final byte TYPE_CODE_DECIMAL64 = 0x15;
 	private static final byte TYPE_CODE_DECIMAL64_NULLABLE = (byte) 0x95;
+	private static final double INDEX_SCAN_MAX_SELECTIVITY = 0.50;
+
+	record AttrStats(boolean hasMinMax, double min, double max, boolean hasNdv, double ndv) {
+	}
+
+	private static int skipJsonWs(String s, int pos, int n) {
+		while (pos < n) {
+			char c = s.charAt(pos);
+			if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+				pos++;
+			} else {
+				break;
+			}
+		}
+		return pos;
+	}
+
+	private static int scanJsonStringEnd(String s, int openQuote, int n) {
+		int pos = openQuote + 1;
+		while (pos < n) {
+			char c = s.charAt(pos);
+			if (c == '\\') {
+				pos += 2;
+				if (pos > n) {
+					return -1;
+				}
+			} else if (c == '"') {
+				return pos;
+			} else {
+				pos++;
+			}
+		}
+		return -1;
+	}
+
+	private static int skipJsonValue(String s, int pos, int n) {
+		if (pos >= n) {
+			return -1;
+		}
+		char c = s.charAt(pos);
+		if (c == '"') {
+			int end = scanJsonStringEnd(s, pos, n);
+			return end < 0 ? -1 : end + 1;
+		}
+		if (c == '{' || c == '[') {
+			int depth = 0;
+			while (pos < n) {
+				char ch = s.charAt(pos);
+				if (ch == '"') {
+					int end = scanJsonStringEnd(s, pos, n);
+					if (end < 0) {
+						return -1;
+					}
+					pos = end + 1;
+					continue;
+				}
+				if (ch == '{' || ch == '[') {
+					depth++;
+					if (depth > 64) {
+						return -1;
+					}
+				} else if (ch == '}' || ch == ']') {
+					depth--;
+					if (depth == 0) {
+						return pos + 1;
+					}
+				}
+				pos++;
+			}
+			return -1;
+		}
+		int start = pos;
+		while (pos < n) {
+			char ch = s.charAt(pos);
+			if (ch == ',' || ch == '}' || ch == ']' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+				break;
+			}
+			pos++;
+		}
+		return pos > start ? pos : -1;
+	}
+
+	private static double parseJsonFiniteNumber(String s, int start, int end) {
+		if (start >= end) {
+			return Double.NaN;
+		}
+		char first = s.charAt(start);
+		if (first != '-' && (first < '0' || first > '9')) {
+			return Double.NaN;
+		}
+		for (int i = start; i < end; i++) {
+			char c = s.charAt(i);
+			if (!((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E')) {
+				return Double.NaN;
+			}
+		}
+		try {
+			double v = Double.parseDouble(s.substring(start, end));
+			return Double.isFinite(v) ? v : Double.NaN;
+		} catch (NumberFormatException e) {
+			return Double.NaN;
+		}
+	}
+
+	static AttrStats parseAttrStatsJson(String json) {
+		if (json == null || json.isEmpty()) {
+			return null;
+		}
+		int n = json.length();
+		int pos = skipJsonWs(json, 0, n);
+		if (pos >= n || json.charAt(pos) != '{') {
+			return null;
+		}
+		pos = skipJsonWs(json, pos + 1, n);
+		if (pos >= n || json.charAt(pos) == '}') {
+			return null;
+		}
+
+		boolean hasMin = false;
+		boolean hasMax = false;
+		boolean hasNdv = false;
+		double minVal = 0.0;
+		double maxVal = 0.0;
+		double ndvVal = 0.0;
+
+		while (pos < n) {
+			if (json.charAt(pos) != '"') {
+				return null;
+			}
+			int keyStart = pos + 1;
+			int keyEnd = scanJsonStringEnd(json, pos, n);
+			if (keyEnd < 0) {
+				return null;
+			}
+			String key = json.substring(keyStart, keyEnd);
+			pos = skipJsonWs(json, keyEnd + 1, n);
+			if (pos >= n || json.charAt(pos) != ':') {
+				return null;
+			}
+			pos = skipJsonWs(json, pos + 1, n);
+			if (pos >= n) {
+				return null;
+			}
+			int valStart = pos;
+			int valEnd = skipJsonValue(json, pos, n);
+			if (valEnd < 0) {
+				return null;
+			}
+			if ("min".equals(key) || "max".equals(key) || "ndv".equals(key)) {
+				double parsed = parseJsonFiniteNumber(json, valStart, valEnd);
+				if (!Double.isNaN(parsed)) {
+					if ("min".equals(key)) {
+						hasMin = true;
+						minVal = parsed;
+					} else if ("max".equals(key)) {
+						hasMax = true;
+						maxVal = parsed;
+					} else {
+						hasNdv = true;
+						ndvVal = parsed;
+					}
+				}
+			}
+			pos = skipJsonWs(json, valEnd, n);
+			if (pos >= n) {
+				return null;
+			}
+			char sep = json.charAt(pos);
+			if (sep == ',') {
+				pos = skipJsonWs(json, pos + 1, n);
+				if (pos >= n || json.charAt(pos) == '}') {
+					return null;
+				}
+				continue;
+			}
+			if (sep == '}') {
+				pos = skipJsonWs(json, pos + 1, n);
+				if (pos != n) {
+					return null;
+				}
+				break;
+			}
+			return null;
+		}
+
+		boolean validMinMax = hasMin && hasMax && Double.isFinite(minVal) && Double.isFinite(maxVal)
+				&& minVal <= maxVal;
+		boolean validNdv = hasNdv && Double.isFinite(ndvVal) && ndvVal >= 1.0;
+		if (!validMinMax && !validNdv) {
+			return null;
+		}
+		return new AttrStats(validMinMax, validMinMax ? minVal : 0.0, validMinMax ? maxVal : 0.0, validNdv,
+				validNdv ? ndvVal : 0.0);
+	}
+
+	private static double clamp01(double v) {
+		if (Double.isNaN(v)) {
+			return Double.NaN;
+		}
+		if (v <= 0.0) {
+			return 0.0;
+		}
+		if (v >= 1.0) {
+			return 1.0;
+		}
+		return v;
+	}
+
+	private static double extractConstNumeric(SExpr expr) {
+		if (expr == null) {
+			return Double.NaN;
+		}
+		if (expr.kind == Kind.INT) {
+			return (double) expr.iVal;
+		}
+		if (expr.kind == Kind.FLOAT) {
+			return Double.isFinite(expr.fVal) ? expr.fVal : Double.NaN;
+		}
+		return Double.NaN;
+	}
+
+	static double estimateScalarSelectivity(AttrStats st, DecimalBoundaryFolder.CmpOp op, double rhs) {
+		if (st == null || op == null || !Double.isFinite(rhs)) {
+			return Double.NaN;
+		}
+		return switch (op) {
+			case EQ -> {
+				if (st.hasNdv()) {
+					yield clamp01(1.0 / st.ndv());
+				}
+				if (st.hasMinMax() && st.min() == st.max()) {
+					yield (rhs == st.min()) ? 1.0 : 0.0;
+				}
+				yield Double.NaN;
+			}
+			case NE -> {
+				if (st.hasNdv()) {
+					yield clamp01(1.0 - 1.0 / st.ndv());
+				}
+				if (st.hasMinMax() && st.min() == st.max()) {
+					yield (rhs != st.min()) ? 1.0 : 0.0;
+				}
+				yield Double.NaN;
+			}
+			case LT, LE -> {
+				if (!st.hasMinMax()) {
+					yield Double.NaN;
+				}
+				if (st.max() == st.min()) {
+					yield ((op == DecimalBoundaryFolder.CmpOp.LT) ? (st.min() < rhs) : (st.min() <= rhs)) ? 1.0 : 0.0;
+				}
+				yield clamp01((rhs - st.min()) / (st.max() - st.min()));
+			}
+			case GT, GE -> {
+				if (!st.hasMinMax()) {
+					yield Double.NaN;
+				}
+				if (st.max() == st.min()) {
+					yield ((op == DecimalBoundaryFolder.CmpOp.GT) ? (st.min() > rhs) : (st.min() >= rhs)) ? 1.0 : 0.0;
+				}
+				yield clamp01((st.max() - rhs) / (st.max() - st.min()));
+			}
+		};
+	}
+
+	static double estimateBetweenSelectivity(AttrStats st, double lo, double hi, boolean isCC) {
+		if (st == null || !st.hasMinMax() || !Double.isFinite(lo) || !Double.isFinite(hi)) {
+			return Double.NaN;
+		}
+		if (lo > hi) {
+			return 0.0;
+		}
+		if (st.max() == st.min()) {
+			return (st.min() >= lo && (isCC ? st.min() <= hi : st.min() < hi)) ? 1.0 : 0.0;
+		}
+		double cLo = Math.max(st.min(), Math.min(st.max(), lo));
+		double cHi = Math.max(st.min(), Math.min(st.max(), hi));
+		return clamp01((cHi - cLo) / (st.max() - st.min()));
+	}
 
 	private ImpScmCompiler() {
 	}
@@ -300,6 +589,7 @@ public final class ImpScmCompiler {
 		final String tgtVar;
 		final String edgeVar;
 		int predReg = -1;
+		int nextMorselF = 9; // F8=active-lane mask, F9..F15=morsel-private scratch
 		int nextMorselV = 12; // V8=src, V9=tgt, V10=edge, V11=pred, V12..V15=temps
 
 		MorselScope(RelInfo rel, String srcVar, String tgtVar, String edgeVar) {
@@ -309,7 +599,13 @@ public final class ImpScmCompiler {
 			this.edgeVar = edgeVar;
 		}
 
-		int allocTempV(int pinnedVMask) {
+		int allocTempV(int pinnedVMask, boolean reuse) {
+			if (!reuse) {
+				if (nextMorselV > 15) {
+					throw new IllegalStateException("REGISTER_EXHAUSTION: morsel V12..V15");
+				}
+				return nextMorselV++;
+			}
 			for (int attempt = 0; attempt < 4; attempt++) {
 				int r = nextMorselV++;
 				if (nextMorselV > 15) {
@@ -326,8 +622,9 @@ public final class ImpScmCompiler {
 
 	private static final class Ctx {
 		final ImpulseGraphSnapshot snap;
-		final boolean enableOptimizations;
+		final long optFlags;
 		final ProgramBuilder b = new ProgramBuilder();
+		int nextR = 0, nextF = 0, nextV = 0;
 		int nextParamId = 0, outputSlot = 0;
 		int pinnedRMask = 0;
 		int pinnedFMask = 0;
@@ -345,9 +642,13 @@ public final class ImpScmCompiler {
 		int nodeFilterDom = -1;
 		private ImpulseWorkspace foldWs;
 
-		Ctx(ImpulseGraphSnapshot snap, boolean enableOptimizations) {
+		Ctx(ImpulseGraphSnapshot snap, long optFlags) {
 			this.snap = snap;
-			this.enableOptimizations = enableOptimizations;
+			this.optFlags = optFlags;
+		}
+
+		boolean hasOpt(long flag) {
+			return (optFlags & flag) != 0L;
 		}
 
 		ImpulseWorkspace foldWs() {
@@ -414,6 +715,12 @@ public final class ImpScmCompiler {
 		}
 
 		int allocR() {
+			if (!hasOpt(OPT_REGISTER_REUSE)) {
+				if (nextR >= 16) {
+					throw new IllegalStateException("REGISTER_EXHAUSTION: R0..R15");
+				}
+				return nextR++;
+			}
 			int live = liveRMask();
 			for (int r = 0; r < 16; r++) {
 				if ((live & (1 << r)) == 0) {
@@ -424,6 +731,22 @@ public final class ImpScmCompiler {
 		}
 
 		int allocF() {
+			if (!hasOpt(OPT_REGISTER_REUSE)) {
+				if (morsel != null) {
+					if (morsel.nextMorselF >= 16) {
+						throw new IllegalStateException("REGISTER_EXHAUSTION: morsel F9..F15");
+					}
+					int f = morsel.nextMorselF++;
+					mutatedFrontierMask &= ~(1 << f);
+					return f;
+				}
+				if (nextF >= 16) {
+					throw new IllegalStateException("REGISTER_EXHAUSTION: F0..F15");
+				}
+				int f = nextF++;
+				mutatedFrontierMask &= ~(1 << f);
+				return f;
+			}
 			int live = liveFMask();
 			if (morsel != null) {
 				// F8 is the VM morsel active-lane mask; F9..F15 are morsel-private frontier
@@ -454,7 +777,13 @@ public final class ImpScmCompiler {
 
 		int allocV() {
 			if (morsel != null) {
-				return morsel.allocTempV(liveVMask());
+				return morsel.allocTempV(liveVMask(), hasOpt(OPT_REGISTER_REUSE));
+			}
+			if (!hasOpt(OPT_REGISTER_REUSE)) {
+				if (nextV >= 8) {
+					throw new IllegalStateException("REGISTER_EXHAUSTION: V0..V7");
+				}
+				return nextV++;
 			}
 			int live = liveVMask();
 			for (int v = 0; v < 8; v++) {
@@ -508,6 +837,9 @@ public final class ImpScmCompiler {
 		}
 
 		int allocDstR(TypedVal t1, TypedVal t2, int outerSavedR) {
+			if (!hasOpt(OPT_REGISTER_REUSE)) {
+				return allocR();
+			}
 			int live = liveRMask();
 			if (t1 != null && t1.bank.isScalar() && t1.reg >= 0 && t1.reg < 16) {
 				live |= (1 << t1.reg);
@@ -538,6 +870,9 @@ public final class ImpScmCompiler {
 		 * {@code ws.vVectors[dst]}).
 		 */
 		int allocDstV(TypedVal t1, TypedVal t2, int outerSavedV) {
+			if (!hasOpt(OPT_REGISTER_REUSE)) {
+				return allocV();
+			}
 			if (morsel != null) {
 				int live = liveVMask();
 				if (t1 != null && t1.bank.isVec() && t1.reg >= 12 && t1.reg <= 15) {
@@ -1495,6 +1830,13 @@ public final class ImpScmCompiler {
 			return (snap instanceof GraphSnapshot gs) && gs.hasRangeSecondaryIndex(domId, attrId);
 		}
 
+		private AttrStats loadAttrStats(int domId, int attrId) {
+			if (snap == null) {
+				return null;
+			}
+			return parseAttrStatsJson(snap.getMetadata("impulse.stats.attr." + domId + "." + attrId));
+		}
+
 		private boolean isNumericAttr(AttrInfo ai) {
 			if (ai.isDecimal()) {
 				return true;
@@ -1507,14 +1849,15 @@ public final class ImpScmCompiler {
 		}
 
 		private sealed interface IndexPlan permits BetweenIndexPlan, SingleIndexPlan {
+			double sortSel();
 		}
 
 		private record BetweenIndexPlan(String attrName, AttrInfo ai, boolean isBetweenCC, SExpr loExpr, SExpr hiExpr,
-				SExpr origExpr1, SExpr origExpr2) implements IndexPlan {
+				SExpr origExpr1, SExpr origExpr2, double sortSel) implements IndexPlan {
 		}
 
 		private record SingleIndexPlan(String attrName, AttrInfo ai, String opStr, DecimalBoundaryFolder.CmpOp cmpOp,
-				SExpr rhsExpr, SExpr origExpr) implements IndexPlan {
+				SExpr rhsExpr, SExpr origExpr, double sortSel) implements IndexPlan {
 		}
 
 		private static void flattenAndConjuncts(SExpr expr, List<SExpr> out) {
@@ -1567,6 +1910,16 @@ public final class ImpScmCompiler {
 			int savedPinF = pinnedFMask;
 			try {
 				SExpr srcExpr = e.elems.get(1);
+				if (hasOpt(OPT_WALK_FILTER_FUSION) && morsel == null && srcExpr.kind == Kind.LIST
+						&& srcExpr.elems.size() == 4 && srcExpr.elems.get(0).kind == Kind.SYMBOL
+						&& "walk".equals(srcExpr.elems.get(0).text)
+						&& (":fwd".equals(srcExpr.elems.get(1).text) || ":rev".equals(srcExpr.elems.get(1).text))
+						&& srcExpr.elems.get(2).kind == Kind.STRING) {
+					TypedVal fused = tryEvalWalkFilterFusion(e, srcExpr, savedPinF);
+					if (fused != null) {
+						return fused;
+					}
+				}
 				boolean inlineDomainAll = srcExpr.kind == Kind.LIST && srcExpr.elems.size() == 2
 						&& srcExpr.elems.get(0).kind == Kind.SYMBOL && "domain-all".equals(srcExpr.elems.get(0).text)
 						&& srcExpr.elems.get(1).kind == Kind.STRING;
@@ -1590,6 +1943,137 @@ public final class ImpScmCompiler {
 				return evalNodeFilterCore(e, domId, isDomainAll, srcHolder);
 			} finally {
 				pinnedFMask = savedPinF;
+			}
+		}
+
+		private TypedVal tryEvalWalkFilterFusion(SExpr e, SExpr walkExpr, int savedPinF) {
+			String attrName = null;
+			String opStr = null;
+			SExpr rhsExpr = null;
+			String lamVar = null;
+			if (e.elems.size() == 5 && e.elems.get(2).kind == Kind.STRING) {
+				attrName = e.elems.get(2).text;
+				opStr = e.elems.get(3).text;
+				rhsExpr = e.elems.get(4);
+			} else if (e.elems.size() == 3 && e.elems.get(2).kind == Kind.LIST && !e.elems.get(2).elems.isEmpty()
+					&& "lambda".equals(e.elems.get(2).elems.get(0).text)) {
+				SExpr lam = e.elems.get(2);
+				if (lam.elems.size() >= 3 && lam.elems.get(1).kind == Kind.LIST && !lam.elems.get(1).elems.isEmpty()) {
+					lamVar = lam.elems.get(1).elems.get(0).text;
+					AttrCmp simple = extractSimpleAttrCmp(lam.elems.get(2), lamVar);
+					if (simple != null) {
+						attrName = simple.attrName();
+						opStr = simple.opStr();
+						rhsExpr = simple.rhsExpr();
+					}
+				}
+			}
+			if (attrName == null) {
+				return null;
+			}
+
+			String dir = walkExpr.elems.get(1).text;
+			String relName = walkExpr.elems.get(2).text;
+			RelInfo rel = resolveRel(relName);
+			boolean isRev = ":rev".equals(dir);
+			int expectedSrcDom = isRev ? rel.tgtDom : rel.srcDom;
+			int tgtDom = isRev ? rel.srcDom : rel.tgtDom;
+
+			TypedVal srcF = eval(walkExpr.elems.get(3));
+			if (srcF.bank != ValBank.FRONTIER) {
+				throw new IllegalArgumentException("TYPE_MISMATCH: walk expects frontier");
+			}
+			if (srcF.domId != expectedSrcDom) {
+				throw new IllegalArgumentException(
+						"DOMAIN_MISMATCH: walk source frontier domain mismatch on '" + relName + "'");
+			}
+			DecimalBoundaryFolder.CmpOp cmpOp = parseCmpOp(opStr);
+			if (cmpOp == null) {
+				throw new IllegalArgumentException("PARSE_ERROR: unsupported node-filter op '" + opStr + "'");
+			}
+			AttrInfo ai = resolveNodeAttr(tgtDom, attrName);
+			if (srcF.knownEmpty) {
+				int dstF = allocF();
+				b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0, 0, tgtDom);
+				return TypedVal.emptyFrontier(dstF, tgtDom);
+			}
+
+			pinF(srcF);
+			TypedVal rhsVal = eval(rhsExpr);
+			int savedPinR = pinR(rhsVal);
+			int savedPinV = pinV(rhsVal);
+			try {
+				boolean numericEligible = !ai.isDecimal() && !rhsVal.bank.isDecimal() && !rhsVal.bank.isVec()
+						&& isNumericAttr(ai);
+				boolean bankCompatible = false;
+				if (numericEligible) {
+					ValBank colBank = attrTypeToVecBank(ai);
+					if ((colBank.isInt() && rhsVal.bank.isFloat()) || (colBank.isFloat() && rhsVal.bank.isInt())) {
+						throw new IllegalArgumentException(
+								"TYPE_MISMATCH: implicit int/float node-filter comparison forbidden; use (cast ...)");
+					}
+					bankCompatible = (colBank.isInt() && rhsVal.bank.isInt())
+							|| (colBank.isFloat() && rhsVal.bank.isFloat());
+				}
+
+				boolean canAllocLowF;
+				if (!hasOpt(OPT_REGISTER_REUSE)) {
+					canAllocLowF = nextF < 8;
+				} else {
+					int live = liveFMask();
+					canAllocLowF = false;
+					for (int f = 0; f < 8; f++) {
+						if ((live & (1 << f)) == 0) {
+							canAllocLowF = true;
+							break;
+						}
+					}
+				}
+
+				if (bankCompatible && srcF.reg < 8 && canAllocLowF && (liveVMask() & 0xFF00) == 0) {
+					int dstF = allocF();
+					b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0, 0,
+							tgtDom);
+					int outerLiveHighF = liveFMask() & 0xFF00;
+					for (int f = 8; f < 16; f++) {
+						if ((outerLiveHighF & (1 << f)) != 0) {
+							b.emitU16(ImpulseIsaTables.OP_SPILL, ImpulseIsaTables.SUBOP_SPILL_F, 0, 0, f, 0, 0, f - 8,
+									0);
+						}
+					}
+					int wSub = isRev ? ImpulseIsaTables.SUBOP_WALK_MORSEL_REV : ImpulseIsaTables.SUBOP_WALK_MORSEL_FWD;
+					int tgtVecReg = isRev ? 8 : 9;
+					int bodyLen = 5;
+					b.emitU16(ImpulseIsaTables.OP_WALK_MORSEL, wSub, 0, 0, srcF.reg, 0, 0, rel.relId, bodyLen);
+					b.emitU16(ImpulseIsaTables.OP_GATHER_NODE_ATTR, ImpulseIsaTables.SUBOP_GATHER_NODE_ATTR_VEC, 0, 12,
+							tgtVecReg, 0, 0, tgtDom, ai.attrId);
+					b.emit(ImpulseIsaTables.OP_VEC_CMP, cmpOpToVecCmpSubop(cmpOp), ImpulseIsaTables.FLAG_SCALAR_RHS, 13,
+							12, rhsVal.reg, 0, 0);
+					b.emit(ImpulseIsaTables.OP_SET_CONVERT, ImpulseIsaTables.SUBOP_SET_CONVERT_B2F, 0, 9, 13, 0, 0, 0);
+					b.emitU16(ImpulseIsaTables.OP_MORSEL_COMMIT, ImpulseIsaTables.SUBOP_MORSEL_COMMIT_YIELD_FRONTIER,
+							ImpulseIsaTables.FLAG_MASKED_S3, dstF, tgtVecReg, 0, 9, tgtDom, 0);
+					b.emitU16(ImpulseIsaTables.OP_MORSEL_END, 0, 0, 0, 0, 0, 0, rel.relId, bodyLen);
+					for (int f = 8; f < 16; f++) {
+						if ((outerLiveHighF & (1 << f)) != 0) {
+							b.emitU16(ImpulseIsaTables.OP_RELOAD, ImpulseIsaTables.SUBOP_RELOAD_F, 0, f, 0, 0, 0, f - 8,
+									0);
+						}
+					}
+					return TypedVal.frontier(dstF, tgtDom);
+				}
+
+				int fMid = allocF();
+				int wSub = isRev ? ImpulseIsaTables.SUBOP_WALK_REV : ImpulseIsaTables.SUBOP_WALK_FWD;
+				b.emitU16(ImpulseIsaTables.OP_WALK, wSub, 0, fMid, srcF.reg, 0, 0, rel.relId, 0);
+				TypedVal midF = TypedVal.frontier(fMid, tgtDom);
+				pinnedFMask = savedPinF;
+				pinF(midF);
+				TypedVal[] midHolder = new TypedVal[]{midF};
+				return emitSingleNodeFilterWithRhs(tgtDom, false, midHolder, attrName, ai, opStr, cmpOp, rhsVal, lamVar,
+						false);
+			} finally {
+				pinnedRMask = savedPinR;
+				pinnedVMask = savedPinV;
 			}
 		}
 
@@ -1654,7 +2138,7 @@ public final class ImpScmCompiler {
 			// BETWEEN ranges and single indexed predicates (on domain-all), then chain
 			// residual simple predicates via OP_NODE_FILTER and any remaining general
 			// vector predicates via OP_SET_CONVERT.b2f + OP_SET_OP.intersect.
-			if (enableOptimizations && !fastPath && lamBody != null && lamBody.kind == Kind.LIST
+			if (hasOpt(OPT_CONJUNCTIVE_SPLIT) && !fastPath && lamBody != null && lamBody.kind == Kind.LIST
 					&& lamBody.elems.size() >= 3 && lamBody.elems.get(0).kind == Kind.SYMBOL
 					&& "and".equals(lamBody.elems.get(0).text)) {
 				List<SExpr> conjuncts = new ArrayList<>();
@@ -1698,8 +2182,9 @@ public final class ImpScmCompiler {
 			boolean[] consumed = new boolean[m];
 			List<IndexPlan> indexPlans = new ArrayList<>();
 
-			// Step A — Identify indexed plans (only when isDomainAll is true)
-			if (isDomainAll) {
+			// Step A — Identify indexed plans (only when isDomainAll and OPT_INDEX_PUSHDOWN
+			// are enabled)
+			if (isDomainAll && hasOpt(OPT_INDEX_PUSHDOWN)) {
 				// A1: Pair indexed BETWEEN ranges
 				for (int i = 0; i < m; i++) {
 					if (consumed[i] || simple[i] == null) {
@@ -1715,11 +2200,26 @@ public final class ImpScmCompiler {
 							if (!consumed[j] && simple[j] != null && simple[j].attrName().equals(simple[i].attrName())
 									&& (simple[j].op() == DecimalBoundaryFolder.CmpOp.LE
 											|| simple[j].op() == DecimalBoundaryFolder.CmpOp.LT)) {
+								boolean isCC = simple[j].op() == DecimalBoundaryFolder.CmpOp.LE;
+								double sortSel = INDEX_SCAN_MAX_SELECTIVITY;
+								if (hasOpt(OPT_COST_BASED_PLANNING)) {
+									double loNum = extractConstNumeric(simple[i].rhsExpr());
+									double hiNum = extractConstNumeric(simple[j].rhsExpr());
+									if (!Double.isNaN(loNum) && !Double.isNaN(hiNum)) {
+										double sel = estimateBetweenSelectivity(loadAttrStats(domId, ai.attrId), loNum,
+												hiNum, isCC);
+										if (!Double.isNaN(sel)) {
+											if (sel > INDEX_SCAN_MAX_SELECTIVITY) {
+												continue;
+											}
+											sortSel = sel;
+										}
+									}
+								}
 								consumed[i] = true;
 								consumed[j] = true;
-								indexPlans.add(new BetweenIndexPlan(simple[i].attrName(), ai,
-										simple[j].op() == DecimalBoundaryFolder.CmpOp.LE, simple[i].rhsExpr(),
-										simple[j].rhsExpr(), conjuncts.get(i), conjuncts.get(j)));
+								indexPlans.add(new BetweenIndexPlan(simple[i].attrName(), ai, isCC, simple[i].rhsExpr(),
+										simple[j].rhsExpr(), conjuncts.get(i), conjuncts.get(j), sortSel));
 								break;
 							}
 						}
@@ -1727,11 +2227,26 @@ public final class ImpScmCompiler {
 						for (int j = i + 1; j < m; j++) {
 							if (!consumed[j] && simple[j] != null && simple[j].attrName().equals(simple[i].attrName())
 									&& simple[j].op() == DecimalBoundaryFolder.CmpOp.GE) {
+								boolean isCC = opI == DecimalBoundaryFolder.CmpOp.LE;
+								double sortSel = INDEX_SCAN_MAX_SELECTIVITY;
+								if (hasOpt(OPT_COST_BASED_PLANNING)) {
+									double loNum = extractConstNumeric(simple[j].rhsExpr());
+									double hiNum = extractConstNumeric(simple[i].rhsExpr());
+									if (!Double.isNaN(loNum) && !Double.isNaN(hiNum)) {
+										double sel = estimateBetweenSelectivity(loadAttrStats(domId, ai.attrId), loNum,
+												hiNum, isCC);
+										if (!Double.isNaN(sel)) {
+											if (sel > INDEX_SCAN_MAX_SELECTIVITY) {
+												continue;
+											}
+											sortSel = sel;
+										}
+									}
+								}
 								consumed[i] = true;
 								consumed[j] = true;
-								indexPlans.add(new BetweenIndexPlan(simple[i].attrName(), ai,
-										opI == DecimalBoundaryFolder.CmpOp.LE, simple[j].rhsExpr(), simple[i].rhsExpr(),
-										conjuncts.get(i), conjuncts.get(j)));
+								indexPlans.add(new BetweenIndexPlan(simple[i].attrName(), ai, isCC, simple[j].rhsExpr(),
+										simple[i].rhsExpr(), conjuncts.get(i), conjuncts.get(j), sortSel));
 								break;
 							}
 						}
@@ -1744,10 +2259,27 @@ public final class ImpScmCompiler {
 					}
 					AttrInfo ai = resolveNodeAttr(domId, simple[i].attrName());
 					if (isNumericAttr(ai) && hasRangeIndex(domId, ai.attrId)) {
+						double sortSel = INDEX_SCAN_MAX_SELECTIVITY;
+						if (hasOpt(OPT_COST_BASED_PLANNING)) {
+							double rhsNum = extractConstNumeric(simple[i].rhsExpr());
+							if (!Double.isNaN(rhsNum)) {
+								double sel = estimateScalarSelectivity(loadAttrStats(domId, ai.attrId), simple[i].op(),
+										rhsNum);
+								if (!Double.isNaN(sel)) {
+									if (sel > INDEX_SCAN_MAX_SELECTIVITY) {
+										continue;
+									}
+									sortSel = sel;
+								}
+							}
+						}
 						consumed[i] = true;
 						indexPlans.add(new SingleIndexPlan(simple[i].attrName(), ai, simple[i].opStr(), simple[i].op(),
-								simple[i].rhsExpr(), conjuncts.get(i)));
+								simple[i].rhsExpr(), conjuncts.get(i), sortSel));
 					}
+				}
+				if (hasOpt(OPT_COST_BASED_PLANNING) && indexPlans.size() > 1) {
+					indexPlans.sort(Comparator.comparingDouble(IndexPlan::sortSel));
 				}
 			}
 
@@ -1827,6 +2359,27 @@ public final class ImpScmCompiler {
 			}
 
 			// C3: Emit residualSimple sequentially via OP_NODE_FILTER
+			if (hasOpt(OPT_COST_BASED_PLANNING) && residualSimple.size() > 1 && !curF.knownEmpty) {
+				record ScoredResidual(AttrCmp cmp, double sortSel) {
+				}
+				List<ScoredResidual> scored = new ArrayList<>(residualSimple.size());
+				for (AttrCmp sc : residualSimple) {
+					double sortSel = INDEX_SCAN_MAX_SELECTIVITY;
+					double rhsNum = extractConstNumeric(sc.rhsExpr());
+					if (!Double.isNaN(rhsNum)) {
+						AttrInfo ai = resolveNodeAttr(domId, sc.attrName());
+						double sel = estimateScalarSelectivity(loadAttrStats(domId, ai.attrId), sc.op(), rhsNum);
+						if (!Double.isNaN(sel)) {
+							sortSel = sel;
+						}
+					}
+					scored.add(new ScoredResidual(sc, sortSel));
+				}
+				scored.sort(Comparator.comparingDouble(ScoredResidual::sortSel));
+				for (int i = 0; i < scored.size(); i++) {
+					residualSimple.set(i, scored.get(i).cmp());
+				}
+			}
 			for (AttrCmp sc : residualSimple) {
 				if (curF.knownEmpty) {
 					return curF;
@@ -1880,16 +2433,16 @@ public final class ImpScmCompiler {
 			}
 			if (predVec.isNullLit) {
 				int dstF = allocF();
-				b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0, inputF.domId,
-						0);
+				b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0, 0,
+						inputF.domId);
 				return TypedVal.emptyFrontier(dstF, inputF.domId);
 			}
 			if (predVec.bank == ValBank.SCALAR_BOOL) {
 				if (predVec.isConst) {
 					if (predVec.constVal == 0L) {
 						int dstF = allocF();
-						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
-								inputF.domId, 0);
+						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0, 0,
+								inputF.domId);
 						return TypedVal.emptyFrontier(dstF, inputF.domId);
 					}
 					return inputF;
@@ -1921,7 +2474,26 @@ public final class ImpScmCompiler {
 				String opStr, DecimalBoundaryFolder.CmpOp cmpOp, SExpr rhsExpr, String lamVar,
 				boolean allowIndexPushdown) {
 			AttrInfo ai = resolveNodeAttr(domId, attrName);
+			boolean effectiveIndexPushdown = allowIndexPushdown;
+			if (effectiveIndexPushdown && hasOpt(OPT_INDEX_PUSHDOWN) && hasOpt(OPT_COST_BASED_PLANNING) && isDomainAll
+					&& cmpOp != DecimalBoundaryFolder.CmpOp.NE && isNumericAttr(ai)
+					&& hasRangeIndex(domId, ai.attrId)) {
+				double rhsNum = extractConstNumeric(rhsExpr);
+				if (!Double.isNaN(rhsNum)) {
+					double sel = estimateScalarSelectivity(loadAttrStats(domId, ai.attrId), cmpOp, rhsNum);
+					if (!Double.isNaN(sel) && sel > INDEX_SCAN_MAX_SELECTIVITY) {
+						effectiveIndexPushdown = false;
+					}
+				}
+			}
 			TypedVal rhsVal = eval(rhsExpr);
+			return emitSingleNodeFilterWithRhs(domId, isDomainAll, srcHolder, attrName, ai, opStr, cmpOp, rhsVal,
+					lamVar, effectiveIndexPushdown);
+		}
+
+		private TypedVal emitSingleNodeFilterWithRhs(int domId, boolean isDomainAll, TypedVal[] srcHolder,
+				String attrName, AttrInfo ai, String opStr, DecimalBoundaryFolder.CmpOp cmpOp, TypedVal rhsVal,
+				String lamVar, boolean allowIndexPushdown) {
 			if (rhsVal.bank.isVec()) {
 				// If RHS evaluated to a vector (e.g. a WITH alias), use general vector path
 				TypedVal sf = ensureSrcF(domId, srcHolder);
@@ -1965,8 +2537,9 @@ public final class ImpScmCompiler {
 			// Single-predicate auto-pushdown from (node-filter (domain-all "Dom") ...) to
 			// OP_INDEX_SCAN when a range secondary index (0x01 Permutation or 0x02 ZoneMap)
 			// exists on a numeric column.
-			if (allowIndexPushdown && enableOptimizations && isDomainAll && cmpOp != DecimalBoundaryFolder.CmpOp.NE
-					&& isNumericAttr(ai) && hasRangeIndex(domId, ai.attrId)) {
+			if (allowIndexPushdown && hasOpt(OPT_INDEX_PUSHDOWN) && isDomainAll
+					&& cmpOp != DecimalBoundaryFolder.CmpOp.NE && isNumericAttr(ai)
+					&& hasRangeIndex(domId, ai.attrId)) {
 				return emitSingleIndexScan(domId, attrName, ai, opStr, cmpOp, rhsVal, srcHolder[0], false);
 			}
 
@@ -1996,7 +2569,7 @@ public final class ImpScmCompiler {
 						if (fc.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
 							int dstF = allocF();
 							b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
-									domId, 0);
+									0, domId);
 							return TypedVal.emptyFrontier(dstF, domId);
 						}
 						if (fc.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE) {
@@ -2118,8 +2691,8 @@ public final class ImpScmCompiler {
 					DecimalBoundaryFolder.FoldedComparison fcLo = DecimalBoundaryFolder.foldComparison(
 							DecimalBoundaryFolder.CmpOp.GE, colPrec, colScale, decLo.constVal, decLo.scale);
 					if (fcLo.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
-						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
-								domId, 0);
+						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0, 0,
+								domId);
 						return TypedVal.emptyFrontier(dstF, domId);
 					}
 					long loThresh = (fcLo.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE)
@@ -2153,7 +2726,7 @@ public final class ImpScmCompiler {
 								colPrec, colScale, decHi.constVal, decHi.scale);
 						if (fcHi.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
 							b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
-									domId, 0);
+									0, domId);
 							return TypedVal.emptyFrontier(dstF, domId);
 						}
 						long hiThresh;
@@ -2234,8 +2807,8 @@ public final class ImpScmCompiler {
 							colScale, decLo.constVal, decLo.scale);
 					if (fc.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
 						int dstF = allocF();
-						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
-								domId, 0);
+						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0, 0,
+								domId);
 						return TypedVal.emptyFrontier(dstF, domId);
 					}
 					if (fc.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE) {
@@ -2435,8 +3008,9 @@ public final class ImpScmCompiler {
 						int idxReg = idxSym.equals(tgtVar) ? 9 : 8;
 						int flags = (this.morsel.predReg >= 0) ? ImpulseIsaTables.FLAG_MASKED_S3 : 0;
 						int predR = (this.morsel.predReg >= 0) ? this.morsel.predReg : 0;
-						b.emit(ImpulseIsaTables.OP_MORSEL_COMMIT, ImpulseIsaTables.SUBOP_MORSEL_COMMIT_YIELD_FRONTIER,
-								flags, outF.reg, idxReg, 0, predR, 0);
+						b.emitU16(ImpulseIsaTables.OP_MORSEL_COMMIT,
+								ImpulseIsaTables.SUBOP_MORSEL_COMMIT_YIELD_FRONTIER, flags, outF.reg, idxReg, 0, predR,
+								outF.domId, 0);
 						result = TypedVal.frontier(outF.reg, outF.domId);
 					} else {
 						result = eval(stmt);
@@ -2622,7 +3196,7 @@ public final class ImpScmCompiler {
 							throw new IllegalArgumentException("PARSE_ERROR: malformed let binding");
 						String bname = bind.elems.get(0).text;
 						TypedVal bval = eval(bind.elems.get(1));
-						if (isUsedAfter(bname, bindings, i + 1, e.elems, 2)) {
+						if (!hasOpt(OPT_REGISTER_REUSE) || isUsedAfter(bname, bindings, i + 1, e.elems, 2)) {
 							retainEnv(bval);
 							TypedVal prevInScope = scopeLocal.put(bname, bval);
 							if (prevInScope != null) {
@@ -2636,12 +3210,14 @@ public final class ImpScmCompiler {
 							}
 							env.remove(bname);
 						}
-						pruneDeadLocals(scopeLocal, bindings, i + 1, e.elems, 2);
+						if (hasOpt(OPT_REGISTER_REUSE)) {
+							pruneDeadLocals(scopeLocal, bindings, i + 1, e.elems, 2);
+						}
 					}
 					TypedVal last = null;
 					for (int i = 2; i < e.elems.size(); i++) {
 						last = eval(e.elems.get(i));
-						if (i + 1 < e.elems.size()) {
+						if (hasOpt(OPT_REGISTER_REUSE) && i + 1 < e.elems.size()) {
 							pruneDeadLocals(scopeLocal, null, 0, e.elems, i + 1);
 						}
 					}
@@ -2663,7 +3239,7 @@ public final class ImpScmCompiler {
 			if ("empty-frontier".equals(head)) {
 				int dom = resolveDomain(e.elems.get(1).text);
 				int dst = allocF();
-				b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0, dom, 0);
+				b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0, 0, dom);
 				return TypedVal.emptyFrontier(dst, dom);
 			}
 			if ("seed".equals(head)) {
@@ -2672,19 +3248,19 @@ public final class ImpScmCompiler {
 				int dst = allocPinnedF();
 				try {
 					if (e.elems.size() == 2) {
-						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0, dom,
-								0);
+						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0, 0,
+								dom);
 						return TypedVal.emptyFrontier(dst, dom);
 					}
 					TypedVal id0 = eval(e.elems.get(2));
 					if (id0.domId != 0xFFFF && id0.domId != dom)
 						throw new IllegalArgumentException("DOMAIN_MISMATCH: seed id domain mismatch");
 					b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_SINGLE_REG, 0, dst, id0.reg, 0, 0,
-							dom, 0);
+							0, dom);
 					for (int i = 3; i < e.elems.size(); i++) {
 						TypedVal idi = eval(e.elems.get(i));
 						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_INSERT_REG, 0, dst, idi.reg,
-								0, 0, dom, 0);
+								0, 0, 0, dom);
 					}
 					return TypedVal.frontier(dst, dom);
 				} finally {
@@ -2734,8 +3310,8 @@ public final class ImpScmCompiler {
 							return srcF;
 						}
 						int dst = allocF();
-						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0,
-								outDom, 0);
+						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0, 0,
+								outDom);
 						return TypedVal.emptyFrontier(dst, outDom);
 					}
 					int wsub = ImpulseIsaTables.SUBOP_WALK_FWD;
@@ -3388,12 +3964,20 @@ public final class ImpScmCompiler {
 		}
 	}
 
+	public static CompileResult compile(String source, ImpulseGraphSnapshot snapshot) {
+		return compile(source, snapshot, OPT_DEFAULT);
+	}
+
 	public static CompileResult compile(String source, ImpulseGraphSnapshot snapshot, boolean enableOptimizations) {
+		return compile(source, snapshot, enableOptimizations ? OPT_DEFAULT : OPT_NONE);
+	}
+
+	public static CompileResult compile(String source, ImpulseGraphSnapshot snapshot, long optFlags) {
 		SExpr root = new Parser(source).parseOne();
 		if (root.kind != Kind.LIST || root.elems.isEmpty() || !"query".equals(root.elems.get(0).text)) {
 			throw new IllegalArgumentException("PARSE_ERROR: expected (query ...) root");
 		}
-		Ctx ctx = new Ctx(snapshot, enableOptimizations);
+		Ctx ctx = new Ctx(snapshot, optFlags);
 		for (int i = 1; i < root.elems.size(); i++) {
 			SExpr form = root.elems.get(i);
 			if (form.kind == Kind.LIST && !form.elems.isEmpty() && "param".equals(form.elems.get(0).text)) {
@@ -3453,14 +4037,16 @@ public final class ImpScmCompiler {
 				ctx.eval(form);
 			}
 		}
-		if (!enableOptimizations) {
+		if (optFlags == OPT_NONE) {
 			ctx.b.emit(ImpulseIsaTables.OP_NOP, 0, 0, 0, 0, 0, 0, 0);
 		}
 		ctx.b.emit(ImpulseIsaTables.OP_HALT, ImpulseIsaTables.SUBOP_HALT_OK, 0, 0, 0, 0, 0, 0);
 
-		if (enableOptimizations) {
-			long[] optWords = deduplicateStraightLine(ctx.b.toWordArray());
-			ctx.b.replaceWords(eliminateDeadCode(optWords));
+		if (ctx.hasOpt(OPT_CSE_PEEPHOLE)) {
+			ctx.b.replaceWords(deduplicateStraightLine(ctx.b.toWordArray()));
+		}
+		if (ctx.hasOpt(OPT_DCE)) {
+			ctx.b.replaceWords(eliminateDeadCode(ctx.b.toWordArray()));
 		}
 
 		int reqDoms = (snapshot != null && snapshot.getDomainNames() != null) ? snapshot.getDomainNames().size() : 0;

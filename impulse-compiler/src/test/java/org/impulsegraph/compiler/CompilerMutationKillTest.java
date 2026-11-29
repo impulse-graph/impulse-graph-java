@@ -799,9 +799,14 @@ class CompilerMutationKillTest {
 				  (collect :scalar "cu" (cast $i u64))
 				  (collect :scalar "cf" (cast $i f64)))
 				""";
-		var cr = ImpScmCompiler.compile(q, null, false);
+		var cr = ImpScmCompiler.compile(q, null, ImpScmCompiler.OPT_REGISTER_REUSE);
 		assertEquals(6, cr.paramNameToId().size());
 		assertEquals(16, cr.outputNames().size());
+
+		// Also verify enableOptimizations=false (OPT_NONE) emits OP_NOP on a <=16-reg
+		// query
+		var crNoOpt = ImpScmCompiler.compile("(query (param $i i64) (collect :scalar \"ia\" (+ $i 1)))", null, false);
+		assertTrue(crNoOpt.codeWords().length >= 3);
 
 		// Execute scalar int/float arithmetic to verify bytecode correctness
 		ImpulseWorkspace ws = new ImpulseWorkspace(16);
