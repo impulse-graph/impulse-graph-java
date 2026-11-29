@@ -227,27 +227,83 @@ public class GraphSnapshot
 
 	@Override
 	public int getEstimatedOutDegreePercentile(int relationId, double percentile) {
-		String key = "stats.out_degree." + relationId;
-		String json = metadata.get(key);
-		if (json == null)
-			return -1;
-		try {
-			// Very simple JSON parser for {"pct_99": 42}
-			int pctInt = (int) Math.round(percentile * 100);
-			String search = "\"pct_" + pctInt + "\":";
-			int idx = json.indexOf(search);
-			if (idx == -1)
-				return -1;
-			int start = idx + search.length();
-			int end = json.indexOf(",", start);
-			if (end == -1)
-				end = json.indexOf("}", start);
-			if (end == -1)
-				return -1;
-			return Integer.parseInt(json.substring(start, end).trim());
-		} catch (Exception e) {
+		if (!Double.isFinite(percentile) || percentile < 0.0 || percentile > 1.0) {
 			return -1;
 		}
+		String json = metadata.get("impulse.stats.relation." + relationId + ".out_degree");
+		if (json == null) {
+			json = metadata.get("stats.out_degree." + relationId);
+		}
+		if (json == null || json.isEmpty()) {
+			return -1;
+		}
+		int pctInt = (int) Math.round(percentile * 100.0);
+		int val = parseOutDegreeJsonField(json, "p" + pctInt);
+		if (val >= 0) {
+			return val;
+		}
+		val = parseOutDegreeJsonField(json, "pct_" + pctInt);
+		if (val >= 0) {
+			return val;
+		}
+		if (pctInt == 100) {
+			val = parseOutDegreeJsonField(json, "max");
+			if (val >= 0) {
+				return val;
+			}
+		}
+		return -1;
+	}
+
+	private static int parseOutDegreeJsonField(String json, String fieldName) {
+		String quoted = "\"" + fieldName + "\"";
+		int from = 0;
+		int len = json.length();
+		while (from < len) {
+			int idx = json.indexOf(quoted, from);
+			if (idx < 0) {
+				return -1;
+			}
+			int pos = idx + quoted.length();
+			while (pos < len && Character.isWhitespace(json.charAt(pos))) {
+				pos++;
+			}
+			if (pos >= len || json.charAt(pos) != ':') {
+				from = idx + quoted.length();
+				continue;
+			}
+			pos++;
+			while (pos < len && Character.isWhitespace(json.charAt(pos))) {
+				pos++;
+			}
+			int valStart = pos;
+			while (pos < len) {
+				char c = json.charAt(pos);
+				if (c == ',' || c == '}' || Character.isWhitespace(c)) {
+					break;
+				}
+				pos++;
+			}
+			if (valStart == pos) {
+				return -1;
+			}
+			String raw = json.substring(valStart, pos);
+			try {
+				int iv = Integer.parseInt(raw);
+				return iv >= 0 ? iv : -1;
+			} catch (NumberFormatException ignored) {
+				try {
+					double dv = Double.parseDouble(raw);
+					if (Double.isFinite(dv) && dv >= 0.0 && dv <= Integer.MAX_VALUE) {
+						return (int) Math.round(dv);
+					}
+					return -1;
+				} catch (NumberFormatException e) {
+					return -1;
+				}
+			}
+		}
+		return -1;
 	}
 
 	@Override

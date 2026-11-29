@@ -852,30 +852,33 @@ public final class ImpulsePillar4Ops {
 			} else if (colValid) {
 				if (col.elemTag == ImpulseVector.TAG_F64) {
 					double x = col.f64Data[u];
-					boolean loOk = scalarRhs
+					boolean rhsOk = scalarRhs
 							? ImpulsePillar4MathOps.isScalarF64BitsValid(ws, s2)
 							: (vS2 != null
 									&& (vS2.elemTag == ImpulseVector.TAG_F64 || vS2.elemTag == ImpulseVector.TAG_I64
 											|| vS2.elemTag == ImpulseVector.TAG_U64)
 									&& u < vS2.length && vS2.isValidAt(u));
+					boolean loOk = !Double.isNaN(x) && rhsOk;
 					if (loOk) {
 						double lo = scalarRhs ? ImpulsePillar4MathOps.readScalarF64Bits(ws, s2) : vecElemAsF64(vS2, u);
-						if (subop == SUBOP_NODE_FILTER_BETWEEN) {
-							boolean hiOk = scalarRhs
-									? ImpulsePillar4MathOps.isScalarF64BitsValid(ws, s3)
-									: (vS3 != null
-											&& (vS3.elemTag == ImpulseVector.TAG_F64
-													|| vS3.elemTag == ImpulseVector.TAG_I64
-													|| vS3.elemTag == ImpulseVector.TAG_U64)
-											&& u < vS3.length && vS3.isValidAt(u));
-							if (hiOk) {
-								double hi = scalarRhs
-										? ImpulsePillar4MathOps.readScalarF64Bits(ws, s3)
-										: vecElemAsF64(vS3, u);
-								keep = (x >= lo && x <= hi);
+						if (!Double.isNaN(lo)) {
+							if (subop == SUBOP_NODE_FILTER_BETWEEN) {
+								boolean hiOk = scalarRhs
+										? ImpulsePillar4MathOps.isScalarF64BitsValid(ws, s3)
+										: (vS3 != null
+												&& (vS3.elemTag == ImpulseVector.TAG_F64
+														|| vS3.elemTag == ImpulseVector.TAG_I64
+														|| vS3.elemTag == ImpulseVector.TAG_U64)
+												&& u < vS3.length && vS3.isValidAt(u));
+								if (hiOk) {
+									double hi = scalarRhs
+											? ImpulsePillar4MathOps.readScalarF64Bits(ws, s3)
+											: vecElemAsF64(vS3, u);
+									keep = !Double.isNaN(hi) && (x >= lo && x <= hi);
+								}
+							} else {
+								keep = evalCmpF64(subop, x, lo);
 							}
-						} else {
-							keep = evalCmpF64(subop, x, lo);
 						}
 					}
 				} else if (col.elemTag == ImpulseVector.TAG_I64 || col.elemTag == ImpulseVector.TAG_U64) {
