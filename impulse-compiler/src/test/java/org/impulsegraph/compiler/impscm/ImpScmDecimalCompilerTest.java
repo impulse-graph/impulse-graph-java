@@ -685,7 +685,13 @@ class ImpScmDecimalCompilerTest {
 					        [v4 (vec-fill "Node" (decimal 10 2) (dec "1.00" 10 2))]
 					        [v5 (vec-fill "Node" (decimal 10 2) (dec "1.00" 10 2))]
 					        [v6 (vec-fill "Node" (decimal 10 2) (dec "1.00" 10 2))])
-					    (collect :vec "p" (* (+ v0 (dec "1.00" 10 2)) (+ v0 (dec "2.00" 10 2))))))
+					    (collect :vec "p" (* (+ v0 (dec "1.00" 10 2)) (+ v0 (dec "2.00" 10 2))))
+					    (collect :vec "c1" v1)
+					    (collect :vec "c2" v2)
+					    (collect :vec "c3" v3)
+					    (collect :vec "c4" v4)
+					    (collect :vec "c5" v5)
+					    (collect :vec "c6" v6)))
 					""";
 			IllegalStateException exh = assertThrows(IllegalStateException.class,
 					() -> ImpScmCompiler.compile(qSevenBound, snap, true));
