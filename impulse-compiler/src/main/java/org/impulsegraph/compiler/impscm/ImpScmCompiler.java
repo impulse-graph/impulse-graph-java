@@ -332,6 +332,7 @@ public final class ImpScmCompiler {
 		int pinnedRMask = 0;
 		int pinnedFMask = 0;
 		int pinnedVMask = 0;
+		int mutatedFrontierMask = 0;
 		final int[] envRefR = new int[16];
 		final int[] envRefF = new int[16];
 		final int[] envRefV = new int[16];
@@ -430,11 +431,13 @@ public final class ImpScmCompiler {
 				// F9..F15 (live outer F8..F15 are spilled/reloaded across edge-stream).
 				for (int f = 9; f < 16; f++) {
 					if ((live & (1 << f)) == 0) {
+						mutatedFrontierMask &= ~(1 << f);
 						return f;
 					}
 				}
 				for (int f = 9; f < 16; f++) {
 					if ((pinnedFMask & (1 << f)) == 0) {
+						mutatedFrontierMask &= ~(1 << f);
 						return f;
 					}
 				}
@@ -442,6 +445,7 @@ public final class ImpScmCompiler {
 			}
 			for (int f = 0; f < 16; f++) {
 				if ((live & (1 << f)) == 0) {
+					mutatedFrontierMask &= ~(1 << f);
 					return f;
 				}
 			}
@@ -2426,13 +2430,14 @@ public final class ImpScmCompiler {
 									"REGISTER_EXHAUSTION: yield-frontier target must be in F0..F7, got F" + outF.reg);
 						}
 						pinF(outF);
+						mutatedFrontierMask |= (1 << outF.reg);
 						String idxSym = stmt.elems.get(2).text;
 						int idxReg = idxSym.equals(tgtVar) ? 9 : 8;
 						int flags = (this.morsel.predReg >= 0) ? ImpulseIsaTables.FLAG_MASKED_S3 : 0;
 						int predR = (this.morsel.predReg >= 0) ? this.morsel.predReg : 0;
 						b.emit(ImpulseIsaTables.OP_MORSEL_COMMIT, ImpulseIsaTables.SUBOP_MORSEL_COMMIT_YIELD_FRONTIER,
 								flags, outF.reg, idxReg, 0, predR, 0);
-						result = outF;
+						result = TypedVal.frontier(outF.reg, outF.domId);
 					} else {
 						result = eval(stmt);
 					}
@@ -2575,6 +2580,9 @@ public final class ImpScmCompiler {
 				TypedVal v = env.get(e.text);
 				if (v == null)
 					throw new IllegalArgumentException("UNBOUND_SYMBOL: '" + e.text + "'");
+				if (v.bank == ValBank.FRONTIER && v.knownEmpty && (mutatedFrontierMask & (1 << v.reg)) != 0) {
+					return TypedVal.frontier(v.reg, v.domId);
+				}
 				return v;
 			}
 			if (e.kind != Kind.LIST || e.elems.isEmpty() || e.elems.get(0).kind != Kind.SYMBOL) {
@@ -3513,7 +3521,7 @@ public final class ImpScmCompiler {
 				return words;
 			}
 			int len = hasExt ? 2 : 1;
-			if (isDceBailoutOp(op)) {
+			if (isCseBailoutOp(op)) {
 				return words;
 			}
 			if (op == ImpulseIsaTables.OP_ASSERT
@@ -4391,20 +4399,25 @@ public final class ImpScmCompiler {
 
 	/**
 	 * Post-lowering backward register-liveness Dead Code Elimination (DCE) pass
-	 * over straight-line {@code impOps} v0.11 bytecode. Preserves
-	 * {@code (word, extWord)} pairs when {@code FLAG_EXTENDED} ({@code 0x08}) is
-	 * set, and safely bails out on any program containing control-flow jumps,
-	 * calls, morsel blocks, or stack spills.
+	 * over straight-line {@code impOps} v0.11 bytecode, including atomic morsel
+	 * blocks ({@code OP_WALK_MORSEL}/{@code OP_FILTER_MORSEL} ..
+	 * {@code OP_MORSEL_END}) and spill/reload pairs ({@code OP_SPILL} /
+	 * {@code OP_RELOAD}). Preserves {@code (word, extWord)} pairs when
+	 * {@code FLAG_EXTENDED} ({@code 0x08}) is set, and safely bails out on any
+	 * program containing control-flow jumps, calls, swaps, malformed morsels, or
+	 * out-of-range spills.
 	 */
 	static long[] eliminateDeadCode(long[] words) {
 		if (words.length == 0) {
 			return words;
 		}
-		// 1. Parse words into instruction spans [startIdx, len] and check for bailout
-		// ops.
+		// 1. Parse words into instruction spans [startIdx, len], match morsel blocks,
+		// and check for bailout ops.
 		int[] starts = new int[words.length];
 		int[] lens = new int[words.length];
+		int[] morselStart = new int[words.length];
 		int nInsns = 0;
+		int activeMorselStart = -1;
 		for (int i = 0; i < words.length;) {
 			long w = words[i];
 			int op = (int) (w & 0xFFL);
@@ -4415,7 +4428,7 @@ public final class ImpScmCompiler {
 				return words;
 			}
 			int len = hasExt ? 2 : 1;
-			if (isDceBailoutOp(op)) {
+			if (isDceControlFlowBailoutOp(op)) {
 				return words;
 			}
 			if (op == ImpulseIsaTables.OP_ASSERT
@@ -4423,18 +4436,55 @@ public final class ImpScmCompiler {
 							|| subop == ImpulseIsaTables.SUBOP_ASSERT_ST_SET)) {
 				return words;
 			}
+			morselStart[nInsns] = -1;
+			if (op == ImpulseIsaTables.OP_WALK_MORSEL || op == ImpulseIsaTables.OP_FILTER_MORSEL) {
+				if (activeMorselStart >= 0) {
+					return words;
+				}
+				activeMorselStart = nInsns;
+			} else if (op == ImpulseIsaTables.OP_MORSEL_END) {
+				if (activeMorselStart < 0) {
+					return words;
+				}
+				morselStart[nInsns] = activeMorselStart;
+				activeMorselStart = -1;
+			} else if (op == ImpulseIsaTables.OP_MORSEL_COMMIT) {
+				if (activeMorselStart < 0) {
+					return words;
+				}
+			} else if (op == ImpulseIsaTables.OP_SPILL || op == ImpulseIsaTables.OP_RELOAD) {
+				if (activeMorselStart >= 0) {
+					return words;
+				}
+				int immLo = (int) ((w >>> 32) & 0xFFFFL);
+				if (subop > 2 || immLo >= 16) {
+					return words;
+				}
+			} else if (activeMorselStart >= 0) {
+				if (!isSideEffectRootOp(op, subop) && pureDstBank(op, subop) < 0) {
+					return words;
+				}
+			}
 			starts[nInsns] = i;
 			lens[nInsns] = len;
 			nInsns++;
 			i += len;
 		}
+		if (activeMorselStart >= 0) {
+			return words;
+		}
 
-		// 2. Walk instructions backwards tracking 16-bit live masks for R, F, V banks.
+		// 2. Walk instructions backwards tracking 16-bit live masks for R, F, V banks
+		// and 16-bit live masks for spill slots 0..15 in each bank.
 		boolean[] keep = new boolean[nInsns];
 		int liveR = 0;
 		int liveF = 0;
 		int liveV = 0;
+		int liveSpillR = 0;
+		int liveSpillF = 0;
+		int liveSpillV = 0;
 		int keptWordCount = 0;
+		int[] readMasks = new int[3];
 
 		for (int idx = nInsns - 1; idx >= 0; idx--) {
 			long w = words[starts[idx]];
@@ -4443,94 +4493,192 @@ public final class ImpScmCompiler {
 			int flags = (int) ((w >>> 12) & 0x0FL);
 			int s1 = (int) ((w >>> 16) & 0x0FL);
 			int dst = (int) ((w >>> 20) & 0x0FL);
-			int s3 = (int) ((w >>> 24) & 0x0FL);
-			int s2 = (int) ((w >>> 28) & 0x0FL);
-			boolean masked = (flags & ImpulseIsaTables.FLAG_MASKED_S3) != 0;
-			boolean scalarRhs = (flags & ImpulseIsaTables.FLAG_SCALAR_RHS) != 0;
 			boolean accum = (flags & ImpulseIsaTables.FLAG_ACCUM) != 0;
 
-			// Side-effecting / root ops: always keep
-			switch (op) {
-				case ImpulseIsaTables.OP_HALT, ImpulseIsaTables.OP_NOP, ImpulseIsaTables.OP_TRAP -> {
-					keep[idx] = true;
-					keptWordCount += lens[idx];
-					continue;
-				}
-				case ImpulseIsaTables.OP_THROW -> {
-					keep[idx] = true;
-					keptWordCount += lens[idx];
-					if (subop == ImpulseIsaTables.SUBOP_THROW_REG) {
-						liveR |= (1 << s1);
+			// Case 1: Atomic morsel block [startIdx .. idx]
+			if (op == ImpulseIsaTables.OP_MORSEL_END) {
+				int startIdx = morselStart[idx];
+				boolean morselLive = false;
+				for (int k = startIdx + 1; k < idx; k++) {
+					long wk = words[starts[k]];
+					int opK = (int) (wk & 0xFFL);
+					int subopK = (int) ((wk >>> 8) & 0x0FL);
+					int dstK = (int) ((wk >>> 20) & 0x0FL);
+					if (isSideEffectRootOp(opK, subopK)) {
+						morselLive = true;
+						break;
 					}
-					continue;
-				}
-				case ImpulseIsaTables.OP_SET_MAX_DOP -> {
-					keep[idx] = true;
-					keptWordCount += lens[idx];
-					if (subop == ImpulseIsaTables.SUBOP_SET_MAX_DOP_REG) {
-						liveR |= (1 << s1);
-					}
-					continue;
-				}
-				case ImpulseIsaTables.OP_ASSERT -> {
-					keep[idx] = true;
-					keptWordCount += lens[idx];
-					if (subop == ImpulseIsaTables.SUBOP_ASSERT_TRUE_R
-							|| subop == ImpulseIsaTables.SUBOP_ASSERT_NOT_NULL_R
-							|| subop == ImpulseIsaTables.SUBOP_ASSERT_IS_NULL_R) {
-						liveR |= (1 << s1);
-					} else if (subop == ImpulseIsaTables.SUBOP_ASSERT_NONEMPTY_F
-							|| subop == ImpulseIsaTables.SUBOP_ASSERT_EMPTY_F) {
-						liveF |= (1 << s1);
-					}
-					continue;
-				}
-				case ImpulseIsaTables.OP_STABLE_CHECK -> {
-					keep[idx] = true;
-					keptWordCount += lens[idx];
-					if (subop == ImpulseIsaTables.SUBOP_STABLE_CHECK_VEC_L1) {
-						liveR &= ~(1 << dst);
-						liveV |= (1 << s1) | (1 << s2);
-						liveR |= (1 << s3);
-					} else {
-						liveF |= (1 << s1) | (1 << s2);
-					}
-					continue;
-				}
-				case ImpulseIsaTables.OP_VEC_3VL_OP -> {
-					if (subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_ASSERT_FINITE) {
-						keep[idx] = true;
-						keptWordCount += lens[idx];
-						liveV |= (1 << s1);
-						if (masked) {
-							liveF |= (1 << s3);
+					if (opK == ImpulseIsaTables.OP_MORSEL_COMMIT) {
+						if (subopK == ImpulseIsaTables.SUBOP_MORSEL_COMMIT_YIELD_FRONTIER
+								|| subopK == ImpulseIsaTables.SUBOP_MORSEL_COMMIT_YIELD_LANE_OR) {
+							if ((liveF & (1 << dstK)) != 0) {
+								morselLive = true;
+								break;
+							}
+						} else if (subopK >= 2 && subopK <= 7) {
+							if ((liveV & (1 << dstK)) != 0) {
+								morselLive = true;
+								break;
+							}
+						} else if (subopK == ImpulseIsaTables.SUBOP_MORSEL_COMMIT_COUNT_ADD_R) {
+							if ((liveR & (1 << dstK)) != 0) {
+								morselLive = true;
+								break;
+							}
+						} else {
+							// subop == 9 (SCATTER_ADD_CHK, can trap on decimal overflow) or subop >= 10
+							morselLive = true;
+							break;
 						}
-						continue;
 					}
 				}
-				case ImpulseIsaTables.OP_COLLECT -> {
-					keep[idx] = true;
-					keptWordCount += lens[idx];
-					if (subop == ImpulseIsaTables.SUBOP_COLLECT_FRONTIER_BITSET
-							|| subop == ImpulseIsaTables.SUBOP_COLLECT_FRONTIER_IDS) {
-						liveF |= (1 << s1);
-					} else if (subop == ImpulseIsaTables.SUBOP_COLLECT_VEC
-							|| subop == ImpulseIsaTables.SUBOP_COLLECT_TABLE_COL) {
-						liveV |= (1 << s1);
-					} else if (subop == ImpulseIsaTables.SUBOP_COLLECT_SCALAR) {
-						liveR |= (1 << s1);
+
+				if (morselLive) {
+					for (int k = startIdx; k <= idx; k++) {
+						keep[k] = true;
+						keptWordCount += lens[k];
 					}
-					if (masked) {
-						liveF |= (1 << s3);
+					// Header outer reads
+					long wh = words[starts[startIdx]];
+					int headerOp = (int) (wh & 0xFFL);
+					int headerFlags = (int) ((wh >>> 12) & 0x0FL);
+					int headerS1 = (int) ((wh >>> 16) & 0x0FL);
+					int headerS3 = (int) ((wh >>> 24) & 0x0FL);
+					liveF |= (1 << headerS1);
+					if (headerOp == ImpulseIsaTables.OP_WALK_MORSEL
+							&& (headerFlags & ImpulseIsaTables.FLAG_MASKED_S3) != 0) {
+						liveF |= (1 << headerS3);
 					}
-					continue;
+					// Body outer reads
+					for (int k = startIdx + 1; k < idx; k++) {
+						long wk = words[starts[k]];
+						int opK = (int) (wk & 0xFFL);
+						int subopK = (int) ((wk >>> 8) & 0x0FL);
+						if (opK == ImpulseIsaTables.OP_MORSEL_COMMIT) {
+							int flagsK = (int) ((wk >>> 12) & 0x0FL);
+							int s1K = (int) ((wk >>> 16) & 0x0FL);
+							int dstK = (int) ((wk >>> 20) & 0x0FL);
+							int s3K = (int) ((wk >>> 24) & 0x0FL);
+							int s2K = (int) ((wk >>> 28) & 0x0FL);
+							boolean maskedK = (flagsK & ImpulseIsaTables.FLAG_MASKED_S3) != 0;
+							boolean scalarRhsK = (flagsK & ImpulseIsaTables.FLAG_SCALAR_RHS) != 0;
+							// Target register (in-place accumulator) stays live
+							if (subopK == ImpulseIsaTables.SUBOP_MORSEL_COMMIT_YIELD_FRONTIER
+									|| subopK == ImpulseIsaTables.SUBOP_MORSEL_COMMIT_YIELD_LANE_OR) {
+								liveF |= (1 << dstK);
+							} else if (subopK == ImpulseIsaTables.SUBOP_MORSEL_COMMIT_COUNT_ADD_R) {
+								liveR |= (1 << dstK);
+							} else if ((subopK >= 2 && subopK <= 7)
+									|| subopK == ImpulseIsaTables.SUBOP_MORSEL_COMMIT_SCATTER_ADD_CHK) {
+								liveV |= (1 << dstK);
+							}
+							// Source operands (outer banks only)
+							if (subopK != ImpulseIsaTables.SUBOP_MORSEL_COMMIT_COUNT_ADD_R && s1K < 8) {
+								liveV |= (1 << s1K);
+							}
+							if ((subopK >= 1 && subopK <= 7)
+									|| subopK == ImpulseIsaTables.SUBOP_MORSEL_COMMIT_SCATTER_ADD_CHK) {
+								if (scalarRhsK) {
+									liveR |= (1 << s2K);
+								} else if (s2K < 8) {
+									liveV |= (1 << s2K);
+								}
+							}
+							if (maskedK && s3K < 8) {
+								liveF |= (1 << s3K);
+							}
+						} else {
+							if (!markInstructionReads(wk, readMasks)) {
+								return words;
+							}
+							liveR |= readMasks[0];
+							liveF |= (readMasks[1] & 0x00FF);
+							liveV |= (readMasks[2] & 0x00FF);
+						}
+					}
 				}
-				default -> {
-				}
+				idx = startIdx;
+				continue;
 			}
 
-			// Pure register-producing ops: determine destination bank (0=R, 1=F, 2=V,
-			// -1=unknown)
+			// Case 2: OP_RELOAD (bank=subop: 0=R, 1=F, 2=V; slot=immLo)
+			if (op == ImpulseIsaTables.OP_RELOAD) {
+				int slot = (int) ((w >>> 32) & 0xFFFFL);
+				int dstBit = 1 << dst;
+				int slotBit = 1 << slot;
+				if (subop == 0) {
+					if ((liveR & dstBit) != 0) {
+						keep[idx] = true;
+						keptWordCount += lens[idx];
+						liveR &= ~dstBit;
+						liveSpillR |= slotBit;
+					}
+				} else if (subop == 1) {
+					if ((liveF & dstBit) != 0) {
+						keep[idx] = true;
+						keptWordCount += lens[idx];
+						liveF &= ~dstBit;
+						liveSpillF |= slotBit;
+					}
+				} else {
+					if ((liveV & dstBit) != 0) {
+						keep[idx] = true;
+						keptWordCount += lens[idx];
+						liveV &= ~dstBit;
+						liveSpillV |= slotBit;
+					}
+				}
+				continue;
+			}
+
+			// Case 3: OP_SPILL (bank=subop: 0=R, 1=F, 2=V; slot=immLo)
+			if (op == ImpulseIsaTables.OP_SPILL) {
+				int slot = (int) ((w >>> 32) & 0xFFFFL);
+				int s1Bit = 1 << s1;
+				int slotBit = 1 << slot;
+				if (subop == 0) {
+					if ((liveSpillR & slotBit) != 0) {
+						keep[idx] = true;
+						keptWordCount += lens[idx];
+						liveSpillR &= ~slotBit;
+						liveR |= s1Bit;
+					}
+				} else if (subop == 1) {
+					if ((liveSpillF & slotBit) != 0) {
+						keep[idx] = true;
+						keptWordCount += lens[idx];
+						liveSpillF &= ~slotBit;
+						liveF |= s1Bit;
+					}
+				} else {
+					if ((liveSpillV & slotBit) != 0) {
+						keep[idx] = true;
+						keptWordCount += lens[idx];
+						liveSpillV &= ~slotBit;
+						liveV |= s1Bit;
+					}
+				}
+				continue;
+			}
+
+			// Case 4a: Side-effecting / root ops: always keep
+			if (isSideEffectRootOp(op, subop)) {
+				keep[idx] = true;
+				keptWordCount += lens[idx];
+				if (op == ImpulseIsaTables.OP_STABLE_CHECK && subop == ImpulseIsaTables.SUBOP_STABLE_CHECK_VEC_L1) {
+					liveR &= ~(1 << dst);
+				}
+				if (!markInstructionReads(w, readMasks)) {
+					return words;
+				}
+				liveR |= readMasks[0];
+				liveF |= readMasks[1];
+				liveV |= readMasks[2];
+				continue;
+			}
+
+			// Case 4b: Pure register-producing ops: determine destination bank (0=R, 1=F,
+			// 2=V, -1=unknown)
 			int dstBank = pureDstBank(op, subop);
 			if (dstBank < 0) {
 				// Unknown / unhandled op: bail out conservatively
@@ -4568,316 +4716,12 @@ public final class ImpScmCompiler {
 			}
 
 			// Mark all source registers live
-			switch (op) {
-				case ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.OP_LOAD_CONST_POOL,
-						ImpulseIsaTables.OP_LOAD_PARAM, ImpulseIsaTables.OP_LOAD_COLUMN,
-						ImpulseIsaTables.OP_HAS_TOPOLOGY -> {
-					// No register inputs
-				}
-				case ImpulseIsaTables.OP_INIT_DOMAIN_SPAN -> {
-					if (subop != ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN) {
-						liveR |= (1 << s1) | (1 << s2);
-					}
-				}
-				case ImpulseIsaTables.OP_FSEED -> {
-					if (subop == ImpulseIsaTables.SUBOP_FSEED_SINGLE_REG
-							|| subop == ImpulseIsaTables.SUBOP_FSEED_INSERT_REG
-							|| subop == ImpulseIsaTables.SUBOP_FSEED_REMOVE_REG) {
-						liveR |= (1 << s1);
-					}
-				}
-				case ImpulseIsaTables.OP_MOV -> {
-					if (subop == ImpulseIsaTables.SUBOP_MOV_R) {
-						liveR |= (1 << s1);
-					} else if (subop == ImpulseIsaTables.SUBOP_MOV_F) {
-						liveF |= (1 << s1);
-					} else if (subop == ImpulseIsaTables.SUBOP_MOV_V) {
-						liveV |= (1 << s1);
-					}
-				}
-				case ImpulseIsaTables.OP_SCALAR_INT_ALU -> {
-					liveR |= (1 << s1);
-					if (s3 == 0 && subop != ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_NOT) {
-						liveR |= (1 << s2);
-					}
-				}
-				case ImpulseIsaTables.OP_SCALAR_FP_ALU -> {
-					liveR |= (1 << s1);
-					if (subop <= ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_DIV
-							|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_MIN
-							|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_MAX
-							|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_FMA
-							|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_SAFE_DIV) {
-						liveR |= (1 << s2);
-					}
-					if (subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_FMA) {
-						liveR |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_SCALAR_3VL -> {
-					liveR |= (1 << s1);
-					if (subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_NOT
-							&& subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NULL
-							&& subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NOT_NULL) {
-						liveR |= (1 << s2);
-					}
-				}
-				case ImpulseIsaTables.OP_SCALAR_DECIMAL_ALU -> {
-					liveR |= (1 << s1);
-					if (subop <= ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_DIV_ROUND
-							|| subop == ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_DIV_SAFE) {
-						liveR |= (1 << s2);
-					}
-					if (subop == ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_MUL_DIV_ROUND) {
-						liveR |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_SET_OP -> liveF |= (1 << s1) | (1 << s2);
-				case ImpulseIsaTables.OP_SET_COMPLEMENT, ImpulseIsaTables.OP_SET_CARDINALITY -> liveF |= (1 << s1);
-				case ImpulseIsaTables.OP_SET_CONTAINS -> {
-					liveF |= (1 << s1);
-					liveR |= (1 << s2);
-				}
-				case ImpulseIsaTables.OP_SET_CONVERT -> {
-					if (subop == ImpulseIsaTables.SUBOP_SET_CONVERT_F2V_IDS
-							|| subop == ImpulseIsaTables.SUBOP_SET_CONVERT_F2B) {
-						liveF |= (1 << s1);
-					} else {
-						liveV |= (1 << s1);
-					}
-				}
-				case ImpulseIsaTables.OP_WALK -> {
-					liveF |= (1 << s1);
-					if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_WALK_FILTERED -> {
-					liveF |= (1 << s1);
-					if ((subop & 7) <= 5) {
-						liveR |= (1 << s2);
-					}
-					if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_DEGREE -> {
-					if (subop == ImpulseIsaTables.SUBOP_DEGREE_NODE_FWD_R
-							|| subop == ImpulseIsaTables.SUBOP_DEGREE_NODE_REV_R) {
-						liveR |= (1 << s1);
-					} else if (subop == ImpulseIsaTables.SUBOP_DEGREE_SUM_FWD_R
-							|| subop == ImpulseIsaTables.SUBOP_DEGREE_SUM_REV_R) {
-						liveF |= (1 << s1);
-					}
-					if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_SPMV -> {
-					liveF |= (1 << s1);
-					if (subop != ImpulseIsaTables.SUBOP_SPMV_FWD_FIRST_SRC) {
-						if (scalarRhs) {
-							liveR |= (1 << s2);
-						} else {
-							liveV |= (1 << s2);
-						}
-					}
-					if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_GATHER_NODE_ATTR -> {
-					if (subop == ImpulseIsaTables.SUBOP_GATHER_NODE_ATTR_VEC) {
-						liveV |= (1 << s1);
-					} else if (subop == ImpulseIsaTables.SUBOP_GATHER_NODE_ATTR_SCALAR) {
-						liveR |= (1 << s1);
-					} else {
-						liveF |= (1 << s1);
-					}
-					if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_GATHER_EDGE_ATTR -> {
-					if (subop == ImpulseIsaTables.SUBOP_GATHER_EDGE_ATTR_VEC) {
-						liveV |= (1 << s1);
-					} else {
-						liveR |= (1 << s1);
-					}
-					if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_GATHER_VEC -> {
-					liveV |= (1 << s1) | (1 << s2);
-					if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_NODE_FILTER -> {
-					liveF |= (1 << s1);
-					if (subop != ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NULL
-							&& subop != ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NOT_NULL) {
-						if (scalarRhs) {
-							liveR |= (1 << s2);
-						} else {
-							liveV |= (1 << s2);
-						}
-						if (subop == ImpulseIsaTables.SUBOP_NODE_FILTER_BETWEEN) {
-							if (scalarRhs) {
-								liveR |= (1 << s3);
-							} else {
-								liveV |= (1 << s3);
-							}
-						}
-					}
-				}
-				case ImpulseIsaTables.OP_INDEX_SCAN -> {
-					liveR |= (1 << s2);
-					if (subop == ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC
-							|| subop == ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CO) {
-						liveR |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_VEC_CMP -> {
-					liveV |= (1 << s1);
-					if (subop == ImpulseIsaTables.SUBOP_VEC_CMP_IN_SET) {
-						liveF |= (1 << s2);
-					} else if (scalarRhs) {
-						liveR |= (1 << s2);
-					} else {
-						liveV |= (1 << s2);
-					}
-					if (subop == ImpulseIsaTables.SUBOP_VEC_CMP_BETWEEN) {
-						if (scalarRhs) {
-							liveR |= (1 << s3);
-						} else {
-							liveV |= (1 << s3);
-						}
-					} else if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_VEC_3VL_OP -> {
-					liveV |= (1 << s1);
-					if (subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_AND || subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_OR
-							|| subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_XOR) {
-						if (scalarRhs) {
-							liveR |= (1 << s2);
-						} else {
-							liveV |= (1 << s2);
-						}
-					}
-					if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_VEC_STR_PRED, ImpulseIsaTables.OP_COALESCE -> {
-					liveV |= (1 << s1);
-					if (scalarRhs) {
-						liveR |= (1 << s2);
-					} else {
-						liveV |= (1 << s2);
-					}
-					if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_VEC_MATH_ARITH -> {
-					liveV |= (1 << s1);
-					if (subop <= 7) {
-						if (scalarRhs) {
-							liveR |= (1 << s2);
-						} else {
-							liveV |= (1 << s2);
-						}
-					}
-					if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_VEC_MATH_EXP_LOG, ImpulseIsaTables.OP_VEC_MATH_TRIG_HYP,
-						ImpulseIsaTables.OP_VEC_MATH_ACT, ImpulseIsaTables.OP_VEC_INT_BITWISE -> {
-					liveV |= (1 << s1);
-					if (scalarRhs) {
-						liveR |= (1 << s2);
-					} else {
-						liveV |= (1 << s2);
-					}
-					if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_VEC_TERNARY -> {
-					liveV |= (1 << s1);
-					if (scalarRhs) {
-						liveR |= (1 << s2);
-					} else {
-						liveV |= (1 << s2);
-					}
-					if (subop == 0 || subop == 2 || subop == 4 || subop == 6) {
-						liveV |= (1 << s3);
-					} else if (subop == 1 || subop == 3 || subop == 5 || subop == 7 || subop == 8 || subop == 9) {
-						liveR |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_VEC_BLEND -> {
-					liveV |= (1 << s1);
-					if (scalarRhs) {
-						liveR |= (1 << s2);
-					} else {
-						liveV |= (1 << s2);
-					}
-					if ((subop & 1) != 0) {
-						liveR |= (1 << s3);
-					} else {
-						liveV |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_VEC_INIT -> {
-					if (scalarRhs) {
-						liveR |= (1 << s2);
-					}
-				}
-				case ImpulseIsaTables.OP_VEC_POINT -> {
-					if (subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_GET) {
-						liveV |= (1 << s1);
-						liveR |= (1 << s2);
-					} else if (subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_SET) {
-						liveR |= (1 << s1) | (1 << s2);
-					} else {
-						liveV |= (1 << s1);
-					}
-				}
-				case ImpulseIsaTables.OP_VEC_REDUCE -> {
-					liveV |= (1 << s1);
-					if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				case ImpulseIsaTables.OP_VEC_DECIMAL_ALU -> {
-					liveV |= (1 << s1);
-					if (subop <= ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_DIV_SAFE
-							|| subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_SAFE_R) {
-						if (scalarRhs) {
-							liveR |= (1 << s2);
-						} else {
-							liveV |= (1 << s2);
-						}
-					}
-					if (subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_R
-							|| subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_SAFE_R) {
-						liveR |= (1 << s3);
-					} else if (subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_V) {
-						liveV |= (1 << s3);
-					} else if (masked) {
-						liveF |= (1 << s3);
-					}
-				}
-				default -> {
-					return words;
-				}
+			if (!markInstructionReads(w, readMasks)) {
+				return words;
 			}
+			liveR |= readMasks[0];
+			liveF |= readMasks[1];
+			liveV |= readMasks[2];
 		}
 
 		if (keptWordCount == words.length) {
@@ -4899,13 +4743,397 @@ public final class ImpScmCompiler {
 		return out;
 	}
 
-	private static boolean isDceBailoutOp(int op) {
+	/**
+	 * Computes the 16-bit source register read masks for instruction word {@code w}
+	 * into {@code outMasks} ({@code [0]=R, [1]=F, [2]=V}). Returns {@code false} if
+	 * {@code op} is unknown/unhandled.
+	 */
+	private static boolean markInstructionReads(long w, int[] outMasks) {
+		int op = (int) (w & 0xFFL);
+		int subop = (int) ((w >>> 8) & 0x0FL);
+		int flags = (int) ((w >>> 12) & 0x0FL);
+		int s1 = (int) ((w >>> 16) & 0x0FL);
+		int s3 = (int) ((w >>> 24) & 0x0FL);
+		int s2 = (int) ((w >>> 28) & 0x0FL);
+		boolean masked = (flags & ImpulseIsaTables.FLAG_MASKED_S3) != 0;
+		boolean scalarRhs = (flags & ImpulseIsaTables.FLAG_SCALAR_RHS) != 0;
+
+		int rMask = 0;
+		int fMask = 0;
+		int vMask = 0;
+
+		switch (op) {
+			case ImpulseIsaTables.OP_HALT, ImpulseIsaTables.OP_NOP, ImpulseIsaTables.OP_TRAP,
+					ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.OP_LOAD_CONST_POOL, ImpulseIsaTables.OP_LOAD_PARAM,
+					ImpulseIsaTables.OP_LOAD_COLUMN, ImpulseIsaTables.OP_HAS_TOPOLOGY -> {
+				// No register inputs
+			}
+			case ImpulseIsaTables.OP_THROW -> {
+				if (subop == ImpulseIsaTables.SUBOP_THROW_REG) {
+					rMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_SET_MAX_DOP -> {
+				if (subop == ImpulseIsaTables.SUBOP_SET_MAX_DOP_REG) {
+					rMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_ASSERT -> {
+				if (subop == ImpulseIsaTables.SUBOP_ASSERT_TRUE_R || subop == ImpulseIsaTables.SUBOP_ASSERT_NOT_NULL_R
+						|| subop == ImpulseIsaTables.SUBOP_ASSERT_IS_NULL_R) {
+					rMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_ASSERT_NONEMPTY_F
+						|| subop == ImpulseIsaTables.SUBOP_ASSERT_EMPTY_F) {
+					fMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_STABLE_CHECK -> {
+				if (subop == ImpulseIsaTables.SUBOP_STABLE_CHECK_VEC_L1) {
+					vMask |= (1 << s1) | (1 << s2);
+					rMask |= (1 << s3);
+				} else {
+					fMask |= (1 << s1) | (1 << s2);
+				}
+			}
+			case ImpulseIsaTables.OP_COLLECT -> {
+				if (subop == ImpulseIsaTables.SUBOP_COLLECT_FRONTIER_BITSET
+						|| subop == ImpulseIsaTables.SUBOP_COLLECT_FRONTIER_IDS) {
+					fMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_COLLECT_VEC
+						|| subop == ImpulseIsaTables.SUBOP_COLLECT_TABLE_COL) {
+					vMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_COLLECT_SCALAR) {
+					rMask |= (1 << s1);
+				}
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_INIT_DOMAIN_SPAN -> {
+				if (subop != ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN) {
+					rMask |= (1 << s1) | (1 << s2);
+				}
+			}
+			case ImpulseIsaTables.OP_FSEED -> {
+				if (subop == ImpulseIsaTables.SUBOP_FSEED_SINGLE_REG || subop == ImpulseIsaTables.SUBOP_FSEED_INSERT_REG
+						|| subop == ImpulseIsaTables.SUBOP_FSEED_REMOVE_REG) {
+					rMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_MOV -> {
+				if (subop == ImpulseIsaTables.SUBOP_MOV_R) {
+					rMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_MOV_F) {
+					fMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_MOV_V) {
+					vMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_SCALAR_INT_ALU -> {
+				rMask |= (1 << s1);
+				if (s3 == 0 && subop != ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_NOT) {
+					rMask |= (1 << s2);
+				}
+			}
+			case ImpulseIsaTables.OP_SCALAR_FP_ALU -> {
+				rMask |= (1 << s1);
+				if (subop <= ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_DIV
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_MIN
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_MAX
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_FMA
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_SAFE_DIV) {
+					rMask |= (1 << s2);
+				}
+				if (subop == ImpulseIsaTables.SUBOP_SCALAR_FP_ALU_FMA) {
+					rMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_SCALAR_3VL -> {
+				rMask |= (1 << s1);
+				if (subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_NOT && subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NULL
+						&& subop != ImpulseIsaTables.SUBOP_SCALAR_3VL_IS_NOT_NULL) {
+					rMask |= (1 << s2);
+				}
+			}
+			case ImpulseIsaTables.OP_SCALAR_DECIMAL_ALU -> {
+				rMask |= (1 << s1);
+				if (subop <= ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_DIV_ROUND
+						|| subop == ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_DIV_SAFE) {
+					rMask |= (1 << s2);
+				}
+				if (subop == ImpulseIsaTables.SUBOP_SCALAR_DECIMAL_ALU_MUL_DIV_ROUND) {
+					rMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_SET_OP -> fMask |= (1 << s1) | (1 << s2);
+			case ImpulseIsaTables.OP_SET_COMPLEMENT, ImpulseIsaTables.OP_SET_CARDINALITY -> fMask |= (1 << s1);
+			case ImpulseIsaTables.OP_SET_CONTAINS -> {
+				fMask |= (1 << s1);
+				rMask |= (1 << s2);
+			}
+			case ImpulseIsaTables.OP_SET_CONVERT -> {
+				if (subop == ImpulseIsaTables.SUBOP_SET_CONVERT_F2V_IDS
+						|| subop == ImpulseIsaTables.SUBOP_SET_CONVERT_F2B) {
+					fMask |= (1 << s1);
+				} else {
+					vMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_WALK -> {
+				fMask |= (1 << s1);
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_WALK_FILTERED -> {
+				fMask |= (1 << s1);
+				if ((subop & 7) <= 5) {
+					rMask |= (1 << s2);
+				}
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_DEGREE -> {
+				if (subop == ImpulseIsaTables.SUBOP_DEGREE_NODE_FWD_R
+						|| subop == ImpulseIsaTables.SUBOP_DEGREE_NODE_REV_R) {
+					rMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_DEGREE_SUM_FWD_R
+						|| subop == ImpulseIsaTables.SUBOP_DEGREE_SUM_REV_R) {
+					fMask |= (1 << s1);
+				}
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_SPMV -> {
+				fMask |= (1 << s1);
+				if (subop != ImpulseIsaTables.SUBOP_SPMV_FWD_FIRST_SRC) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_GATHER_NODE_ATTR -> {
+				if (subop == ImpulseIsaTables.SUBOP_GATHER_NODE_ATTR_VEC) {
+					vMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_GATHER_NODE_ATTR_SCALAR) {
+					rMask |= (1 << s1);
+				} else {
+					fMask |= (1 << s1);
+				}
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_GATHER_EDGE_ATTR -> {
+				if (subop == ImpulseIsaTables.SUBOP_GATHER_EDGE_ATTR_VEC) {
+					vMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_GATHER_EDGE_ATTR_SCALAR) {
+					rMask |= (1 << s1);
+				}
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_GATHER_VEC -> {
+				vMask |= (1 << s1) | (1 << s2);
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_NODE_FILTER -> {
+				fMask |= (1 << s1);
+				if (subop != ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NULL
+						&& subop != ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NOT_NULL) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+					if (subop == ImpulseIsaTables.SUBOP_NODE_FILTER_BETWEEN) {
+						if (scalarRhs) {
+							rMask |= (1 << s3);
+						} else {
+							vMask |= (1 << s3);
+						}
+					}
+				}
+			}
+			case ImpulseIsaTables.OP_INDEX_SCAN -> {
+				rMask |= (1 << s2);
+				if (subop == ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC
+						|| subop == ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CO) {
+					rMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_CMP -> {
+				vMask |= (1 << s1);
+				if (subop == ImpulseIsaTables.SUBOP_VEC_CMP_IN_SET) {
+					fMask |= (1 << s2);
+				} else if (scalarRhs) {
+					rMask |= (1 << s2);
+				} else {
+					vMask |= (1 << s2);
+				}
+				if (subop == ImpulseIsaTables.SUBOP_VEC_CMP_BETWEEN) {
+					if (scalarRhs) {
+						rMask |= (1 << s3);
+					} else {
+						vMask |= (1 << s3);
+					}
+				} else if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_3VL_OP -> {
+				vMask |= (1 << s1);
+				if (subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_AND || subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_OR
+						|| subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_XOR) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_STR_PRED, ImpulseIsaTables.OP_COALESCE -> {
+				vMask |= (1 << s1);
+				if (scalarRhs) {
+					rMask |= (1 << s2);
+				} else {
+					vMask |= (1 << s2);
+				}
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_MATH_ARITH -> {
+				vMask |= (1 << s1);
+				if (subop <= 7) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_MATH_EXP_LOG, ImpulseIsaTables.OP_VEC_MATH_TRIG_HYP,
+					ImpulseIsaTables.OP_VEC_MATH_ACT, ImpulseIsaTables.OP_VEC_INT_BITWISE -> {
+				vMask |= (1 << s1);
+				if (scalarRhs) {
+					rMask |= (1 << s2);
+				} else {
+					vMask |= (1 << s2);
+				}
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_TERNARY -> {
+				vMask |= (1 << s1);
+				if (scalarRhs) {
+					rMask |= (1 << s2);
+				} else {
+					vMask |= (1 << s2);
+				}
+				if (subop == 0 || subop == 2 || subop == 4 || subop == 6) {
+					vMask |= (1 << s3);
+				} else if (subop == 1 || subop == 3 || subop == 5 || subop == 7 || subop == 8 || subop == 9) {
+					rMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_BLEND -> {
+				vMask |= (1 << s1);
+				if (scalarRhs) {
+					rMask |= (1 << s2);
+				} else {
+					vMask |= (1 << s2);
+				}
+				if ((subop & 1) != 0) {
+					rMask |= (1 << s3);
+				} else {
+					vMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_INIT -> {
+				if (scalarRhs) {
+					rMask |= (1 << s2);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_POINT -> {
+				if (subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_GET) {
+					vMask |= (1 << s1);
+					rMask |= (1 << s2);
+				} else if (subop == ImpulseIsaTables.SUBOP_VEC_POINT_VEC_SET) {
+					rMask |= (1 << s1) | (1 << s2);
+				} else {
+					vMask |= (1 << s1);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_REDUCE -> {
+				vMask |= (1 << s1);
+				if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			case ImpulseIsaTables.OP_VEC_DECIMAL_ALU -> {
+				vMask |= (1 << s1);
+				if (subop <= ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_DIV_SAFE
+						|| subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_SAFE_R) {
+					if (scalarRhs) {
+						rMask |= (1 << s2);
+					} else {
+						vMask |= (1 << s2);
+					}
+				}
+				if (subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_R
+						|| subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_SAFE_R) {
+					rMask |= (1 << s3);
+				} else if (subop == ImpulseIsaTables.SUBOP_VEC_DECIMAL_ALU_MUL_DIV_V) {
+					vMask |= (1 << s3);
+				} else if (masked) {
+					fMask |= (1 << s3);
+				}
+			}
+			default -> {
+				return false;
+			}
+		}
+
+		outMasks[0] = rMask;
+		outMasks[1] = fMask;
+		outMasks[2] = vMask;
+		return true;
+	}
+
+	private static boolean isCseBailoutOp(int op) {
 		return switch (op) {
 			case ImpulseIsaTables.OP_JMP, ImpulseIsaTables.OP_JCC, ImpulseIsaTables.OP_LOOP_DECR,
 					ImpulseIsaTables.OP_CALL, ImpulseIsaTables.OP_RET, ImpulseIsaTables.OP_WALK_MORSEL,
 					ImpulseIsaTables.OP_FILTER_MORSEL, ImpulseIsaTables.OP_MORSEL_COMMIT,
 					ImpulseIsaTables.OP_MORSEL_END, ImpulseIsaTables.OP_SPILL, ImpulseIsaTables.OP_RELOAD,
 					ImpulseIsaTables.OP_SWAP ->
+				true;
+			default -> false;
+		};
+	}
+
+	private static boolean isDceControlFlowBailoutOp(int op) {
+		return switch (op) {
+			case ImpulseIsaTables.OP_JMP, ImpulseIsaTables.OP_JCC, ImpulseIsaTables.OP_LOOP_DECR,
+					ImpulseIsaTables.OP_CALL, ImpulseIsaTables.OP_RET, ImpulseIsaTables.OP_SWAP ->
 				true;
 			default -> false;
 		};
