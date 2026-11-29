@@ -7,9 +7,11 @@ import org.impulsegraph.api.RelationSnapshot;
 import org.impulsegraph.compiler.emitter.ProgramBuilder;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.impulsegraph.storage.csr.GraphSnapshot;
+import org.impulsegraph.vm.ImpulseDecimal64;
 import org.impulsegraph.vm.ImpulseImpbContainer;
 import org.impulsegraph.vm.ImpulseIsaTables;
 import org.impulsegraph.vm.ImpulseValidator;
+import org.impulsegraph.vm.ImpulseWorkspace;
 
 import java.util.*;
 
@@ -202,39 +204,43 @@ public final class ImpScmCompiler {
 		}
 	}
 
-	private record TypedVal(ValBank bank, int reg, int domId, int precision, int scale, boolean isConst,
-			long constVal) {
+	private record TypedVal(ValBank bank, int reg, int domId, int precision, int scale, boolean isConst, long constVal,
+			boolean knownEmpty) {
 
 		static TypedVal scalar(ValBank bank, int reg) {
-			return new TypedVal(bank, reg, 0xFFFF, 0, 0, false, 0L);
+			return new TypedVal(bank, reg, 0xFFFF, 0, 0, false, 0L, false);
 		}
 
 		static TypedVal scalarWithDom(ValBank bank, int reg, int domId) {
-			return new TypedVal(bank, reg, domId, 0, 0, false, 0L);
+			return new TypedVal(bank, reg, domId, 0, 0, false, 0L, false);
 		}
 
 		static TypedVal constInt(int reg, long val) {
-			return new TypedVal(ValBank.SCALAR_I64, reg, 0xFFFF, 0, 0, true, val);
+			return new TypedVal(ValBank.SCALAR_I64, reg, 0xFFFF, 0, 0, true, val, false);
 		}
 
 		static TypedVal decimal(int reg, int precision, int scale) {
-			return new TypedVal(ValBank.SCALAR_DECIMAL, reg, 0xFFFF, precision, scale, false, 0L);
+			return new TypedVal(ValBank.SCALAR_DECIMAL, reg, 0xFFFF, precision, scale, false, 0L, false);
 		}
 
 		static TypedVal constDecimal(int reg, int precision, int scale, long unscaled) {
-			return new TypedVal(ValBank.SCALAR_DECIMAL, reg, 0xFFFF, precision, scale, true, unscaled);
+			return new TypedVal(ValBank.SCALAR_DECIMAL, reg, 0xFFFF, precision, scale, true, unscaled, false);
 		}
 
 		static TypedVal frontier(int reg, int domId) {
-			return new TypedVal(ValBank.FRONTIER, reg, domId, 0, 0, false, 0L);
+			return new TypedVal(ValBank.FRONTIER, reg, domId, 0, 0, false, 0L, false);
+		}
+
+		static TypedVal emptyFrontier(int reg, int domId) {
+			return new TypedVal(ValBank.FRONTIER, reg, domId, 0, 0, false, 0L, true);
 		}
 
 		static TypedVal vec(ValBank bank, int reg, int domId) {
-			return new TypedVal(bank, reg, domId, 0, 0, false, 0L);
+			return new TypedVal(bank, reg, domId, 0, 0, false, 0L, false);
 		}
 
 		static TypedVal vecDecimal(int reg, int domId, int precision, int scale) {
-			return new TypedVal(ValBank.VEC_DECIMAL, reg, domId, precision, scale, false, 0L);
+			return new TypedVal(ValBank.VEC_DECIMAL, reg, domId, precision, scale, false, 0L, false);
 		}
 
 		OutputColumnMeta toOutputMeta(String name) {
@@ -257,9 +263,13 @@ public final class ImpScmCompiler {
 	private record RelInfo(int relId, int srcDom, int tgtDom, String name) {
 	}
 
-	private record AttrInfo(int attrId, byte typeCode, int precision, int scale) {
+	private record AttrInfo(int attrId, byte typeCode, int precision, int scale, boolean nullable) {
 		boolean isDecimal() {
 			return typeCode == TYPE_CODE_DECIMAL64 || typeCode == TYPE_CODE_DECIMAL64_NULLABLE;
+		}
+
+		boolean isNullable() {
+			return nullable || (typeCode & 0x80) != 0;
 		}
 	}
 
@@ -309,9 +319,17 @@ public final class ImpScmCompiler {
 		MorselScope morsel = null;
 		String nodeFilterVar = null;
 		int nodeFilterDom = -1;
+		private ImpulseWorkspace foldWs;
 
 		Ctx(ImpulseGraphSnapshot snap) {
 			this.snap = snap;
+		}
+
+		ImpulseWorkspace foldWs() {
+			if (foldWs == null) {
+				foldWs = new ImpulseWorkspace(64);
+			}
+			return foldWs;
 		}
 
 		int liveRMask() {
@@ -492,7 +510,7 @@ public final class ImpScmCompiler {
 						int idx = ld.getAttributeIndex(attrName);
 						if (idx >= 0) {
 							BinarySnapshotLoader.LoadedAttribute la = ld.getAttribute(idx);
-							return new AttrInfo(idx, la.typeCode(), la.precision(), la.scale());
+							return new AttrInfo(idx, la.typeCode(), la.precision(), la.scale(), la.isNullable());
 						}
 					}
 				}
@@ -509,7 +527,7 @@ public final class ImpScmCompiler {
 					for (int i = 0; i < attrs.size(); i++) {
 						BinarySnapshotLoader.LoadedAttribute la = attrs.get(i);
 						if (la.name().equals(attrName)) {
-							return new AttrInfo(i, la.typeCode(), la.precision(), la.scale());
+							return new AttrInfo(i, la.typeCode(), la.precision(), la.scale(), la.isNullable());
 						}
 					}
 				}
@@ -582,6 +600,15 @@ public final class ImpScmCompiler {
 			}
 			int newP = Math.min(18, v.precision + delta);
 			if (v.bank.isScalar()) {
+				if (v.isConst) {
+					ImpulseWorkspace fws = foldWs();
+					if (ImpulseDecimal64.rescale(v.constVal, delta, 0, fws) == ImpulseIsaTables.IMPULSE_VM_OK) {
+						long res = fws.decResult;
+						int dst = allocR();
+						b.emitLoadConstI64(dst, res);
+						return TypedVal.constDecimal(dst, newP, targetScale, res);
+					}
+				}
 				int savedPin = pinR(v);
 				int dst = allocR();
 				pinnedRMask = savedPin;
@@ -612,6 +639,33 @@ public final class ImpScmCompiler {
 				if ("+".equals(head) || "-".equals(head)) {
 					int s = Math.max(lhs.scale, rhs.scale);
 					int p = Math.min(18, Math.max(lhs.precision - lhs.scale, rhs.precision - rhs.scale) + s + 1);
+					if (!lVec && !rVec && lhs.isConst && rhs.isConst) {
+						ImpulseWorkspace fws = foldWs();
+						long aVal = lhs.constVal;
+						long bValConst = rhs.constVal;
+						int st = ImpulseIsaTables.IMPULSE_VM_OK;
+						int deltaL = s - lhs.scale;
+						if (deltaL > 0) {
+							st = ImpulseDecimal64.rescale(aVal, deltaL, 0, fws);
+							aVal = fws.decResult;
+						}
+						int deltaR = s - rhs.scale;
+						if (st == ImpulseIsaTables.IMPULSE_VM_OK && deltaR > 0) {
+							st = ImpulseDecimal64.rescale(bValConst, deltaR, 0, fws);
+							bValConst = fws.decResult;
+						}
+						if (st == ImpulseIsaTables.IMPULSE_VM_OK) {
+							st = "+".equals(head)
+									? ImpulseDecimal64.addChk(aVal, bValConst, fws)
+									: ImpulseDecimal64.subChk(aVal, bValConst, fws);
+						}
+						if (st == ImpulseIsaTables.IMPULSE_VM_OK) {
+							long res = fws.decResult;
+							int dst = allocR();
+							b.emitLoadConstI64(dst, res);
+							return TypedVal.constDecimal(dst, p, s, res);
+						}
+					}
 					TypedVal a = rescaleDecimalUp(lhs, s);
 					pinR(a);
 					pinV(a);
@@ -667,6 +721,19 @@ public final class ImpScmCompiler {
 					int divPow = rawS - s; // 0 when rawS <= 18, else 1..18
 
 					if (!lVec && !rVec) {
+						if (lhs.isConst && rhs.isConst) {
+							ImpulseWorkspace fws = foldWs();
+							int st = (divPow == 0)
+									? ImpulseDecimal64.mulChk(lhs.constVal, rhs.constVal, fws)
+									: ImpulseDecimal64.mulDivRound(lhs.constVal, rhs.constVal,
+											ImpulseDecimal64.POW10[divPow], fws);
+							if (st == ImpulseIsaTables.IMPULSE_VM_OK) {
+								long res = fws.decResult;
+								int dst = allocR();
+								b.emitLoadConstI64(dst, res);
+								return TypedVal.constDecimal(dst, p, s, res);
+							}
+						}
 						int dst = allocPinnedR();
 						if (divPow == 0) {
 							b.emitScalarDecMulChk(dst, lhs.reg, rhs.reg);
@@ -700,6 +767,28 @@ public final class ImpScmCompiler {
 				int rawK = s - lhs.scale + rhs.scale; // always >= 0
 
 				if (!lVec && !rVec) {
+					if (lhs.isConst && rhs.isConst && rhs.constVal != 0L) {
+						ImpulseWorkspace fws = foldWs();
+						long numVal = lhs.constVal;
+						int k = rawK;
+						int st = ImpulseIsaTables.IMPULSE_VM_OK;
+						if (k > 18) {
+							st = ImpulseDecimal64.rescale(numVal, k - 18, 0, fws);
+							if (st == ImpulseIsaTables.IMPULSE_VM_OK) {
+								numVal = fws.decResult;
+								k = 18;
+							}
+						}
+						if (st == ImpulseIsaTables.IMPULSE_VM_OK) {
+							st = ImpulseDecimal64.mulDivRound(numVal, ImpulseDecimal64.POW10[k], rhs.constVal, fws);
+						}
+						if (st == ImpulseIsaTables.IMPULSE_VM_OK) {
+							long res = fws.decResult;
+							int dst = allocR();
+							b.emitLoadConstI64(dst, res);
+							return TypedVal.constDecimal(dst, p, s, res);
+						}
+					}
 					int dst = allocPinnedR();
 					if (!isSafe) {
 						TypedVal num = lhs;
@@ -1269,6 +1358,16 @@ public final class ImpScmCompiler {
 				throw new IllegalArgumentException("PARSE_ERROR: malformed node-filter");
 			}
 
+			if (srcF.knownEmpty) {
+				if (fastPath) {
+					if (parseCmpOp(opStr) == null) {
+						throw new IllegalArgumentException("PARSE_ERROR: unsupported node-filter op '" + opStr + "'");
+					}
+					resolveNodeAttr(srcF.domId, attrName);
+				}
+				return srcF;
+			}
+
 			if (!fastPath) {
 				// General fallback: evaluate lambda body over domain vectors -> BOOL_3VL ->
 				// OP_SET_CONVERT.b2f -> OP_SET_OP.intersect with srcF
@@ -1355,9 +1454,12 @@ public final class ImpScmCompiler {
 					if (fc.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
 						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
 								srcF.domId, 0);
-						return TypedVal.frontier(dstF, srcF.domId);
+						return TypedVal.emptyFrontier(dstF, srcF.domId);
 					}
 					if (fc.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE) {
+						if (!ai.isNullable()) {
+							return srcF;
+						}
 						b.emitU16(ImpulseIsaTables.OP_NODE_FILTER, ImpulseIsaTables.SUBOP_NODE_FILTER_IS_NOT_NULL, 0,
 								dstF, srcF.reg, 0, 0, srcF.domId, ai.attrId);
 						return TypedVal.frontier(dstF, srcF.domId);
@@ -1440,7 +1542,7 @@ public final class ImpScmCompiler {
 						if (fcLo.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
 							b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
 									domId, 0);
-							return TypedVal.frontier(dstF, domId);
+							return TypedVal.emptyFrontier(dstF, domId);
 						}
 						long loThresh = (fcLo.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE)
 								? (ai.isDecimal() ? -(Decimal64.POW10[colPrec] - 1L) : Long.MIN_VALUE)
@@ -1474,7 +1576,7 @@ public final class ImpScmCompiler {
 							if (fcHi.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
 								b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0,
 										0, domId, 0);
-								return TypedVal.frontier(dstF, domId);
+								return TypedVal.emptyFrontier(dstF, domId);
 							}
 							long hiThresh;
 							if (fcHi.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE) {
@@ -1545,9 +1647,14 @@ public final class ImpScmCompiler {
 					if (fc.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_FALSE) {
 						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0,
 								domId, 0);
-						return TypedVal.frontier(dstF, domId);
+						return TypedVal.emptyFrontier(dstF, domId);
 					}
 					if (fc.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE) {
+						if (!ai.isNullable()) {
+							b.emitU16(ImpulseIsaTables.OP_INIT_DOMAIN_SPAN,
+									ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN, 0, dstF, 0, 0, 0, domId, 0);
+							return TypedVal.frontier(dstF, domId);
+						}
 						int fAll = allocF();
 						b.emitU16(ImpulseIsaTables.OP_INIT_DOMAIN_SPAN,
 								ImpulseIsaTables.SUBOP_INIT_DOMAIN_SPAN_ALL_SPAN, 0, fAll, 0, 0, 0, domId, 0);
@@ -1781,22 +1888,28 @@ public final class ImpScmCompiler {
 						dst, 0, 0, 0, dom, 0);
 				return TypedVal.frontier(dst, dom);
 			}
+			if ("empty-frontier".equals(head)) {
+				int dom = resolveDomain(e.elems.get(1).text);
+				int dst = allocF();
+				b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0, dom, 0);
+				return TypedVal.emptyFrontier(dst, dom);
+			}
 			if ("seed".equals(head)) {
 				int dom = resolveDomain(e.elems.get(1).text);
 				int dst = allocF();
 				if (e.elems.size() == 2) {
 					b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0, dom, 0);
-				} else {
-					TypedVal id0 = eval(e.elems.get(2));
-					if (id0.domId != 0xFFFF && id0.domId != dom)
-						throw new IllegalArgumentException("DOMAIN_MISMATCH: seed id domain mismatch");
-					b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_SINGLE_REG, 0, dst, id0.reg, 0, 0,
+					return TypedVal.emptyFrontier(dst, dom);
+				}
+				TypedVal id0 = eval(e.elems.get(2));
+				if (id0.domId != 0xFFFF && id0.domId != dom)
+					throw new IllegalArgumentException("DOMAIN_MISMATCH: seed id domain mismatch");
+				b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_SINGLE_REG, 0, dst, id0.reg, 0, 0,
+						dom, 0);
+				for (int i = 3; i < e.elems.size(); i++) {
+					TypedVal idi = eval(e.elems.get(i));
+					b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_INSERT_REG, 0, dst, idi.reg, 0, 0,
 							dom, 0);
-					for (int i = 3; i < e.elems.size(); i++) {
-						TypedVal idi = eval(e.elems.get(i));
-						b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_INSERT_REG, 0, dst, idi.reg,
-								0, 0, dom, 0);
-					}
 				}
 				return TypedVal.frontier(dst, dom);
 			}
@@ -1835,6 +1948,15 @@ public final class ImpScmCompiler {
 				if (hasExcl && exclF.domId != outDom) {
 					throw new IllegalArgumentException("DOMAIN_MISMATCH: walk :exclude frontier domain mismatch");
 				}
+				if (srcF.knownEmpty) {
+					if (outDom == srcF.domId) {
+						return srcF;
+					}
+					int dst = allocF();
+					b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dst, 0, 0, 0, outDom,
+							0);
+					return TypedVal.emptyFrontier(dst, outDom);
+				}
 				int wsub = ImpulseIsaTables.SUBOP_WALK_FWD;
 				if (":fwd".equals(dir)) {
 					wsub = transStar
@@ -1865,6 +1987,25 @@ public final class ImpScmCompiler {
 					throw new IllegalArgumentException("TYPE_MISMATCH: set-op requires frontiers");
 				if (a.domId != bv.domId)
 					throw new IllegalArgumentException("DOMAIN_MISMATCH: set-op domain mismatch");
+				if ("set-intersect".equals(head)) {
+					if (a.knownEmpty) {
+						return a;
+					}
+					if (bv.knownEmpty) {
+						return bv;
+					}
+				} else if ("set-diff".equals(head)) {
+					if (a.knownEmpty || bv.knownEmpty) {
+						return a;
+					}
+				} else if ("set-union".equals(head)) {
+					if (a.knownEmpty) {
+						return bv;
+					}
+					if (bv.knownEmpty) {
+						return a;
+					}
+				}
 				int ssub = switch (head) {
 					case "set-intersect" -> ImpulseIsaTables.SUBOP_SET_OP_INTERSECT;
 					case "set-diff" -> ImpulseIsaTables.SUBOP_SET_OP_DIFF;
