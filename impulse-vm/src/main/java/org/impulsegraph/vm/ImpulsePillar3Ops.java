@@ -279,8 +279,7 @@ public final class ImpulsePillar3Ops {
 			int csrRows = rel.csrRowCount();
 			int cscRows = needsRev ? rel.cscRowCount() : 0;
 			int srcCard = fSrc.cardinality();
-			boolean isMultiHop = (subop >= 3 && subop <= 7);
-			int[] curQ = ws.arena.allocInt(isMultiHop ? Math.max(srcCard, fastOutCard) : srcCard);
+			int[] curQ = ws.arena.allocInt(srcCard);
 			int curLen = fSrc.toSortedArrayInto(curQ);
 			boolean stFlag = ws.st;
 
@@ -449,134 +448,168 @@ public final class ImpulsePillar3Ops {
 					}
 				}
 			} else {
-				int[] nextQ = ws.arena.allocInt(Math.max(fastOutCard, 1));
+				long[] curBits = ws.arena.allocLongZeroed(outWords);
+				long[] nextBits = ws.arena.allocLongZeroed(outWords);
 				int maxHops = (subop == 7) ? imm16Hi : Integer.MAX_VALUE;
 				boolean isRev = (subop == 5 || subop == 6);
 				boolean isStar = (subop == 4 || subop == 6);
 				boolean converged = false;
-				if (isStar) { // fixpoint_star: seed visited with src \ excl
-					int w = 0;
-					for (int i = 0; i < curLen; i++) {
-						int u = curQ[i];
-						if (exclBits == null || (exclBits[u >>> 6] & (1L << u)) == 0L) {
-							long bit = 1L << u;
-							if ((outBits[u >>> 6] & bit) == 0L) {
-								outBits[u >>> 6] |= bit;
-								curQ[w++] = u;
-							}
-						}
-					}
-					curLen = w;
-				}
-				boolean fast32 = (rel.edgeIdxWidth == 4 && (isRev ? rel.cooSrcWidth == 4 : rel.nodeIdWidth == 4));
-				for (int hop = 0; hop < maxHops; hop++) {
-					int nextLen = 0;
-					if (!isRev) {
-						if (fast32 && exclBits == null) {
-							var roSeg = rel.csrRowOffsetsSeg;
-							var ctSeg = rel.csrColTargetsSeg;
-							for (int i = 0; i < curLen; i++) {
-								int u = curQ[i];
-								if (u >= 0 && u < csrRows) {
-									int eStart = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
-									int eEnd = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
-									for (int e = eStart; e < eEnd; e++) {
-										int v = ctSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) e << 2);
-										long bit = 1L << v;
-										int wi = v >>> 6;
-										if ((outBits[wi] & bit) == 0L) {
-											outBits[wi] |= bit;
-											nextQ[nextLen++] = v;
-										}
-									}
-								}
-							}
-						} else if (fast32) {
-							var roSeg = rel.csrRowOffsetsSeg;
-							var ctSeg = rel.csrColTargetsSeg;
-							for (int i = 0; i < curLen; i++) {
-								int u = curQ[i];
-								if (u >= 0 && u < csrRows) {
-									int eStart = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
-									int eEnd = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
-									for (int e = eStart; e < eEnd; e++) {
-										int v = ctSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) e << 2);
-										long bit = 1L << v;
-										int wi = v >>> 6;
-										if ((outBits[wi] & bit) == 0L && (exclBits[wi] & bit) == 0L) {
-											outBits[wi] |= bit;
-											nextQ[nextLen++] = v;
-										}
-									}
-								}
+				int minW = outWords;
+				int maxW = -1;
+				for (int i = 0; i < curLen; i++) {
+					int u = curQ[i];
+					if (u >= 0 && u < fastOutCard) {
+						int wi = u >>> 6;
+						long bit = 1L << u;
+						if (isStar) {
+							if (exclBits == null || (exclBits[wi] & bit) == 0L) {
+								outBits[wi] |= bit;
+								curBits[wi] |= bit;
+								if (wi < minW)
+									minW = wi;
+								if (wi > maxW)
+									maxW = wi;
 							}
 						} else {
-							for (int i = 0; i < curLen; i++) {
-								int u = curQ[i];
-								if (u >= 0 && u < csrRows) {
-									int eStart = rel.csrRowOffset(u);
-									int eEnd = rel.csrRowOffset(u + 1);
-									for (int e = eStart; e < eEnd; e++) {
-										int v = rel.csrColTarget(e);
-										long bit = 1L << v;
-										int wi = v >>> 6;
-										if ((outBits[wi] & bit) == 0L
-												&& (exclBits == null || (exclBits[wi] & bit) == 0L)) {
-											outBits[wi] |= bit;
-											nextQ[nextLen++] = v;
+							curBits[wi] |= bit;
+							if (wi < minW)
+								minW = wi;
+							if (wi > maxW)
+								maxW = wi;
+						}
+					}
+				}
+				boolean fast32 = (rel.edgeIdxWidth == 4 && (isRev ? rel.cooSrcWidth == 4 : rel.nodeIdWidth == 4));
+				for (int hop = 0; hop < maxHops && minW <= maxW; hop++) {
+					if (!isRev) {
+						if (fast32) {
+							var roSeg = rel.csrRowOffsetsSeg;
+							var ctSeg = rel.csrColTargetsSeg;
+							for (int w = minW; w <= maxW; w++) {
+								long word = curBits[w];
+								if (word == 0L)
+									continue;
+								int base = w << 6;
+								do {
+									int u = base + Long.numberOfTrailingZeros(word);
+									word &= word - 1L;
+									if (u < csrRows) {
+										int eStart = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
+										int eEnd = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
+										for (int e = eStart; e < eEnd; e++) {
+											int v = ctSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) e << 2);
+											if (v >= 0 && v < fastOutCard) {
+												nextBits[v >>> 6] |= (1L << v);
+											}
 										}
 									}
-								}
+								} while (word != 0L);
+							}
+						} else {
+							for (int w = minW; w <= maxW; w++) {
+								long word = curBits[w];
+								if (word == 0L)
+									continue;
+								int base = w << 6;
+								do {
+									int u = base + Long.numberOfTrailingZeros(word);
+									word &= word - 1L;
+									if (u < csrRows) {
+										int eStart = rel.csrRowOffset(u);
+										int eEnd = rel.csrRowOffset(u + 1);
+										for (int e = eStart; e < eEnd; e++) {
+											int v = rel.csrColTarget(e);
+											if (v >= 0 && v < fastOutCard) {
+												nextBits[v >>> 6] |= (1L << v);
+											}
+										}
+									}
+								} while (word != 0L);
 							}
 						}
 					} else {
-						if (fast32 && exclBits == null) {
+						if (fast32) {
 							var cscRoSeg = rel.cscRowOffsetsSeg;
 							var cscCtSeg = rel.cscColSourcesSeg;
-							for (int i = 0; i < curLen; i++) {
-								int u = curQ[i];
-								if (u >= 0 && u < cscRows) {
-									int eStart = cscRoSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
-									int eEnd = cscRoSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
-									for (int e = eStart; e < eEnd; e++) {
-										int v = cscCtSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) e << 2);
-										long bit = 1L << v;
-										int wi = v >>> 6;
-										if ((outBits[wi] & bit) == 0L) {
-											outBits[wi] |= bit;
-											nextQ[nextLen++] = v;
+							for (int w = minW; w <= maxW; w++) {
+								long word = curBits[w];
+								if (word == 0L)
+									continue;
+								int base = w << 6;
+								do {
+									int u = base + Long.numberOfTrailingZeros(word);
+									word &= word - 1L;
+									if (u < cscRows) {
+										int eStart = cscRoSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
+										int eEnd = cscRoSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
+										for (int e = eStart; e < eEnd; e++) {
+											int v = cscCtSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) e << 2);
+											if (v >= 0 && v < fastOutCard) {
+												nextBits[v >>> 6] |= (1L << v);
+											}
 										}
 									}
-								}
+								} while (word != 0L);
 							}
 						} else {
-							for (int i = 0; i < curLen; i++) {
-								int u = curQ[i];
-								if (u >= 0 && u < cscRows) {
-									int eStart = rel.cscRowOffset(u);
-									int eEnd = rel.cscRowOffset(u + 1);
-									for (int e = eStart; e < eEnd; e++) {
-										int v = rel.cscColSource(e);
-										long bit = 1L << v;
-										int wi = v >>> 6;
-										if ((outBits[wi] & bit) == 0L
-												&& (exclBits == null || (exclBits[wi] & bit) == 0L)) {
-											outBits[wi] |= bit;
-											nextQ[nextLen++] = v;
+							for (int w = minW; w <= maxW; w++) {
+								long word = curBits[w];
+								if (word == 0L)
+									continue;
+								int base = w << 6;
+								do {
+									int u = base + Long.numberOfTrailingZeros(word);
+									word &= word - 1L;
+									if (u < cscRows) {
+										int eStart = rel.cscRowOffset(u);
+										int eEnd = rel.cscRowOffset(u + 1);
+										for (int e = eStart; e < eEnd; e++) {
+											int v = rel.cscColSource(e);
+											if (v >= 0 && v < fastOutCard) {
+												nextBits[v >>> 6] |= (1L << v);
+											}
 										}
 									}
-								}
+								} while (word != 0L);
 							}
 						}
 					}
-					if (nextLen == 0) {
+					int nMinW = outWords;
+					int nMaxW = -1;
+					if (exclBits == null) {
+						for (int w = 0; w < outWords; w++) {
+							long nw = nextBits[w] & ~outBits[w];
+							nextBits[w] = 0L;
+							curBits[w] = nw;
+							if (nw != 0L) {
+								outBits[w] |= nw;
+								if (w < nMinW)
+									nMinW = w;
+								nMaxW = w;
+							}
+						}
+					} else {
+						for (int w = 0; w < outWords; w++) {
+							long nw = nextBits[w] & ~outBits[w] & ~exclBits[w];
+							nextBits[w] = 0L;
+							curBits[w] = nw;
+							if (nw != 0L) {
+								outBits[w] |= nw;
+								if (w < nMinW)
+									nMinW = w;
+								nMaxW = w;
+							}
+						}
+					}
+					minW = nMinW;
+					maxW = nMaxW;
+					if (minW > maxW) {
 						converged = true;
 						break;
 					}
-					int[] tmp = curQ;
-					curQ = nextQ;
-					nextQ = tmp;
-					curLen = nextLen;
+				}
+				if (minW > maxW) {
+					converged = true;
 				}
 				stFlag = (subop == 7) ? converged : true;
 			}
