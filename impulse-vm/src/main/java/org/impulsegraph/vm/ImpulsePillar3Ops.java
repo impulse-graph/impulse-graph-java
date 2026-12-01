@@ -275,13 +275,23 @@ public final class ImpulsePillar3Ops {
 					exclBits[u >>> 6] |= (1L << u);
 				}
 			}
-			long[] outBits = ws.arena.allocLongZeroed(outWords);
 			int csrRows = rel.csrRowCount();
 			int cscRows = needsRev ? rel.cscRowCount() : 0;
 			int srcCard = fSrc.cardinality();
 			int[] curQ = ws.arena.allocInt(srcCard);
 			int curLen = fSrc.toSortedArrayInto(curQ);
 			boolean stFlag = ws.st;
+
+			// Sparse 1-hop fast path (java#109 & java#112): avoid dense bitset zeroing &
+			// full-domain Long.bitCount scan when total outgoing edges << outWords.
+			if ((subop == 0 || subop == 1) && exclBits == null && fd == null && curLen <= 64 && outWords > 16) {
+				if (trySparseWalk1Hop(ws, rel, subop == 1, curQ, curLen, subop == 1 ? cscRows : csrRows, dst, outDom,
+						fastOutCard, outWords)) {
+					return;
+				}
+			}
+
+			long[] outBits = ws.arena.allocLongZeroed(outWords);
 
 			if (subop == 8 || subop == 9) {
 				int inCard = (int) view.domainCards[inDom];
@@ -316,112 +326,32 @@ public final class ImpulsePillar3Ops {
 					}
 				}
 			} else if (subop == 0) {
-				if (rel.edgeIdxWidth == 4 && rel.nodeIdWidth == 4) {
-					var roSeg = rel.csrRowOffsetsSeg;
-					var ctSeg = rel.csrColTargetsSeg;
-					if (exclBits == null) {
-						for (int i = 0; i < curLen; i++) {
-							int u = curQ[i];
-							if (u >= 0 && u < csrRows) {
-								int eStart = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
-								int eEnd = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
-								for (int e = eStart; e < eEnd; e++) {
-									int v = ctSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) e << 2);
-									int wi = v >>> 6;
-									long bit = 1L << v;
-									if ((outBits[wi] & bit) == 0L) {
-										outBits[wi] |= bit;
-									}
-								}
-							}
-						}
+				if (rel.edgeIdxWidth == 4 && exclBits == null) {
+					if (rel.nodeIdWidth == 4) {
+						walkDenseCsrU32(rel.csrRowOffsetsSeg, rel.csrColTargetsSeg, curQ, curLen, csrRows, outBits);
+					} else if (rel.nodeIdWidth == 2) {
+						walkDenseCsrU16(rel.csrRowOffsetsSeg, rel.csrColTargetsSeg, curQ, curLen, csrRows, outBits);
+					} else if (rel.nodeIdWidth == 8) {
+						walkDenseCsrU64(rel.csrRowOffsetsSeg, rel.csrColTargetsSeg, curQ, curLen, csrRows, outBits);
 					} else {
-						for (int i = 0; i < curLen; i++) {
-							int u = curQ[i];
-							if (u >= 0 && u < csrRows) {
-								int eStart = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
-								int eEnd = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
-								for (int e = eStart; e < eEnd; e++) {
-									int v = ctSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) e << 2);
-									int wi = v >>> 6;
-									long bit = 1L << v;
-									if ((outBits[wi] & bit) == 0L && (exclBits[wi] & bit) == 0L) {
-										outBits[wi] |= bit;
-									}
-								}
-							}
-						}
+						walkDenseCsrGeneric(rel, curQ, curLen, csrRows, outBits, null);
 					}
 				} else {
-					for (int i = 0; i < curLen; i++) {
-						int u = curQ[i];
-						if (u >= 0 && u < csrRows) {
-							int eStart = rel.csrRowOffset(u);
-							int eEnd = rel.csrRowOffset(u + 1);
-							for (int e = eStart; e < eEnd; e++) {
-								int v = rel.csrColTarget(e);
-								int wi = v >>> 6;
-								long bit = 1L << v;
-								if ((outBits[wi] & bit) == 0L && (exclBits == null || (exclBits[wi] & bit) == 0L)) {
-									outBits[wi] |= bit;
-								}
-							}
-						}
-					}
+					walkDenseCsrGeneric(rel, curQ, curLen, csrRows, outBits, exclBits);
 				}
 			} else if (subop == 1) {
-				if (rel.edgeIdxWidth == 4 && rel.cooSrcWidth == 4) {
-					var cscRoSeg = rel.cscRowOffsetsSeg;
-					var cscCtSeg = rel.cscColSourcesSeg;
-					if (exclBits == null) {
-						for (int i = 0; i < curLen; i++) {
-							int u = curQ[i];
-							if (u >= 0 && u < cscRows) {
-								int eStart = cscRoSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
-								int eEnd = cscRoSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
-								for (int e = eStart; e < eEnd; e++) {
-									int v = cscCtSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) e << 2);
-									int wi = v >>> 6;
-									long bit = 1L << v;
-									if ((outBits[wi] & bit) == 0L) {
-										outBits[wi] |= bit;
-									}
-								}
-							}
-						}
+				if (rel.edgeIdxWidth == 4 && exclBits == null) {
+					if (rel.cooSrcWidth == 4) {
+						walkDenseCsrU32(rel.cscRowOffsetsSeg, rel.cscColSourcesSeg, curQ, curLen, cscRows, outBits);
+					} else if (rel.cooSrcWidth == 2) {
+						walkDenseCsrU16(rel.cscRowOffsetsSeg, rel.cscColSourcesSeg, curQ, curLen, cscRows, outBits);
+					} else if (rel.cooSrcWidth == 8) {
+						walkDenseCsrU64(rel.cscRowOffsetsSeg, rel.cscColSourcesSeg, curQ, curLen, cscRows, outBits);
 					} else {
-						for (int i = 0; i < curLen; i++) {
-							int u = curQ[i];
-							if (u >= 0 && u < cscRows) {
-								int eStart = cscRoSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
-								int eEnd = cscRoSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
-								for (int e = eStart; e < eEnd; e++) {
-									int v = cscCtSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) e << 2);
-									int wi = v >>> 6;
-									long bit = 1L << v;
-									if ((outBits[wi] & bit) == 0L && (exclBits[wi] & bit) == 0L) {
-										outBits[wi] |= bit;
-									}
-								}
-							}
-						}
+						walkDenseCscGeneric(rel, curQ, curLen, cscRows, outBits, null);
 					}
 				} else {
-					for (int i = 0; i < curLen; i++) {
-						int u = curQ[i];
-						if (u >= 0 && u < cscRows) {
-							int eStart = rel.cscRowOffset(u);
-							int eEnd = rel.cscRowOffset(u + 1);
-							for (int e = eStart; e < eEnd; e++) {
-								int v = rel.cscColSource(e);
-								int wi = v >>> 6;
-								long bit = 1L << v;
-								if ((outBits[wi] & bit) == 0L && (exclBits == null || (exclBits[wi] & bit) == 0L)) {
-									outBits[wi] |= bit;
-								}
-							}
-						}
-					}
+					walkDenseCscGeneric(rel, curQ, curLen, cscRows, outBits, exclBits);
 				}
 			} else if (subop == 2) {
 				for (int i = 0; i < curLen; i++) {
@@ -633,6 +563,229 @@ public final class ImpulsePillar3Ops {
 			return;
 		}
 		ws.status = IMPULSE_VM_ERR_INVALID_OPCODE;
+	}
+
+	private static boolean trySparseWalk1Hop(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, boolean isRev,
+			int[] curQ, int curLen, int maxRows, int dst, int outDom, int fastOutCard, int outWords) {
+		int totalDeg = 0;
+		final int maxSparse = Math.min(256, outWords >>> 3);
+		if (rel.edgeIdxWidth == 4) {
+			MemorySegment roSeg = isRev ? rel.cscRowOffsetsSeg : rel.csrRowOffsetsSeg;
+			for (int i = 0; i < curLen; i++) {
+				int u = curQ[i];
+				if (u >= 0 && u < maxRows) {
+					int eStart = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
+					int eEnd = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
+					totalDeg += (eEnd - eStart);
+					if (totalDeg > maxSparse) {
+						return false;
+					}
+				}
+			}
+		} else {
+			for (int i = 0; i < curLen; i++) {
+				int u = curQ[i];
+				if (u >= 0 && u < maxRows) {
+					int eStart = isRev ? rel.cscRowOffset(u) : rel.csrRowOffset(u);
+					int eEnd = isRev ? rel.cscRowOffset(u + 1) : rel.csrRowOffset(u + 1);
+					totalDeg += (eEnd - eStart);
+					if (totalDeg > maxSparse) {
+						return false;
+					}
+				}
+			}
+		}
+		if (totalDeg == 0) {
+			ws.fRegs[dst].resetEmpty(outDom, fastOutCard);
+			ws.setFInitialized(dst, true);
+			ws.zf = true;
+			ws.pc++;
+			return true;
+		}
+		int[] tmp = ws.arena.allocInt(totalDeg);
+		int n;
+		int colWidth = isRev ? rel.cooSrcWidth : rel.nodeIdWidth;
+		if (rel.edgeIdxWidth == 4) {
+			MemorySegment roSeg = isRev ? rel.cscRowOffsetsSeg : rel.csrRowOffsetsSeg;
+			MemorySegment ctSeg = isRev ? rel.cscColSourcesSeg : rel.csrColTargetsSeg;
+			if (colWidth == 4) {
+				n = gatherSparseU32(roSeg, ctSeg, curQ, curLen, maxRows, fastOutCard, tmp);
+			} else if (colWidth == 2) {
+				n = gatherSparseU16(roSeg, ctSeg, curQ, curLen, maxRows, fastOutCard, tmp);
+			} else {
+				n = gatherSparseU64(roSeg, ctSeg, curQ, curLen, maxRows, fastOutCard, tmp);
+			}
+		} else {
+			n = 0;
+			for (int i = 0; i < curLen; i++) {
+				int u = curQ[i];
+				if (u >= 0 && u < maxRows) {
+					int eStart = isRev ? rel.cscRowOffset(u) : rel.csrRowOffset(u);
+					int eEnd = isRev ? rel.cscRowOffset(u + 1) : rel.csrRowOffset(u + 1);
+					for (int e = eStart; e < eEnd; e++) {
+						int v = isRev ? rel.cscColSource(e) : rel.csrColTarget(e);
+						if (v >= 0 && v < fastOutCard) {
+							tmp[n++] = v;
+						}
+					}
+				}
+			}
+		}
+		if (n > 1) {
+			Arrays.sort(tmp, 0, n);
+			int u = 1;
+			for (int i = 1; i < n; i++) {
+				if (tmp[i] != tmp[u - 1]) {
+					tmp[u++] = tmp[i];
+				}
+			}
+			n = u;
+		}
+		ws.fRegs[dst].initFromValidatedIds(outDom, fastOutCard, tmp, n, ws.geometry, false);
+		ws.setFInitialized(dst, true);
+		ws.zf = (n == 0);
+		ws.pc++;
+		return true;
+	}
+
+	private static int gatherSparseU32(MemorySegment roSeg, MemorySegment ctSeg, int[] curQ, int curLen, int maxRows,
+			int outCard, int[] out) {
+		int n = 0;
+		for (int i = 0; i < curLen; i++) {
+			int u = curQ[i];
+			if (u >= 0 && u < maxRows) {
+				int eStart = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
+				int eEnd = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
+				for (int e = eStart; e < eEnd; e++) {
+					int v = ctSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) e << 2);
+					if (v >= 0 && v < outCard) {
+						out[n++] = v;
+					}
+				}
+			}
+		}
+		return n;
+	}
+
+	private static int gatherSparseU16(MemorySegment roSeg, MemorySegment ctSeg, int[] curQ, int curLen, int maxRows,
+			int outCard, int[] out) {
+		int n = 0;
+		for (int i = 0; i < curLen; i++) {
+			int u = curQ[i];
+			if (u >= 0 && u < maxRows) {
+				int eStart = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
+				int eEnd = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
+				for (int e = eStart; e < eEnd; e++) {
+					int v = Short.toUnsignedInt(ctSeg.get(ValueLayout.JAVA_SHORT_UNALIGNED, (long) e << 1));
+					if (v < outCard) {
+						out[n++] = v;
+					}
+				}
+			}
+		}
+		return n;
+	}
+
+	private static int gatherSparseU64(MemorySegment roSeg, MemorySegment ctSeg, int[] curQ, int curLen, int maxRows,
+			int outCard, int[] out) {
+		int n = 0;
+		for (int i = 0; i < curLen; i++) {
+			int u = curQ[i];
+			if (u >= 0 && u < maxRows) {
+				int eStart = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
+				int eEnd = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
+				for (int e = eStart; e < eEnd; e++) {
+					long v64 = ctSeg.get(ValueLayout.JAVA_LONG_UNALIGNED, (long) e << 3);
+					if (v64 >= 0L && v64 < outCard) {
+						out[n++] = (int) v64;
+					}
+				}
+			}
+		}
+		return n;
+	}
+
+	private static void walkDenseCsrU32(MemorySegment roSeg, MemorySegment ctSeg, int[] curQ, int curLen, int maxRows,
+			long[] outBits) {
+		for (int i = 0; i < curLen; i++) {
+			int u = curQ[i];
+			if (u >= 0 && u < maxRows) {
+				int eStart = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
+				int eEnd = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
+				for (int e = eStart; e < eEnd; e++) {
+					int v = ctSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) e << 2);
+					outBits[v >>> 6] |= (1L << v);
+				}
+			}
+		}
+	}
+
+	private static void walkDenseCsrU16(MemorySegment roSeg, MemorySegment ctSeg, int[] curQ, int curLen, int maxRows,
+			long[] outBits) {
+		for (int i = 0; i < curLen; i++) {
+			int u = curQ[i];
+			if (u >= 0 && u < maxRows) {
+				int eStart = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
+				int eEnd = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
+				for (int e = eStart; e < eEnd; e++) {
+					int v = Short.toUnsignedInt(ctSeg.get(ValueLayout.JAVA_SHORT_UNALIGNED, (long) e << 1));
+					outBits[v >>> 6] |= (1L << v);
+				}
+			}
+		}
+	}
+
+	private static void walkDenseCsrU64(MemorySegment roSeg, MemorySegment ctSeg, int[] curQ, int curLen, int maxRows,
+			long[] outBits) {
+		for (int i = 0; i < curLen; i++) {
+			int u = curQ[i];
+			if (u >= 0 && u < maxRows) {
+				int eStart = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) u << 2);
+				int eEnd = roSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (u + 1) << 2);
+				for (int e = eStart; e < eEnd; e++) {
+					int v = (int) ctSeg.get(ValueLayout.JAVA_LONG_UNALIGNED, (long) e << 3);
+					outBits[v >>> 6] |= (1L << v);
+				}
+			}
+		}
+	}
+
+	private static void walkDenseCsrGeneric(ImpulseSnapshotView.RelView rel, int[] curQ, int curLen, int csrRows,
+			long[] outBits, long[] exclBits) {
+		for (int i = 0; i < curLen; i++) {
+			int u = curQ[i];
+			if (u >= 0 && u < csrRows) {
+				int eStart = rel.csrRowOffset(u);
+				int eEnd = rel.csrRowOffset(u + 1);
+				for (int e = eStart; e < eEnd; e++) {
+					int v = rel.csrColTarget(e);
+					int wi = v >>> 6;
+					long bit = 1L << v;
+					if (exclBits == null || (exclBits[wi] & bit) == 0L) {
+						outBits[wi] |= bit;
+					}
+				}
+			}
+		}
+	}
+
+	private static void walkDenseCscGeneric(ImpulseSnapshotView.RelView rel, int[] curQ, int curLen, int cscRows,
+			long[] outBits, long[] exclBits) {
+		for (int i = 0; i < curLen; i++) {
+			int u = curQ[i];
+			if (u >= 0 && u < cscRows) {
+				int eStart = rel.cscRowOffset(u);
+				int eEnd = rel.cscRowOffset(u + 1);
+				for (int e = eStart; e < eEnd; e++) {
+					int v = rel.cscColSource(e);
+					int wi = v >>> 6;
+					long bit = 1L << v;
+					if (exclBits == null || (exclBits[wi] & bit) == 0L) {
+						outBits[wi] |= bit;
+					}
+				}
+			}
+		}
 	}
 
 	// --- 0x31 OP_WALK_FILTERED ---
@@ -3139,85 +3292,27 @@ public final class ImpulsePillar3Ops {
 			if ((len & 63) != 0)
 				scratchValid[curWords - 1] = (1L << (len & 63)) - 1L;
 			if (base == 6 || base == 7 || base == 10) {
-				double[] scratchF64 = vGather.f64Data;
-				if (base == 7 || base == 10) {
-					for (int i = 0; i < len; i++) {
-						long e64 = idxData[i];
-						if (e64 < 0L || e64 >= colLen) {
-							ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-							return;
-						}
-						double d = seg.get(ValueLayout.JAVA_DOUBLE_UNALIGNED, e64 << 3);
-						if (Double.isNaN(d)) {
-							scratchF64[i] = 0.0;
-							scratchValid[i >>> 6] &= ~(1L << (i & 63));
-						} else {
-							scratchF64[i] = d;
-						}
-					}
-				} else {
-					for (int i = 0; i < len; i++) {
-						long e64 = idxData[i];
-						if (e64 < 0L || e64 >= colLen) {
-							ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-							return;
-						}
-						float f = seg.get(ValueLayout.JAVA_FLOAT_UNALIGNED, e64 << 2);
-						if (Float.isNaN(f)) {
-							scratchF64[i] = 0.0;
-							scratchValid[i >>> 6] &= ~(1L << (i & 63));
-						} else {
-							scratchF64[i] = f;
-						}
-					}
+				boolean ok = (base == 6)
+						? gatherEdgeOffHeapF32(seg, idxData, colLen, len, vGather.f64Data, scratchValid)
+						: gatherEdgeOffHeapF64(seg, idxData, colLen, len, vGather.f64Data, scratchValid);
+				if (!ok) {
+					ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+					return;
 				}
 				vGather.elemTag = ImpulseVector.TAG_F64;
 				vGather.length = len;
 				ws.vVectors[dst] = vGather;
 				return;
 			} else if ((base >= 1 && base <= 4) || base == 8 || base == 9 || base == 21) {
-				long[] scratchI64 = vGather.i64Data;
-				switch (base) {
-					case 1 -> {
-						for (int i = 0; i < len; i++) {
-							long e64 = idxData[i];
-							if (e64 < 0L || e64 >= colLen) {
-								ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-								return;
-							}
-							scratchI64[i] = seg.get(ValueLayout.JAVA_BYTE, e64);
-						}
-					}
-					case 2 -> {
-						for (int i = 0; i < len; i++) {
-							long e64 = idxData[i];
-							if (e64 < 0L || e64 >= colLen) {
-								ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-								return;
-							}
-							scratchI64[i] = seg.get(ValueLayout.JAVA_SHORT_UNALIGNED, e64 << 1);
-						}
-					}
-					case 3 -> {
-						for (int i = 0; i < len; i++) {
-							long e64 = idxData[i];
-							if (e64 < 0L || e64 >= colLen) {
-								ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-								return;
-							}
-							scratchI64[i] = seg.get(ValueLayout.JAVA_INT_UNALIGNED, e64 << 2);
-						}
-					}
-					default -> {
-						for (int i = 0; i < len; i++) {
-							long e64 = idxData[i];
-							if (e64 < 0L || e64 >= colLen) {
-								ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-								return;
-							}
-							scratchI64[i] = seg.get(ValueLayout.JAVA_LONG_UNALIGNED, e64 << 3);
-						}
-					}
+				boolean ok = switch (base) {
+					case 1 -> gatherEdgeOffHeapI8(seg, idxData, colLen, len, vGather.i64Data);
+					case 2 -> gatherEdgeOffHeapI16(seg, idxData, colLen, len, vGather.i64Data);
+					case 3 -> gatherEdgeOffHeapI32(seg, idxData, colLen, len, vGather.i64Data);
+					default -> gatherEdgeOffHeapI64(seg, idxData, colLen, len, vGather.i64Data);
+				};
+				if (!ok) {
+					ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+					return;
 				}
 				vGather.elemTag = (base <= 4 || base == 21) ? ImpulseVector.TAG_I64 : ImpulseVector.TAG_U64;
 				vGather.length = len;
@@ -3287,6 +3382,84 @@ public final class ImpulsePillar3Ops {
 		}
 		vGather.length = len;
 		ws.vVectors[dst] = vGather;
+	}
+
+	private static boolean gatherEdgeOffHeapF64(MemorySegment seg, long[] idxData, int colLen, int len,
+			double[] scratchF64, long[] scratchValid) {
+		for (int i = 0; i < len; i++) {
+			long e64 = idxData[i];
+			if (e64 < 0L || e64 >= colLen)
+				return false;
+			double d = seg.get(ValueLayout.JAVA_DOUBLE_UNALIGNED, e64 << 3);
+			if (Double.isNaN(d)) {
+				scratchF64[i] = 0.0;
+				scratchValid[i >>> 6] &= ~(1L << (i & 63));
+			} else {
+				scratchF64[i] = d;
+			}
+		}
+		return true;
+	}
+
+	private static boolean gatherEdgeOffHeapF32(MemorySegment seg, long[] idxData, int colLen, int len,
+			double[] scratchF64, long[] scratchValid) {
+		for (int i = 0; i < len; i++) {
+			long e64 = idxData[i];
+			if (e64 < 0L || e64 >= colLen)
+				return false;
+			float f = seg.get(ValueLayout.JAVA_FLOAT_UNALIGNED, e64 << 2);
+			if (Float.isNaN(f)) {
+				scratchF64[i] = 0.0;
+				scratchValid[i >>> 6] &= ~(1L << (i & 63));
+			} else {
+				scratchF64[i] = f;
+			}
+		}
+		return true;
+	}
+
+	private static boolean gatherEdgeOffHeapI8(MemorySegment seg, long[] idxData, int colLen, int len,
+			long[] scratchI64) {
+		for (int i = 0; i < len; i++) {
+			long e64 = idxData[i];
+			if (e64 < 0L || e64 >= colLen)
+				return false;
+			scratchI64[i] = seg.get(ValueLayout.JAVA_BYTE, e64);
+		}
+		return true;
+	}
+
+	private static boolean gatherEdgeOffHeapI16(MemorySegment seg, long[] idxData, int colLen, int len,
+			long[] scratchI64) {
+		for (int i = 0; i < len; i++) {
+			long e64 = idxData[i];
+			if (e64 < 0L || e64 >= colLen)
+				return false;
+			scratchI64[i] = seg.get(ValueLayout.JAVA_SHORT_UNALIGNED, e64 << 1);
+		}
+		return true;
+	}
+
+	private static boolean gatherEdgeOffHeapI32(MemorySegment seg, long[] idxData, int colLen, int len,
+			long[] scratchI64) {
+		for (int i = 0; i < len; i++) {
+			long e64 = idxData[i];
+			if (e64 < 0L || e64 >= colLen)
+				return false;
+			scratchI64[i] = seg.get(ValueLayout.JAVA_INT_UNALIGNED, e64 << 2);
+		}
+		return true;
+	}
+
+	private static boolean gatherEdgeOffHeapI64(MemorySegment seg, long[] idxData, int colLen, int len,
+			long[] scratchI64) {
+		for (int i = 0; i < len; i++) {
+			long e64 = idxData[i];
+			if (e64 < 0L || e64 >= colLen)
+				return false;
+			scratchI64[i] = seg.get(ValueLayout.JAVA_LONG_UNALIGNED, e64 << 3);
+		}
+		return true;
 	}
 
 	private static void execMorselGatherAttr(ImpulseWorkspace ws, ImpulseInterpreter.SnapshotBinding bind,
