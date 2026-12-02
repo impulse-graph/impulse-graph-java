@@ -357,8 +357,23 @@ public interface ImpulseGraphSnapshot extends AutoCloseable {
 	}
 
 	/**
-	 * Prepares a parameterized graph query statement for repeated execution.
+	 * Wraps this physical snapshot in a logical
+	 * {@link org.impulsegraph.api.context.GraphContext} for explicit-language query
+	 * execution ({@code impCypher}, {@code impK}, {@code impLog},
+	 * {@code impScheme}).
 	 */
+	default org.impulsegraph.api.context.GraphContext asContext() {
+		return org.impulsegraph.api.context.GraphContext.of(this);
+	}
+
+	/**
+	 * Prepares a parameterized graph query statement for repeated execution.
+	 *
+	 * @deprecated Since 0.11.0. Use {@link org.impulsegraph.api.context.GraphContext}
+	 *             ({@code impCypher}, {@code impK}, {@code impLog},
+	 *             {@code impScheme}) instead.
+	 */
+	@Deprecated(since = "0.11.0")
 	default org.impulsegraph.api.statement.ImpulseStatement prepare(String query) {
 		return org.impulsegraph.api.spi.ImpulseEngineRegistry.getProvider().createStatement(this, query);
 	}

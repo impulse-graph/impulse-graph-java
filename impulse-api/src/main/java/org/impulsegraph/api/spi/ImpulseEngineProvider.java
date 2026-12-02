@@ -49,4 +49,22 @@ public interface ImpulseEngineProvider {
 	default ImpulseGraphSnapshot loadSnapshot(java.nio.file.Path path, java.lang.foreign.Arena arena) {
 		throw new UnsupportedOperationException("Not implemented by this engine provider");
 	}
+
+	/**
+	 * Creates a managed {@link org.impulsegraph.api.context.GraphContext} backed by
+	 * a snapshot loaded from {@code path}.
+	 */
+	default org.impulsegraph.api.context.GraphContext createContext(java.nio.file.Path path,
+			org.impulsegraph.api.context.GraphContextConfig config) {
+		throw new UnsupportedOperationException("Not implemented by this engine provider");
+	}
+
+	/**
+	 * Creates a {@link org.impulsegraph.api.context.GraphContext} wrapping an
+	 * existing {@link ImpulseGraphSnapshot}.
+	 */
+	default org.impulsegraph.api.context.GraphContext createContext(ImpulseGraphSnapshot snapshot, boolean ownsSnapshot,
+			org.impulsegraph.api.context.GraphContextConfig config) {
+		throw new UnsupportedOperationException("Not implemented by this engine provider");
+	}
 }
