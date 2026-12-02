@@ -26,12 +26,12 @@ It acts as the **"Apache Arrow for Graph Analytics"** on the JVM, pairing an imm
 | Module | Scope & Role | Dependencies |
 | :--- | :--- | :--- |
 | **`impulse-spec`** | Binary snapshot layout constants (Page 0, 128-byte hardware alignment, Section 2 string offsets). | **0** |
-| **`impulse-api`** | High-level contracts: `ImpulseGraphSnapshot`, `DomainView`, `Traversal`, `ImpulseStatement`, `RowReader`. | **0** |
+| **`impulse-api`** | High-level contracts: `ImpulseGraphSnapshot`, `GraphContext`, `GraphSession`, `QueryParams`, `QueryResult`, `DomainView`, `Traversal`, `RowReader`. | **0** |
 | **`impulse-storage`** | Off-heap snapshot loader (`BinarySnapshotLoader`), `GraphSnapshot`, `RelationSnapshot`, CSR/CSC/COO accessors. | **0** |
-| **`impulse-vm`** | Register VM (`R0`..`R63`), Java Vector API AVX-512 SIMD handlers (`VmHandlers`), `MethodHandle` JIT combinators, and Statement runner. | **0** |
-| **`impulse-compiler`** | ImpScheme S-Expression AST, CEL optimizer, openCypher lowering, 7-stage optimization passes, `impOps` bytecode emitter. | **0** |
+| **`impulse-vm`** | Register VM (`R0`..`R15`, `F0`..`F15`, `V0`..`V15`), `GraphContextImpl` (lock-free proc cache, `Semaphore` workspace bulkhead, blue/green `swap`), `MethodHandle` JIT combinators. | **0** |
+| **`impulse-compiler`** | ImpScheme v0.11 SSA IR, CEL optimizer, openCypher / ImpK / ImpLog compilers, `ImpulseQueryCompiler` SPI provider, `.impb` v11 bytecode emitter. | **0** |
 | **`impulse-builder`** | Streaming snapshot builder (`SnapshotBuilder`), single-pass S3/disk serialization, topology sorting, and chunk iterators. | **0** |
-| **`impulse-kotlin`** | Idiomatic Kotlin 2.1 DSL, coroutine `executeAsync` / `awaitDrainedAsync`, `@JvmInline value class NodeId`, and operator overloads. | Kotlin stdlib + coroutines |
+| **`impulse-kotlin`** | Idiomatic Kotlin 2.1 DSL (`ImpulseContexts.withContext`, `impCypher`/`impK`/`impLog`/`impScheme`, `withSession`, `QueryParamsDsl`, Coroutines `Async` helpers). Depends only on `impulse-api`. | Kotlin stdlib + coroutines |
 | **`impulse-scala`** | Scala 3 type-safe query DSL, receiver-less `using` forwarders (`ImpulseDsl`), `RelationName` / `DomainName` opaques, and `Future` async helpers. | Scala 3 library |
 | **`impulse-clojure`** | Clojure / Scheme Lisp functional traversal wrappers (`org.impulsegraph.core`) and `with-arena` / `with-snapshot` macros. | Clojure |
 | **`samples`** | Executable Java sample applications and walkthroughs (excluded from publish/release). | **0** (Internal) |
@@ -129,24 +129,52 @@ Set<String> recent = userDomain.fromKey("usr_alice")
     .toKeySet();
 ```
 
-### 4. Parameterized Prepared Statements (`ImpulseStatement`)
-```java
-import org.impulsegraph.api.statement.ImpulseStatement;
-import org.impulsegraph.api.statement.RowReader;
+### 4. Auto-Cached Explicit-Language Queries (`GraphContext`)
 
-// Parameterized traversal statement with automatic set deduplication
-try (ImpulseStatement stmt = snap.prepare("FROM User WHERE id = $id -> out('knows')")) {
-    stmt.bindNode("$id", 0);
-    try (RowReader rows = stmt.execute()) {
-        while (rows.next()) {
-            System.out.println("Friend Node ID: " + rows.getNodeId(0));
-        }
+`GraphContext` separates the **logical query catalog** (thread-safe and virtual-thread-safe, with a lock-free bounded proc cache, `Semaphore`-guarded workspace pool, and blue/green `swap(...)`) from the **physical `.imps` file** (`ImpulseGraphSnapshot`). Language selection is explicit — no heuristic parsing:
+
+```java
+import org.impulsegraph.api.Decimal64;
+import org.impulsegraph.api.context.GraphContext;
+import org.impulsegraph.api.context.GraphSession;
+import org.impulsegraph.api.context.QueryParams;
+import org.impulsegraph.api.context.QueryResult;
+import java.nio.file.Path;
+
+try (GraphContext ctx = GraphContext.open(Path.of("datasets/social.imps"))) {
+    // 1. openCypher (auto-cached in proc cache on first run)
+    QueryResult reached = ctx.impCypher(
+        "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b",
+        QueryParams.builder().bindNode("seed", 0L).build()
+    );
+    System.out.println("Reached nodes: " + reached.count());
+
+    // 2. ImpK DECIMAL(P, S) columnar reduction
+    QueryResult total = ctx.impK("""
+        bal : DECIMAL(10, 2) = load("User", "balance");
+        total = sum(bal);
+        """);
+    System.out.println("Total balance: " + total.toDecimal64().toBigDecimal());
+
+    // 3. Epoch-pinned multi-step frontier workflow (safe across concurrent blue/green swaps)
+    try (GraphSession session = ctx.openSession()) {
+        var hop1 = session.impCypher(
+            "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b",
+            QueryParams.builder().bindNode("seed", 0L).build()
+        ).toFrontier();
+        var hop2 = session.impCypher(
+            "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b",
+            QueryParams.builder().bindFrontier("seed", hop1).build()
+        );
     }
+
+    // 4. Blue/green atomic swap (EAGER_STRICT default recompiles pinned plans before cutover)
+    ctx.swap(Path.of("datasets/social_v2.imps"));
 }
 ```
 
 > [!NOTE]
-> For declarative openCypher pattern matching (`MATCH ... WHERE ... RETURN ...`), the `impulse-compiler` module provides `CypherCompiler`, which parses openCypher queries into ImpScheme AST for the 7-stage optimizer pipeline. See the [openCypher Dialect Reference](docs/OPENCYPHER_REFERENCE.md) for details.
+> `GraphContext` supports `impCypher(...)`, `impK(...)`, `impLog(...)`, and `impScheme(...)` via the `ServiceLoader`-discovered `ImpulseQueryCompiler` SPI (`impulse-compiler` on the runtime classpath). `ImpulseGraphSnapshot.prepare(String)` is deprecated as of `0.11.0`. See [docs/query-context.md](docs/query-context.md) and [docs/OPENCYPHER_REFERENCE.md](docs/OPENCYPHER_REFERENCE.md).
 
 ---
 

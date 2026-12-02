@@ -215,7 +215,7 @@ public final class ImpulseImpbContainer {
 	private static List<ConstPoolEntry> decodeConstPool(byte[] bytes, int baseOff, int len) {
 		if (len < 8)
 			throw new IllegalArgumentException("Truncated const_pool header");
-		ByteBuffer buf = ByteBuffer.wrap(bytes, baseOff, len).order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer buf = ByteBuffer.wrap(bytes, baseOff, len).slice().order(ByteOrder.LITTLE_ENDIAN);
 		int count = buf.getInt();
 		int reserved = buf.getInt();
 		if (reserved != 0)

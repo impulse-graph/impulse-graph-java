@@ -51,8 +51,10 @@ public final class ImpulseFrontier {
 	public long[] pageBits;
 	public int dirtyPageCount;
 
-	// Tier 2: dense bitset words (sized once to maxDomainCard)
-	public final long[] denseWords;
+	// Tier 2: dense bitset words (lazily allocated on first Tier-2 promotion,
+	// then reused across queries with zero steady-state allocation)
+	public final int maxWords;
+	public long[] denseWords;
 	public int denseWordCount;
 
 	// Multi-lane payload (used by LOAD_PARAM.frontier multilane & Pillar 5)
@@ -64,10 +66,19 @@ public final class ImpulseFrontier {
 	public int mlCount;
 
 	public ImpulseFrontier(int maxDomainCard) {
-		int maxWords = Math.max(1, (maxDomainCard + 63) >>> 6);
-		this.denseWords = new long[maxWords];
+		this.maxWords = Math.max(1, (maxDomainCard + 63) >>> 6);
+		this.denseWords = null;
 		this.tier = TIER_EMPTY;
 		this.cachedCard = 0;
+	}
+
+	/** Lazily allocates (grow-once, reuse-forever) the Tier-2 dense bitset backing array. */
+	public long[] ensureDenseWords(int minWords) {
+		int need = Math.max(maxWords, minWords);
+		if (denseWords == null || denseWords.length < need) {
+			denseWords = new long[need];
+		}
+		return denseWords;
 	}
 
 	/** O(1) reset to empty frontier on a target domain (zero array zeroing). */
@@ -129,12 +140,11 @@ public final class ImpulseFrontier {
 			tier = TIER0_INLINE;
 			cachedCard = c;
 		} else {
-			if (denseWords.length >= denseWordCount) {
-				Arrays.fill(denseWords, 0, denseWordCount, 0L);
-				for (int i = 0; i < c; i++) {
-					int u = sortedUniqueIds[i];
-					denseWords[u >>> 6] |= (1L << u);
-				}
+			long[] dw = ensureDenseWords(denseWordCount);
+			Arrays.fill(dw, 0, denseWordCount, 0L);
+			for (int i = 0; i < c; i++) {
+				int u = sortedUniqueIds[i];
+				dw[u >>> 6] |= (1L << u);
 			}
 			if (targetTier == TIER1_PAGED) {
 				tier = TIER1_PAGED;
@@ -170,9 +180,8 @@ public final class ImpulseFrontier {
 			tier = TIER0_INLINE;
 			cachedCard = p;
 		} else {
-			if (denseWords.length >= wordCount) {
-				System.arraycopy(bits, 0, denseWords, 0, wordCount);
-			}
+			long[] dw = ensureDenseWords(wordCount);
+			System.arraycopy(bits, 0, dw, 0, wordCount);
 			if (targetTier == TIER1_PAGED) {
 				tier = TIER1_PAGED;
 				dirtyPageCount = -1;
@@ -290,10 +299,11 @@ public final class ImpulseFrontier {
 
 	private void promoteFromTier0() {
 		if (domainCard <= (1 << PAGE_SHIFT) || (long) (TIER0_MAX + 1) * TIER2_DENOM >= domainCard) {
-			Arrays.fill(denseWords, 0, denseWordCount, 0L);
+			long[] dw = ensureDenseWords(denseWordCount);
+			Arrays.fill(dw, 0, denseWordCount, 0L);
 			for (int i = 0; i < inlineCount; i++) {
 				int u = inlineIds[i];
-				denseWords[u >>> 6] |= (1L << u);
+				dw[u >>> 6] |= (1L << u);
 			}
 			tier = TIER2_DENSE;
 			cachedCard = inlineCount;
@@ -351,13 +361,14 @@ public final class ImpulseFrontier {
 			tier = TIER2_DENSE;
 			return;
 		}
-		Arrays.fill(denseWords, 0, denseWordCount, 0L);
+		long[] dw = ensureDenseWords(denseWordCount);
+		Arrays.fill(dw, 0, denseWordCount, 0L);
 		for (int s = 0; s < dirtyPageCount; s++) {
 			int dstBase = dirtyPageIds[s] << 6;
 			int srcBase = s << 6;
 			int copyLen = Math.min(PAGE_WORDS, denseWordCount - dstBase);
 			if (copyLen > 0) {
-				System.arraycopy(pageBits, srcBase, denseWords, dstBase, copyLen);
+				System.arraycopy(pageBits, srcBase, dw, dstBase, copyLen);
 			}
 		}
 		tier = TIER2_DENSE;
@@ -453,7 +464,8 @@ public final class ImpulseFrontier {
 		} else if (src.tier == TIER1_PAGED) {
 			if (src.dirtyPageCount < 0) {
 				this.dirtyPageCount = -1;
-				System.arraycopy(src.denseWords, 0, this.denseWords, 0, src.denseWordCount);
+				long[] dw = ensureDenseWords(src.denseWordCount);
+				System.arraycopy(src.denseWords, 0, dw, 0, src.denseWordCount);
 			} else {
 				bumpPageEpoch();
 				for (int s = 0; s < src.dirtyPageCount; s++) {
@@ -463,7 +475,8 @@ public final class ImpulseFrontier {
 				}
 			}
 		} else if (src.tier == TIER2_DENSE) {
-			System.arraycopy(src.denseWords, 0, this.denseWords, 0, src.denseWordCount);
+			long[] dw = ensureDenseWords(src.denseWordCount);
+			System.arraycopy(src.denseWords, 0, dw, 0, src.denseWordCount);
 		}
 	}
 

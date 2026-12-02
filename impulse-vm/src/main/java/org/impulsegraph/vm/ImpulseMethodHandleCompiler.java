@@ -673,13 +673,35 @@ public final class ImpulseMethodHandleCompiler {
 	}
 
 	private static void morselB2f(int dst, int s1, ImpulseWorkspace ws, int len) {
-		System.arraycopy(ws.vBool[s1], 0, ws.fRegs[dst].denseWords, 0, (len + 63) >>> 6);
+		int words = (len + 63) >>> 6;
+		System.arraycopy(ws.vBool[s1], 0, ws.fRegs[dst].ensureDenseWords(words), 0, words);
 	}
 
 	private static void morselCommitFrontier(int dst, int s1, int s3, boolean masked, ImpulseWorkspace ws, int len) {
-		long[] maskWords = ws.fRegs[masked ? s3 : 8].denseWords;
 		int[] tgtIds = ws.vU32[s1];
 		ImpulseFrontier fDst = ws.fRegs[dst];
+		if (!masked) {
+			long[] maskWords = ws.fRegs[8].denseWords;
+			if (maskWords == null) {
+				for (int i = 0; i < len; i++) {
+					fDst.add(tgtIds[i]);
+				}
+				return;
+			}
+			int words = (len + 63) >>> 6;
+			for (int wi = 0; wi < words; wi++) {
+				long bits = maskWords[wi];
+				while (bits != 0L) {
+					fDst.add(tgtIds[(wi << 6) + Long.numberOfTrailingZeros(bits)]);
+					bits &= (bits - 1L);
+				}
+			}
+			return;
+		}
+		long[] maskWords = ws.fRegs[s3].denseWords;
+		if (maskWords == null) {
+			return;
+		}
 		int words = (len + 63) >>> 6;
 		for (int wi = 0; wi < words; wi++) {
 			long bits = maskWords[wi];
@@ -692,10 +714,32 @@ public final class ImpulseMethodHandleCompiler {
 
 	private static void morselCommitScatterAdd(int dst, int s1, int s2, int s3, boolean masked, ImpulseWorkspace ws,
 			int len) {
-		long[] maskWords = ws.fRegs[masked ? s3 : 8].denseWords;
 		int[] tgtIds = ws.vU32[s1];
 		double[] vals = ws.vF64[s2];
 		double[] outVec = ws.vF64[dst];
+		if (!masked) {
+			long[] maskWords = ws.fRegs[8].denseWords;
+			if (maskWords == null) {
+				for (int i = 0; i < len; i++) {
+					outVec[tgtIds[i]] += vals[i];
+				}
+				return;
+			}
+			int words = (len + 63) >>> 6;
+			for (int wi = 0; wi < words; wi++) {
+				long bits = maskWords[wi];
+				while (bits != 0L) {
+					int lane = (wi << 6) + Long.numberOfTrailingZeros(bits);
+					outVec[tgtIds[lane]] += vals[lane];
+					bits &= (bits - 1L);
+				}
+			}
+			return;
+		}
+		long[] maskWords = ws.fRegs[s3].denseWords;
+		if (maskWords == null) {
+			return;
+		}
 		int words = (len + 63) >>> 6;
 		for (int wi = 0; wi < words; wi++) {
 			long bits = maskWords[wi];
