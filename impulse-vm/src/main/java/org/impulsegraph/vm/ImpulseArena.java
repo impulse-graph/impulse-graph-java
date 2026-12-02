@@ -306,7 +306,7 @@ public final class ImpulseArena {
 		}
 		ImpulseFrontier f = frontierPool[idx];
 		int needWords = Math.max(1, (domCard + 63) >>> 6);
-		if (f == null || f.denseWords.length < needWords) {
+		if (f == null || f.maxWords < needWords) {
 			f = new ImpulseFrontier(Math.max(domCard, 64));
 			frontierPool[idx] = f;
 		}

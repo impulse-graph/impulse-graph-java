@@ -69,25 +69,39 @@ Set<Long> network = userDomain.fromKey("usr_alice")
     .toSet();
 ```
 
-### Modality 2: Parameterized Prepared Statements (`ImpulseStatement` & `RowReader`)
-Best for server request handlers executing repeated parameterized traversals or openCypher queries:
+### Modality 2: Logical Query Context (`GraphContext` & `GraphSession`)
+Primary API for concurrent server workloads (platform threads and virtual threads) executing explicit-language queries (`impCypher`, `impK`, `impLog`, `impScheme`) with an automatic lock-free proc cache, `Semaphore`-guarded workspace bulkhead, and blue/green `swap(...)`:
 
 ```java
-import org.impulsegraph.api.statement.ImpulseStatement;
-import org.impulsegraph.api.statement.RowReader;
+import org.impulsegraph.api.Decimal64;
+import org.impulsegraph.api.context.GraphContext;
+import org.impulsegraph.api.context.GraphSession;
+import org.impulsegraph.api.context.QueryLanguage;
+import org.impulsegraph.api.context.QueryParams;
+import org.impulsegraph.api.context.QueryResult;
+import java.nio.file.Path;
 
-// Prepare statement from snapshot
-try (ImpulseStatement stmt = snapshot.prepare("FROM User -> out('FOLLOWS')")) {
-    stmt.bindNode("id", aliceNodeId);
+try (GraphContext ctx = GraphContext.open(Path.of("datasets/social.imps"))) {
+    String q = "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b";
+    ctx.pin(QueryLanguage.IMP_CYPHER, q);
 
-    // Execute with zero-copy flyweight RowReader cursor
-    try (RowReader rows = stmt.execute()) {
-        while (rows.next()) {
-            long targetId = rows.getNodeId(0);
-        }
+    // Single-shot auto-cached execution (materialized QueryResult; safe across virtual threads)
+    QueryResult res = ctx.impCypher(q, QueryParams.builder().bindNode("seed", 0L).build());
+    long count = res.count();
+
+    // Epoch-pinned multi-step session for passing dense IDs / FrontierHandles safely across swaps
+    try (GraphSession session = ctx.openSession()) {
+        var f1 = session.impCypher(q, QueryParams.builder().bindNode("seed", 0L).build()).toFrontier();
+        var f2 = session.impCypher(q, QueryParams.builder().bindFrontier("seed", f1).build());
     }
+
+    // Blue/green atomic swap (EAGER_STRICT default: recompiles pinned plans before cutover)
+    ctx.swap(Path.of("datasets/social_v2.imps"));
 }
 ```
+
+> [!NOTE]
+> `ImpulseGraphSnapshot.prepare(String)` and `ImpulseStatement` are deprecated as of `0.11.0` in favor of `GraphContext`. Passing a `FrontierHandle` from an older epoch generation into a swapped `GraphContext` fails fast with `StaleEpochException`.
 
 ### Modality 3: Decoupled AST Query Pipelines (`ImpulseGraphQuery<R>` & `ImpulseQueryBuilder<R>`)
 Best for pre-building immutable query ASTs that can execute across multiple snapshot instances or survive blue/green snapshot swaps:
