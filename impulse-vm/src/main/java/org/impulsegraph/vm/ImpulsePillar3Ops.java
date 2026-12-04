@@ -989,9 +989,23 @@ public final class ImpulsePillar3Ops {
 			return;
 		ImpulseSnapshotView view = bind.view;
 
-		boolean isRev = (subop == 1 || subop == 3);
+		boolean isFixpoint = (subop >= 9 && subop <= 12);
+		boolean isDag = (subop >= 13 && subop <= 15);
+		boolean isRev = (subop == 1 || subop == 3 || subop == 10 || subop == 12);
 		int inDom = isRev ? rel.tgtDom : rel.srcDom;
 		int outDom = isRev ? rel.srcDom : rel.tgtDom;
+		if (!isRev && !rel.hasCsrSegments()) {
+			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+			return;
+		}
+		if (isRev && !rel.hasCscSegments()) {
+			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+			return;
+		}
+		if ((isFixpoint || isDag) && rel.srcDom != rel.tgtDom) {
+			ws.status = IMPULSE_VM_ERR_DOMAIN_MISMATCH;
+			return;
+		}
 		if (fSrc.domainId != inDom) {
 			ws.status = IMPULSE_VM_ERR_DOMAIN_MISMATCH;
 			return;
@@ -1094,6 +1108,268 @@ public final class ImpulsePillar3Ops {
 				if (ok)
 					rhsSnap[i] = (rv.elemTag == ImpulseVector.TAG_F64) ? rv.f64Data[i] : (double) rv.i64Data[i];
 			}
+		}
+
+		if (isFixpoint) {
+			boolean isMin = (subop == 9 || subop == 10);
+			double[] out = ws.arena.allocDoubleZeroed(nOut);
+			long[] outValid = ws.arena.allocLongZeroed(outWords);
+			if (scalarRhs) {
+				if (scalarValid) {
+					for (int i = 0; i < nOut; i++) {
+						out[i] = scalarVal;
+						outValid[i >>> 6] |= (1L << (i & 63));
+					}
+				}
+			} else {
+				for (int i = 0; i < nOut; i++) {
+					if (rhsSnapValid[i]) {
+						out[i] = rhsSnap[i];
+						outValid[i >>> 6] |= (1L << (i & 63));
+					}
+				}
+			}
+
+			int[] fCur = ws.arena.allocInt(Math.max(1, nOut));
+			int[] fNext = ws.arena.allocInt(Math.max(1, nOut));
+			double[] deltaVal = ws.arena.allocDouble(Math.max(1, nOut));
+			long[] inNext = ws.arena.allocLongZeroed(outWords);
+
+			int fCurLen = 0;
+			for (int i = 0; i < srcLen; i++) {
+				int u = srcIds[i];
+				if (u >= 0 && u < nOut && (((outValid[u >>> 6] >>> (u & 63)) & 1L) != 0L) && !Double.isNaN(out[u])) {
+					fCur[fCurLen++] = u;
+				}
+			}
+
+			long totalUpdates = 0L;
+			int iters = 0;
+			while (fCurLen > 0) {
+				if (++iters > nOut) {
+					ws.status = IMPULSE_VM_ERR_GAS_EXHAUSTED;
+					return;
+				}
+				int fNextLen = 0;
+				if (!isRev) {
+					for (int i = 0; i < fCurLen; i++) {
+						int u = fCur[i];
+						double du = out[u];
+						int s = rel.csrRowOffset(u), end = rel.csrRowOffset(u + 1);
+						for (int e = s; e < end; e++) {
+							int v = rel.csrColTarget(e);
+							if (v < 0 || v >= nOut || (tgtMask != null && !tgtMask.contains(v)))
+								continue;
+							if (weightCol != null && (e < 0 || e >= weightCol.length || !weightCol.isValidAt(e)))
+								continue;
+							double w = (weightCol == null)
+									? 1.0
+									: (weightCol.elemTag == ImpulseVector.TAG_F64
+											? weightCol.f64Data[e]
+											: (double) weightCol.i64Data[e]);
+							double cand = du + w;
+							if (Double.isNaN(cand))
+								continue;
+							int wi = v >>> 6;
+							long bit = 1L << (v & 63);
+							boolean has = (outValid[wi] & bit) != 0L;
+							boolean improves = !has || Double.isNaN(out[v])
+									|| (isMin ? (cand < out[v]) : (cand > out[v]));
+							if (improves) {
+								if ((inNext[wi] & bit) == 0L) {
+									inNext[wi] |= bit;
+									deltaVal[v] = cand;
+									fNext[fNextLen++] = v;
+								} else {
+									deltaVal[v] = isMin ? ieeeMinF64(deltaVal[v], cand) : ieeeMaxF64(deltaVal[v], cand);
+								}
+							}
+						}
+					}
+				} else {
+					for (int i = 0; i < fCurLen; i++) {
+						int v = fCur[i];
+						double dv = out[v];
+						int s = rel.cscRowOffset(v), end = rel.cscRowOffset(v + 1);
+						for (int p = s; p < end; p++) {
+							int u = rel.cscColSource(p);
+							if (u < 0 || u >= nOut || (tgtMask != null && !tgtMask.contains(u)))
+								continue;
+							int e = rel.cscEdgeId(p);
+							if (weightCol != null && (e < 0 || e >= weightCol.length || !weightCol.isValidAt(e)))
+								continue;
+							double w = (weightCol == null)
+									? 1.0
+									: (weightCol.elemTag == ImpulseVector.TAG_F64
+											? weightCol.f64Data[e]
+											: (double) weightCol.i64Data[e]);
+							double cand = dv + w;
+							if (Double.isNaN(cand))
+								continue;
+							int wi = u >>> 6;
+							long bit = 1L << (u & 63);
+							boolean has = (outValid[wi] & bit) != 0L;
+							boolean improves = !has || Double.isNaN(out[u])
+									|| (isMin ? (cand < out[u]) : (cand > out[u]));
+							if (improves) {
+								if ((inNext[wi] & bit) == 0L) {
+									inNext[wi] |= bit;
+									deltaVal[u] = cand;
+									fNext[fNextLen++] = u;
+								} else {
+									deltaVal[u] = isMin ? ieeeMinF64(deltaVal[u], cand) : ieeeMaxF64(deltaVal[u], cand);
+								}
+							}
+						}
+					}
+				}
+				totalUpdates += fNextLen;
+				for (int i = 0; i < fNextLen; i++) {
+					int v = fNext[i];
+					int wi = v >>> 6;
+					long bit = 1L << (v & 63);
+					inNext[wi] &= ~bit;
+					out[v] = deltaVal[v];
+					outValid[wi] |= bit;
+				}
+				int[] tmp = fCur;
+				fCur = fNext;
+				fNext = tmp;
+				fCurLen = fNextLen;
+			}
+
+			ws.vVectors[dst] = ws.arena.allocF64(out, nOut, outValid);
+			ws.zf = (totalUpdates == 0L);
+			ws.pc++;
+			return;
+		}
+
+		if (isDag) {
+			boolean isDagRev = (subop == 14);
+			boolean isMin = (subop == 13 || subop == 14);
+			double[] out = ws.arena.allocDoubleZeroed(nOut);
+			long[] outValid = ws.arena.allocLongZeroed(outWords);
+			if (scalarRhs) {
+				if (scalarValid) {
+					for (int i = 0; i < nOut; i++) {
+						out[i] = scalarVal;
+						outValid[i >>> 6] |= (1L << (i & 63));
+					}
+				}
+			} else {
+				for (int i = 0; i < nOut; i++) {
+					if (rhsSnapValid[i]) {
+						out[i] = rhsSnap[i];
+						outValid[i >>> 6] |= (1L << (i & 63));
+					}
+				}
+			}
+
+			long[] active = ws.arena.allocLongZeroed(outWords);
+			for (int i = 0; i < srcLen; i++) {
+				int u = srcIds[i];
+				if (u >= 0 && u < nOut) {
+					active[u >>> 6] |= (1L << (u & 63));
+				}
+			}
+
+			long totalUpdates = 0L;
+			if (!isDagRev) {
+				for (int u = 0; u < nOut; u++) {
+					int ui = u >>> 6;
+					long ubit = 1L << (u & 63);
+					if (((active[ui] & outValid[ui]) & ubit) == 0L)
+						continue;
+					double du = out[u];
+					if (Double.isNaN(du))
+						continue;
+					int s = rel.csrRowOffset(u), end = rel.csrRowOffset(u + 1);
+					for (int e = s; e < end; e++) {
+						int v = rel.csrColTarget(e);
+						if (v <= u) {
+							ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+							return;
+						}
+						if (v >= nOut || (tgtMask != null && !tgtMask.contains(v)))
+							continue;
+						if (weightCol != null && (e < 0 || e >= weightCol.length || !weightCol.isValidAt(e)))
+							continue;
+						double w = (weightCol == null)
+								? 1.0
+								: (weightCol.elemTag == ImpulseVector.TAG_F64
+										? weightCol.f64Data[e]
+										: (double) weightCol.i64Data[e]);
+						double cand = du + w;
+						if (Double.isNaN(cand))
+							continue;
+						int vi = v >>> 6;
+						long vbit = 1L << (v & 63);
+						boolean has = (outValid[vi] & vbit) != 0L;
+						boolean improves = !has || Double.isNaN(out[v])
+								|| (isMin ? (cand < out[v]) : (cand > out[v]));
+						if (improves) {
+							out[v] = cand;
+							outValid[vi] |= vbit;
+							active[vi] |= vbit;
+							totalUpdates++;
+						}
+					}
+				}
+			} else {
+				for (int u = nOut - 1; u >= 0; u--) {
+					int s = rel.csrRowOffset(u), end = rel.csrRowOffset(u + 1);
+					boolean hasBest = false;
+					double bestU = 0.0;
+					for (int e = s; e < end; e++) {
+						int v = rel.csrColTarget(e);
+						if (v <= u) {
+							ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+							return;
+						}
+						if (v >= nOut)
+							continue;
+						int vi = v >>> 6;
+						long vbit = 1L << (v & 63);
+						if (((active[vi] & outValid[vi]) & vbit) == 0L)
+							continue;
+						double dv = out[v];
+						if (Double.isNaN(dv))
+							continue;
+						if (weightCol != null && (e < 0 || e >= weightCol.length || !weightCol.isValidAt(e)))
+							continue;
+						double w = (weightCol == null)
+								? 1.0
+								: (weightCol.elemTag == ImpulseVector.TAG_F64
+										? weightCol.f64Data[e]
+										: (double) weightCol.i64Data[e]);
+						double cand = dv + w;
+						if (Double.isNaN(cand))
+							continue;
+						if (!hasBest) {
+							bestU = cand;
+							hasBest = true;
+						} else {
+							bestU = ieeeMinF64(bestU, cand);
+						}
+					}
+					if (hasBest && (tgtMask == null || tgtMask.contains(u))) {
+						int ui = u >>> 6;
+						long ubit = 1L << (u & 63);
+						boolean has = (outValid[ui] & ubit) != 0L;
+						if (!has || Double.isNaN(out[u]) || bestU < out[u]) {
+							out[u] = bestU;
+							outValid[ui] |= ubit;
+							active[ui] |= ubit;
+							totalUpdates++;
+						}
+					}
+				}
+			}
+
+			ws.vVectors[dst] = ws.arena.allocF64(out, nOut, outValid);
+			ws.zf = (totalUpdates == 0L);
+			ws.pc++;
+			return;
 		}
 
 		if (subop == 8) { // .fwd_argmin_plus
