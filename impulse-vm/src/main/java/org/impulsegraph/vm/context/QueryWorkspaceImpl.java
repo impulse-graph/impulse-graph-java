@@ -4,7 +4,8 @@ import org.impulsegraph.api.context.QueryWorkspace;
 import org.impulsegraph.vm.ImpulseWorkspace;
 
 /**
- * Caller-owned {@link QueryWorkspace} wrapper around an {@link ImpulseWorkspace}.
+ * Caller-owned {@link QueryWorkspace} wrapper around an
+ * {@link ImpulseWorkspace}.
  */
 final class QueryWorkspaceImpl implements QueryWorkspace {
 

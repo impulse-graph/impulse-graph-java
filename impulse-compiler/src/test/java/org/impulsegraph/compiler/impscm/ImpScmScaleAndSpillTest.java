@@ -22,12 +22,12 @@ import static org.impulsegraph.vm.ImpulseIsaTables.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * TDD scale and register-spilling suite mirroring the C++ 10..1000 stress harness:
- * - N=1000 flat walk chains, vector chains, scalar constant chains
- * - N=1000 tail-position nested-let shadowing depth
- * - Up to 30 simultaneously live frontiers (F0..F15 + 16 spill slots)
- * - Up to 30 simultaneously live vectors (V0..V15 + 16 spill slots)
- * - Exact ImpulseMemoryPlanner accounting for OP_SPILL slots and code bytes
+ * TDD scale and register-spilling suite mirroring the C++ 10..1000 stress
+ * harness: - N=1000 flat walk chains, vector chains, scalar constant chains -
+ * N=1000 tail-position nested-let shadowing depth - Up to 30 simultaneously
+ * live frontiers (F0..F15 + 16 spill slots) - Up to 30 simultaneously live
+ * vectors (V0..V15 + 16 spill slots) - Exact ImpulseMemoryPlanner accounting
+ * for OP_SPILL slots and code bytes
  */
 class ImpScmScaleAndSpillTest {
 
@@ -42,11 +42,9 @@ class ImpScmScaleAndSpillTest {
 			rowOff[n] = n;
 			RelationSnapshot rel = new RelationSnapshot(arena, n, n, rowOff, colTgt);
 			GraphSnapshot raw = new GraphSnapshot(arena, Map.of("NEXT", rel));
-			byte[] bytes = new DefaultSnapshotBuilder()
-					.withVersion((short) 11)
-					.withDomain(0, "Node", (byte) 0x03, n)
-					.build(new BinarySnapshotLoader.DefaultLoadedSnapshot(
-							0x494D5053, (short) 11, raw, Map.of(), Map.of(), Map.of(), Map.of()));
+			byte[] bytes = new DefaultSnapshotBuilder().withVersion((short) 11).withDomain(0, "Node", (byte) 0x03, n)
+					.build(new BinarySnapshotLoader.DefaultLoadedSnapshot(0x494D5053, (short) 11, raw, Map.of(),
+							Map.of(), Map.of(), Map.of()));
 			Path path = dir.resolve("cycle_" + n + ".imps");
 			Files.write(path, bytes);
 			return path;
@@ -236,10 +234,8 @@ class ImpScmScaleAndSpillTest {
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 
 			long[] smallNoSpill = new long[]{0L}; // OP_HALT
-			long[] withSpill = new long[]{
-					(long) OP_SPILL | (2L << 8) | (15L << 32), // OP_SPILL.v slot=15
-					0L
-			};
+			long[] withSpill = new long[]{(long) OP_SPILL | (2L << 8) | (15L << 32), // OP_SPILL.v slot=15
+					0L};
 			long[] largeCode = new long[10_000]; // 80 KB of code words
 
 			var pSmall = ImpulseMemoryPlanner.plan(smallNoSpill, view);

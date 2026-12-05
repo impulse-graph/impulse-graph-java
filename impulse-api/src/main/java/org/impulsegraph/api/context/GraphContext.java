@@ -18,9 +18,11 @@ import java.util.Set;
  * <p>
  * Owns:
  * <ul>
- *   <li>Active snapshot epoch &amp; blue/green atomic swap manager</li>
- *   <li>Lock-free bounded MSSQL-style proc/plan cache (pinned + ad-hoc plans)</li>
- *   <li>Bounded {@code Semaphore}-guarded VM workspace pool (plus optional caller-owned {@link QueryWorkspace})</li>
+ * <li>Active snapshot epoch &amp; blue/green atomic swap manager</li>
+ * <li>Lock-free bounded MSSQL-style proc/plan cache (pinned + ad-hoc
+ * plans)</li>
+ * <li>Bounded {@code Semaphore}-guarded VM workspace pool (plus optional
+ * caller-owned {@link QueryWorkspace})</li>
  * </ul>
  */
 public interface GraphContext extends AutoCloseable {

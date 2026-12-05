@@ -63,6 +63,7 @@ public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, 
 	private RelationSnapshot[] componentRelations = new RelationSnapshot[0];
 	private volatile int[] cscToCsrEdgeMap;
 	private volatile int[] flatForwardEdgeMap;
+	private MemorySegment cscEdgeIdsSegment = MemorySegment.NULL;
 	private MemorySegment cooSrcSegment = MemorySegment.NULL;
 	private MemorySegment cooTgtSegment = MemorySegment.NULL;
 	private MemorySegment cooEdgeIdsSegment = MemorySegment.NULL;
@@ -121,6 +122,15 @@ public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, 
 		this.encodingId = encodingId;
 		this.sectionFeatures = sectionFeatures;
 		this.componentIds = componentIds != null ? componentIds.clone() : new int[0];
+	}
+
+	public void setCscEdgeIdsSegment(MemorySegment cscEdgeIdsSegment) {
+		this.cscEdgeIdsSegment = cscEdgeIdsSegment != null ? cscEdgeIdsSegment : MemorySegment.NULL;
+	}
+
+	@Override
+	public MemorySegment getCscEdgeIdsSegment() {
+		return cscEdgeIdsSegment;
 	}
 
 	public void setCooSegments(MemorySegment cooSrcSegment, MemorySegment cooTgtSegment,

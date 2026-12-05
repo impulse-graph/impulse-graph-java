@@ -5,7 +5,9 @@ package org.impulsegraph.api.context;
  * Impulse never guesses query languages from string heuristics.
  */
 public enum QueryLanguage {
-	/** openCypher declarative graph query language ({@code MATCH ... RETURN ...}). */
+	/**
+	 * openCypher declarative graph query language ({@code MATCH ... RETURN ...}).
+	 */
 	IMP_CYPHER,
 	/** ImpK array, vector, and 64-lane SpMM DSL ({@code .impk}). */
 	IMPK,

@@ -23,6 +23,9 @@ public interface RelationSnapshot {
 	MemorySegment getColumnTargetsSegment();
 	MemorySegment getCscColumnTargetsSegment();
 	MemorySegment getCscRowOffsetsSegment();
+	default MemorySegment getCscEdgeIdsSegment() {
+		return MemorySegment.NULL;
+	}
 	boolean hasCsc();
 	boolean hasCsr();
 	default boolean hasCoo() {

@@ -4,7 +4,8 @@ import java.time.Duration;
 
 /**
  * Thrown when a {@link GraphContext}'s bounded workspace bulkhead cannot grant
- * an execution permit within {@link GraphContextConfig#workspaceAcquireTimeout()}.
+ * an execution permit within
+ * {@link GraphContextConfig#workspaceAcquireTimeout()}.
  */
 public final class WorkspaceAcquireTimeoutException extends RuntimeException {
 
@@ -12,7 +13,8 @@ public final class WorkspaceAcquireTimeoutException extends RuntimeException {
 	private final int maxWorkspaces;
 
 	public WorkspaceAcquireTimeoutException(Duration timeout, int maxWorkspaces) {
-		super("Timed out after " + timeout + " waiting to acquire a VM workspace (maxWorkspaces=" + maxWorkspaces + ")");
+		super("Timed out after " + timeout + " waiting to acquire a VM workspace (maxWorkspaces=" + maxWorkspaces
+				+ ")");
 		this.timeout = timeout;
 		this.maxWorkspaces = maxWorkspaces;
 	}

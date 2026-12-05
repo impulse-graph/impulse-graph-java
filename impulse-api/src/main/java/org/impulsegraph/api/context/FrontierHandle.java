@@ -5,7 +5,8 @@ import org.impulsegraph.api.bitset.ImpulseBitSet;
 import java.util.Objects;
 
 /**
- * Immutable, epoch-tagged frontier handle produced by {@link QueryResult#toFrontier()}.
+ * Immutable, epoch-tagged frontier handle produced by
+ * {@link QueryResult#toFrontier()}.
  *
  * <p>
  * Dense node IDs are local to a specific snapshot generation. Binding a

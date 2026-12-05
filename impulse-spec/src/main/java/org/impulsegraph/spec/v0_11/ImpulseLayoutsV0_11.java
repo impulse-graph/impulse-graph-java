@@ -22,6 +22,7 @@ public final class ImpulseLayoutsV0_11 {
 	public static final long SECTION_FEAT_VIRTUAL = 0x0000000000000004L;
 	public static final long SECTION_FEAT_HAS_COO = 0x0000000000000100L;
 	public static final long SECTION_FEAT_COO_EXPLICIT_EDGE_IDS = 0x0000000000000200L;
+	public static final long SECTION_FEAT_CSC_EDGE_IDS = 0x0000000000000400L;
 
 	// COO Physical Edge Ordering Enum (Spec v0.11.0)
 	public static final byte COO_ORDER_UNSORTED = 0;
@@ -85,7 +86,8 @@ public final class ImpulseLayoutsV0_11 {
 			ValueLayout.JAVA_LONG_UNALIGNED.withName("coo_tgt_bytes"),
 			ValueLayout.JAVA_LONG_UNALIGNED.withName("coo_edge_id_offset"),
 			ValueLayout.JAVA_LONG_UNALIGNED.withName("coo_edge_id_bytes"), ValueLayout.JAVA_BYTE.withName("coo_order"),
-			MemoryLayout.sequenceLayout(15, ValueLayout.JAVA_BYTE).withName("reserved3"))
+			MemoryLayout.sequenceLayout(7, ValueLayout.JAVA_BYTE).withName("reserved3"),
+			ValueLayout.JAVA_LONG_UNALIGNED.withName("csc_edge_id_offset"))
 			.withName("impulse_relation_directory_entry_v0_11_t");
 
 	// Section 2.4 Attribute Descriptor Entry (44 Bytes)

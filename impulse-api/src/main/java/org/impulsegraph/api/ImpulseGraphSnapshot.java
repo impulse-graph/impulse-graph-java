@@ -369,7 +369,8 @@ public interface ImpulseGraphSnapshot extends AutoCloseable {
 	/**
 	 * Prepares a parameterized graph query statement for repeated execution.
 	 *
-	 * @deprecated Since 0.11.0. Use {@link org.impulsegraph.api.context.GraphContext}
+	 * @deprecated Since 0.11.0. Use
+	 *             {@link org.impulsegraph.api.context.GraphContext}
 	 *             ({@code impCypher}, {@code impK}, {@code impLog},
 	 *             {@code impScheme}) instead.
 	 */

@@ -72,7 +72,10 @@ public final class ImpulseFrontier {
 		this.cachedCard = 0;
 	}
 
-	/** Lazily allocates (grow-once, reuse-forever) the Tier-2 dense bitset backing array. */
+	/**
+	 * Lazily allocates (grow-once, reuse-forever) the Tier-2 dense bitset backing
+	 * array.
+	 */
 	public long[] ensureDenseWords(int minWords) {
 		int need = Math.max(maxWords, minWords);
 		if (denseWords == null || denseWords.length < need) {

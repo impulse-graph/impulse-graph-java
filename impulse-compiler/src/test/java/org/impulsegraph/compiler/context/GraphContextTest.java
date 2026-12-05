@@ -88,8 +88,8 @@ class GraphContextTest {
 			assertThat(rCypher.epochGeneration()).isEqualTo(1L);
 
 			// 2. impCypher multi-seed quorum
-			QueryResult rQuorum = ctx.impCypher(
-					"MATCH (a:User)-[:KNOWS]->(b:User) WHERE a.id IN [0, 1] AND quorum >= 2 RETURN b");
+			QueryResult rQuorum = ctx
+					.impCypher("MATCH (a:User)-[:KNOWS]->(b:User) WHERE a.id IN [0, 1] AND quorum >= 2 RETURN b");
 			assertThat(rQuorum.toBitSet().get(2)).isTrue();
 			assertThat(rQuorum.toBitSet().get(3)).isFalse();
 
@@ -180,14 +180,16 @@ class GraphContextTest {
 			ctx.pin(QueryLanguage.IMP_CYPHER, knowsQ);
 			assertThat(ctx.pinnedPlanCount()).isEqualTo(1);
 
-			// Execute 3 distinct ad-hoc queries -> bounded to maxCachedPlans(2), pinned survives
+			// Execute 3 distinct ad-hoc queries -> bounded to maxCachedPlans(2), pinned
+			// survives
 			ctx.impCypher(likesQ, QueryParams.builder().bindNode("seed", 0L).build());
 			ctx.impK("bal = load(\"User\", \"balance\"); total = sum(bal);");
 			ctx.impK("bal = load(\"User\", \"balance\"); mn = min(bal);");
 			assertThat(ctx.pinnedPlanCount()).isEqualTo(1);
 			assertThat(ctx.cachedPlanCount()).isLessThanOrEqualTo(3);
 
-			// EAGER_STRICT: pinned knowsQ succeeds on v2; ad-hoc likesQ is evicted -> swap succeeds!
+			// EAGER_STRICT: pinned knowsQ succeeds on v2; ad-hoc likesQ is evicted -> swap
+			// succeeds!
 			ctx.swap(v2);
 			assertThat(ctx.generation()).isEqualTo(2L);
 			QueryResult afterSwap = ctx.impCypher(knowsQ, QueryParams.builder().bindNode("seed", 0L).build());
@@ -212,8 +214,8 @@ class GraphContextTest {
 	@Test
 	@DisplayName("Epoch-tagged FrontierHandle rejects cross-swap reuse; GraphSession pins epoch across swap")
 	void testStaleEpochDetectionAndPinnedSession(@TempDir Path tempDir) throws Exception {
-		Path v1 = writeSocialSnapshot(tempDir.resolve("ep_v1.imps"), true, new int[]{0, 1, 2, 3, 3},
-				new int[]{2, 2, 3}, new long[]{10_000L, 25_050L, 7_525L, 1_000L});
+		Path v1 = writeSocialSnapshot(tempDir.resolve("ep_v1.imps"), true, new int[]{0, 1, 2, 3, 3}, new int[]{2, 2, 3},
+				new long[]{10_000L, 25_050L, 7_525L, 1_000L});
 		Path v2 = writeSocialSnapshot(tempDir.resolve("ep_v2.imps"), true, new int[]{0, 1, 1, 1, 1}, new int[]{1},
 				new long[]{10_000L, 25_050L, 7_525L, 1_000L});
 
@@ -228,8 +230,7 @@ class GraphContextTest {
 			assertThat(ctx.generation()).isEqualTo(2L);
 
 			// Passing gen1 FrontierHandle on gen2 MUST fail fast with StaleEpochException
-			assertThatThrownBy(
-					() -> ctx.impCypher(q, QueryParams.builder().bindFrontier("seed", gen1Frontier).build()))
+			assertThatThrownBy(() -> ctx.impCypher(q, QueryParams.builder().bindFrontier("seed", gen1Frontier).build()))
 					.isInstanceOf(StaleEpochException.class);
 
 			// Multi-step session stays pinned to gen 2 even while a swap to v1 is triggered
@@ -247,8 +248,8 @@ class GraphContextTest {
 	@Test
 	@DisplayName("1,000 concurrent virtual threads execute cleanly across live blue/green swap and close")
 	void testVirtualThreadsConcurrentSwapAndClose(@TempDir Path tempDir) throws Exception {
-		Path v1 = writeSocialSnapshot(tempDir.resolve("vt_v1.imps"), true, new int[]{0, 1, 2, 3, 3},
-				new int[]{2, 2, 3}, new long[]{10_000L, 25_050L, 7_525L, 1_000L});
+		Path v1 = writeSocialSnapshot(tempDir.resolve("vt_v1.imps"), true, new int[]{0, 1, 2, 3, 3}, new int[]{2, 2, 3},
+				new long[]{10_000L, 25_050L, 7_525L, 1_000L});
 		Path v2 = writeSocialSnapshot(tempDir.resolve("vt_v2.imps"), true, new int[]{0, 1, 1, 1, 1}, new int[]{1},
 				new long[]{50_000L, 60_000L, 70_000L, 80_000L});
 
@@ -324,7 +325,8 @@ class GraphContextTest {
 				assertThat(rows.getLong(0)).isEqualTo(10_000L);
 			}
 
-			// 2. pin() without "$" prefix normalizes to match QueryParams("$min") without double-counting
+			// 2. pin() without "$" prefix normalizes to match QueryParams("$min") without
+			// double-counting
 			String scm = """
 					(query
 					  (param $min (decimal 10 2))

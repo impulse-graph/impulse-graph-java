@@ -182,7 +182,7 @@ public final class ImpulseSnapshotView {
 		public final MemorySegment csrColTargetsSeg;
 		public final MemorySegment cscRowOffsetsSeg;
 		public final MemorySegment cscColSourcesSeg;
-		public final MemorySegment cscEdgeIdsSeg; // optional (test fixtures with reverse edge-attr ops)
+		public final MemorySegment cscEdgeIdsSeg; // optional off-heap CSC -> canonical CSR edge IDs [E]
 		public final MemorySegment cooSrcSeg; // optional off-heap COO source IDs [E]
 		public final MemorySegment cooTgtSeg; // optional off-heap COO target IDs [E]
 		public final MemorySegment cooEdgeIdsSeg; // optional off-heap COO -> canonical edge IDs [E]
@@ -266,6 +266,10 @@ public final class ImpulseSnapshotView {
 				long needCscCt = (long) edgeCount * cooSrcWidth;
 				if (edgeCount > 0 && (cscColSourcesSeg == null || cscColSourcesSeg.byteSize() < needCscCt)) {
 					throw new IllegalArgumentException("Truncated CSC colSources for relId=" + relId);
+				}
+				if (cscEdgeIdsSeg != null && edgeCount > 0
+						&& cscEdgeIdsSeg.byteSize() < (long) edgeCount * edgeIdxWidth) {
+					throw new IllegalArgumentException("Truncated CSC edgeIds segment for relId=" + relId);
 				}
 			}
 			if (hasCoo && cooEdgeCount > 0) {
@@ -389,9 +393,16 @@ public final class ImpulseSnapshotView {
 			};
 		}
 
+		public boolean missingRequiredCscEdgeIds() {
+			return cscEdgeIdsSeg == null && cscRowOffsetsSeg != null && cscNodeCount > 0
+					&& cscRowOffset(cscNodeCount) > 0;
+		}
+
 		public int cscEdgeId(int cscPos) {
 			if (cscEdgeIdsSeg != null) {
-				return cscEdgeIdsSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) cscPos << 2);
+				return edgeIdxWidth == 8
+						? Math.toIntExact(cscEdgeIdsSeg.get(ValueLayout.JAVA_LONG_UNALIGNED, (long) cscPos << 3))
+						: cscEdgeIdsSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) cscPos << 2);
 			}
 			return cscPos;
 		}
