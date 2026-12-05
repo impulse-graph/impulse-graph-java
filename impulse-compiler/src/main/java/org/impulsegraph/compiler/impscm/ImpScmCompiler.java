@@ -494,7 +494,22 @@ public final class ImpScmCompiler {
 	}
 
 	private record TypedVal(ValBank bank, int reg, int domId, int precision, int scale, boolean isConst, long constVal,
-			boolean knownEmpty, boolean isDomainAll, boolean isNullLit) {
+			boolean knownEmpty, boolean isDomainAll, boolean isNullLit, boolean isSpilled, int spillSlot) {
+
+		TypedVal(ValBank bank, int reg, int domId, int precision, int scale, boolean isConst, long constVal,
+				boolean knownEmpty, boolean isDomainAll, boolean isNullLit) {
+			this(bank, reg, domId, precision, scale, isConst, constVal, knownEmpty, isDomainAll, isNullLit, false, 0);
+		}
+
+		TypedVal asSpilled(int slot) {
+			return new TypedVal(bank, -1, domId, precision, scale, isConst, constVal, knownEmpty, isDomainAll,
+					isNullLit, true, slot);
+		}
+
+		TypedVal asReloaded(int newReg) {
+			return new TypedVal(bank, newReg, domId, precision, scale, isConst, constVal, knownEmpty, isDomainAll,
+					isNullLit, false, 0);
+		}
 
 		static TypedVal scalar(ValBank bank, int reg) {
 			return new TypedVal(bank, reg, 0xFFFF, 0, 0, false, 0L, false, false, false);
@@ -714,6 +729,81 @@ public final class ImpScmCompiler {
 			return mask;
 		}
 
+		int usedSpillMask = 0;
+		boolean inTailPos = false;
+
+		int allocSpillSlot() {
+			for (int s = 0; s < 16; s++) {
+				if ((usedSpillMask & (1 << s)) == 0) {
+					usedSpillMask |= (1 << s);
+					return s;
+				}
+			}
+			return -1;
+		}
+
+		void freeSpillSlot(int s) {
+			if (s >= 0 && s < 16) {
+				usedSpillMask &= ~(1 << s);
+			}
+		}
+
+		void freeSpillIfUnreferenced(int slot) {
+			if (slot < 0 || slot >= 16) {
+				return;
+			}
+			for (TypedVal tv : env.values()) {
+				if (tv != null && tv.isSpilled && tv.spillSlot == slot) {
+					return;
+				}
+			}
+			freeSpillSlot(slot);
+		}
+
+		int spillOneEnvVar(int bankKind) {
+			if (morsel != null) {
+				return -1;
+			}
+			int pinned = (bankKind == 0) ? pinnedRMask : (bankKind == 1) ? pinnedFMask : pinnedVMask;
+			int victimReg = -1;
+			for (TypedVal tv : env.values()) {
+				if (tv == null || tv.isSpilled || tv.reg < 0 || tv.reg >= 16) {
+					continue;
+				}
+				boolean match = (bankKind == 0) ? tv.bank.isScalar()
+						: (bankKind == 1) ? (tv.bank == ValBank.FRONTIER) : tv.bank.isVec();
+				if (!match) {
+					continue;
+				}
+				if ((pinned & (1 << tv.reg)) != 0) {
+					continue;
+				}
+				victimReg = tv.reg;
+				break;
+			}
+			if (victimReg < 0) {
+				return -1;
+			}
+			int slot = allocSpillSlot();
+			if (slot < 0) {
+				return -1;
+			}
+			b.emitU16(ImpulseIsaTables.OP_SPILL, bankKind, 0, 0, victimReg, 0, 0, slot, 0);
+			for (Map.Entry<String, TypedVal> entry : env.entrySet()) {
+				TypedVal tv = entry.getValue();
+				if (tv == null || tv.isSpilled || tv.reg != victimReg) {
+					continue;
+				}
+				boolean match = (bankKind == 0) ? tv.bank.isScalar()
+						: (bankKind == 1) ? (tv.bank == ValBank.FRONTIER) : tv.bank.isVec();
+				if (match) {
+					releaseEnv(tv);
+					entry.setValue(tv.asSpilled(slot));
+				}
+			}
+			return victimReg;
+		}
+
 		int allocR() {
 			if (!hasOpt(OPT_REGISTER_REUSE)) {
 				if (nextR >= 16) {
@@ -726,6 +816,10 @@ public final class ImpScmCompiler {
 				if ((live & (1 << r)) == 0) {
 					return r;
 				}
+			}
+			int spilled = spillOneEnvVar(0);
+			if (spilled >= 0) {
+				return spilled;
 			}
 			throw new IllegalStateException("REGISTER_EXHAUSTION: R0..R15");
 		}
@@ -772,6 +866,11 @@ public final class ImpScmCompiler {
 					return f;
 				}
 			}
+			int spilled = spillOneEnvVar(1);
+			if (spilled >= 0) {
+				mutatedFrontierMask &= ~(1 << spilled);
+				return spilled;
+			}
 			throw new IllegalStateException("REGISTER_EXHAUSTION: F0..F15");
 		}
 
@@ -780,18 +879,22 @@ public final class ImpScmCompiler {
 				return morsel.allocTempV(liveVMask(), hasOpt(OPT_REGISTER_REUSE));
 			}
 			if (!hasOpt(OPT_REGISTER_REUSE)) {
-				if (nextV >= 8) {
-					throw new IllegalStateException("REGISTER_EXHAUSTION: V0..V7");
+				if (nextV >= 16) {
+					throw new IllegalStateException("REGISTER_EXHAUSTION: V0..V15");
 				}
 				return nextV++;
 			}
 			int live = liveVMask();
-			for (int v = 0; v < 8; v++) {
+			for (int v = 0; v < 16; v++) {
 				if ((live & (1 << v)) == 0) {
 					return v;
 				}
 			}
-			throw new IllegalStateException("REGISTER_EXHAUSTION: V0..V7");
+			int spilled = spillOneEnvVar(2);
+			if (spilled >= 0) {
+				return spilled;
+			}
+			throw new IllegalStateException("REGISTER_EXHAUSTION: V0..V15");
 		}
 
 		int pinR(TypedVal v) {
@@ -902,26 +1005,30 @@ public final class ImpScmCompiler {
 				throw new IllegalStateException("REGISTER_EXHAUSTION: morsel V12..V15");
 			}
 			int live = liveVMask();
-			if (t1 != null && t1.bank.isVec() && t1.reg >= 0 && t1.reg < 8) {
+			if (t1 != null && t1.bank.isVec() && t1.reg >= 0 && t1.reg < 16) {
 				live |= (1 << t1.reg);
 			}
-			if (t2 != null && t2.bank.isVec() && t2.reg >= 0 && t2.reg < 8) {
+			if (t2 != null && t2.bank.isVec() && t2.reg >= 0 && t2.reg < 16) {
 				live |= (1 << t2.reg);
 			}
-			for (int v = 0; v < 8; v++) {
+			for (int v = 0; v < 16; v++) {
 				if ((live & (1 << v)) == 0) {
 					return v;
 				}
 			}
-			if (t1 != null && t1.bank.isVec() && t1.reg >= 0 && t1.reg < 8 && (outerSavedV & (1 << t1.reg)) == 0
+			if (t1 != null && t1.bank.isVec() && t1.reg >= 0 && t1.reg < 16 && (outerSavedV & (1 << t1.reg)) == 0
 					&& envRefV[t1.reg] == 0) {
 				return t1.reg;
 			}
-			if (t2 != null && t2.bank.isVec() && t2.reg >= 0 && t2.reg < 8 && (outerSavedV & (1 << t2.reg)) == 0
+			if (t2 != null && t2.bank.isVec() && t2.reg >= 0 && t2.reg < 16 && (outerSavedV & (1 << t2.reg)) == 0
 					&& envRefV[t2.reg] == 0) {
 				return t2.reg;
 			}
-			throw new IllegalStateException("REGISTER_EXHAUSTION: V0..V7");
+			int spilled = spillOneEnvVar(2);
+			if (spilled >= 0) {
+				return spilled;
+			}
+			throw new IllegalStateException("REGISTER_EXHAUSTION: V0..V15");
 		}
 
 		int resolveDomain(String name) {
@@ -2030,7 +2137,8 @@ public final class ImpScmCompiler {
 					}
 				}
 
-				if (bankCompatible && srcF.reg < 8 && canAllocLowF && (liveVMask() & 0xFF00) == 0) {
+				if (bankCompatible && srcF.reg < 8 && canAllocLowF && (liveVMask() & 0xFF00) == 0
+						&& usedSpillMask == 0) {
 					int dstF = allocF();
 					b.emitU16(ImpulseIsaTables.OP_FSEED, ImpulseIsaTables.SUBOP_FSEED_EMPTY, 0, dstF, 0, 0, 0, 0,
 							tgtDom);
@@ -2906,12 +3014,30 @@ public final class ImpScmCompiler {
 			int wSub = ":rev".equals(dir)
 					? ImpulseIsaTables.SUBOP_WALK_MORSEL_REV
 					: ImpulseIsaTables.SUBOP_WALK_MORSEL_FWD;
-			// OP_WALK_MORSEL clears morsel-private F8..F15 at morsel exit, so spill/reload
-			// any live outer F8..F15 around the morsel.
+			// OP_WALK_MORSEL clears morsel-private F8..F15 and V8..V15 at morsel exit,
+			// so spill/reload any live outer high regs around the morsel.
 			int outerLiveHighF = liveFMask() & 0xFF00;
+			int outerLiveHighV = liveVMask() & 0xFF00;
+			int[] fSpillSlots = new int[]{-1, -1, -1, -1, -1, -1, -1, -1};
+			int[] vSpillSlots = new int[]{-1, -1, -1, -1, -1, -1, -1, -1};
 			for (int f = 8; f < 16; f++) {
 				if ((outerLiveHighF & (1 << f)) != 0) {
-					b.emitU16(ImpulseIsaTables.OP_SPILL, ImpulseIsaTables.SUBOP_SPILL_F, 0, 0, f, 0, 0, f - 8, 0);
+					int sl = allocSpillSlot();
+					if (sl < 0) {
+						throw new IllegalStateException("REGISTER_EXHAUSTION: morsel F8..F15 spill slots");
+					}
+					fSpillSlots[f - 8] = sl;
+					b.emitU16(ImpulseIsaTables.OP_SPILL, ImpulseIsaTables.SUBOP_SPILL_F, 0, 0, f, 0, 0, sl, 0);
+				}
+			}
+			for (int v = 8; v < 16; v++) {
+				if ((outerLiveHighV & (1 << v)) != 0) {
+					int sl = allocSpillSlot();
+					if (sl < 0) {
+						throw new IllegalStateException("REGISTER_EXHAUSTION: morsel V8..V15 spill slots");
+					}
+					vSpillSlots[v - 8] = sl;
+					b.emitU16(ImpulseIsaTables.OP_SPILL, ImpulseIsaTables.SUBOP_SPILL_V, 0, 0, v, 0, 0, sl, 0);
 				}
 			}
 			int startPc = b.emitU16(ImpulseIsaTables.OP_WALK_MORSEL, wSub, 0, 0, srcF.reg, 0, 0, rel.relId, 0);
@@ -3026,9 +3152,18 @@ public final class ImpScmCompiler {
 			int bodyLen = endPc - startPc;
 			b.patchImm16Hi(startPc, bodyLen);
 			b.emitU16(ImpulseIsaTables.OP_MORSEL_END, 0, 0, 0, 0, 0, 0, rel.relId, bodyLen);
+			for (int v = 8; v < 16; v++) {
+				if (vSpillSlots[v - 8] >= 0) {
+					b.emitU16(ImpulseIsaTables.OP_RELOAD, ImpulseIsaTables.SUBOP_RELOAD_V, 0, v, 0, 0, 0,
+							vSpillSlots[v - 8], 0);
+					freeSpillSlot(vSpillSlots[v - 8]);
+				}
+			}
 			for (int f = 8; f < 16; f++) {
-				if ((outerLiveHighF & (1 << f)) != 0) {
-					b.emitU16(ImpulseIsaTables.OP_RELOAD, ImpulseIsaTables.SUBOP_RELOAD_F, 0, f, 0, 0, 0, f - 8, 0);
+				if (fSpillSlots[f - 8] >= 0) {
+					b.emitU16(ImpulseIsaTables.OP_RELOAD, ImpulseIsaTables.SUBOP_RELOAD_F, 0, f, 0, 0, 0,
+							fSpillSlots[f - 8], 0);
+					freeSpillSlot(fSpillSlots[f - 8]);
 				}
 			}
 			return result;
@@ -3122,7 +3257,62 @@ public final class ImpScmCompiler {
 			}
 		}
 
+		private static void recordSymbolLastUse(SExpr node, int stepIdx, Map<String, Integer> lastUse,
+				Set<String> shadowed) {
+			if (node == null) {
+				return;
+			}
+			if (node.kind == Kind.SYMBOL || node.kind == Kind.PARAM) {
+				if (shadowed != null && shadowed.contains(node.text)) {
+					return;
+				}
+				Integer cur = lastUse.get(node.text);
+				if (cur == null || stepIdx > cur) {
+					lastUse.put(node.text, stepIdx);
+				}
+				return;
+			}
+			if (node.kind != Kind.LIST || node.elems.isEmpty()) {
+				return;
+			}
+			SExpr h = node.elems.get(0);
+			if (h.kind == Kind.SYMBOL && "let".equals(h.text) && node.elems.size() >= 3
+					&& node.elems.get(1).kind == Kind.LIST) {
+				Set<String> inner = (shadowed == null) ? new HashSet<>() : new HashSet<>(shadowed);
+				for (SExpr bnd : node.elems.get(1).elems) {
+					if (bnd.kind == Kind.LIST && bnd.elems.size() == 2) {
+						recordSymbolLastUse(bnd.elems.get(1), stepIdx, lastUse, inner);
+						if (bnd.elems.get(0).kind == Kind.SYMBOL) {
+							inner.add(bnd.elems.get(0).text);
+						}
+					}
+				}
+				for (int i = 2; i < node.elems.size(); i++) {
+					recordSymbolLastUse(node.elems.get(i), stepIdx, lastUse, inner);
+				}
+				return;
+			}
+			if (h.kind == Kind.SYMBOL && "lambda".equals(h.text) && node.elems.size() >= 3
+					&& node.elems.get(1).kind == Kind.LIST) {
+				Set<String> inner = (shadowed == null) ? new HashSet<>() : new HashSet<>(shadowed);
+				for (SExpr p : node.elems.get(1).elems) {
+					if (p.kind == Kind.SYMBOL) {
+						inner.add(p.text);
+					}
+				}
+				for (int i = 2; i < node.elems.size(); i++) {
+					recordSymbolLastUse(node.elems.get(i), stepIdx, lastUse, inner);
+				}
+				return;
+			}
+			for (int i = 1; i < node.elems.size(); i++) {
+				recordSymbolLastUse(node.elems.get(i), stepIdx, lastUse, shadowed);
+			}
+		}
+
 		TypedVal eval(SExpr e) {
+			final boolean curTail = inTailPos;
+			inTailPos = false;
 			if (e.kind == Kind.INT) {
 				int r = allocR();
 				b.emitLoadConstI64(r, e.iVal);
@@ -3154,6 +3344,23 @@ public final class ImpScmCompiler {
 				TypedVal v = env.get(e.text);
 				if (v == null)
 					throw new IllegalArgumentException("UNBOUND_SYMBOL: '" + e.text + "'");
+				if (v.isSpilled) {
+					int slot = v.spillSlot;
+					int sub = (v.bank == ValBank.FRONTIER) ? 1 : v.bank.isVec() ? 2 : 0;
+					int newReg = (sub == 1) ? allocF() : (sub == 2) ? allocV() : allocR();
+					b.emitU16(ImpulseIsaTables.OP_RELOAD, sub, 0, newReg, 0, 0, 0, slot, 0);
+					TypedVal reloaded = v.asReloaded(newReg);
+					for (Map.Entry<String, TypedVal> entry : env.entrySet()) {
+						TypedVal tv = entry.getValue();
+						if (tv != null && tv.isSpilled && tv.spillSlot == slot) {
+							TypedVal rtv = tv.asReloaded(newReg);
+							entry.setValue(rtv);
+							retainEnv(rtv);
+						}
+					}
+					freeSpillSlot(slot);
+					v = reloaded;
+				}
 				if (v.bank == ValBank.FRONTIER && v.knownEmpty && (mutatedFrontierMask & (1 << v.reg)) != 0) {
 					return TypedVal.frontier(v.reg, v.domId);
 				}
@@ -3187,46 +3394,158 @@ public final class ImpScmCompiler {
 				if (e.elems.size() < 3 || e.elems.get(1).kind != Kind.LIST)
 					throw new IllegalArgumentException("PARSE_ERROR: malformed let");
 				List<SExpr> bindings = e.elems.get(1).elems;
+				int nBinds = bindings.size();
+				boolean isTailLet = curTail;
 				Map<String, TypedVal> saved = new HashMap<>(env);
-				Map<String, TypedVal> scopeLocal = new LinkedHashMap<>();
+				Set<String> localNames = new LinkedHashSet<>();
+				Map<String, TypedVal> releasedOuter = new HashMap<>();
+
+				// O(N) single-pass reverse liveness scan
+				int[] bindLastUse = new int[nBinds];
+				int totalSteps = nBinds + (e.elems.size() - 2);
+				@SuppressWarnings("unchecked")
+				List<String>[] expireAtStep = new List[totalSteps];
+				Map<String, Integer> activeLocalLastUse = new HashMap<>();
+				if (hasOpt(OPT_REGISTER_REUSE)) {
+					Map<String, Integer> nextUse = new HashMap<>();
+					for (int bi = e.elems.size() - 1; bi >= 2; bi--) {
+						int step = nBinds + (bi - 2);
+						recordSymbolLastUse(e.elems.get(bi), step, nextUse, null);
+					}
+					for (int i = nBinds - 1; i >= 0; i--) {
+						SExpr bind = bindings.get(i);
+						if (bind.kind == Kind.LIST && bind.elems.size() == 2 && bind.elems.get(0).kind == Kind.SYMBOL) {
+							String bname = bind.elems.get(0).text;
+							Integer lu = nextUse.get(bname);
+							bindLastUse[i] = (lu != null) ? lu : 0;
+							nextUse.remove(bname);
+							recordSymbolLastUse(bind.elems.get(1), i, nextUse, null);
+						}
+					}
+				}
+
 				try {
-					for (int i = 0; i < bindings.size(); i++) {
+					for (int i = 0; i < nBinds; i++) {
 						SExpr bind = bindings.get(i);
 						if (bind.kind != Kind.LIST || bind.elems.size() != 2 || bind.elems.get(0).kind != Kind.SYMBOL)
 							throw new IllegalArgumentException("PARSE_ERROR: malformed let binding");
 						String bname = bind.elems.get(0).text;
+						inTailPos = false;
 						TypedVal bval = eval(bind.elems.get(1));
-						if (!hasOpt(OPT_REGISTER_REUSE) || isUsedAfter(bname, bindings, i + 1, e.elems, 2)) {
-							retainEnv(bval);
-							TypedVal prevInScope = scopeLocal.put(bname, bval);
-							if (prevInScope != null) {
-								releaseEnv(prevInScope);
+
+						// Expire any locals whose last use was step i
+						if (hasOpt(OPT_REGISTER_REUSE) && expireAtStep[i] != null) {
+							for (String sym : expireAtStep[i]) {
+								Integer lu = activeLocalLastUse.get(sym);
+								if (lu != null && lu <= i) {
+									TypedVal cur = env.remove(sym);
+									if (cur != null) {
+										if (cur.isSpilled) {
+											freeSpillIfUnreferenced(cur.spillSlot);
+										} else {
+											releaseEnv(cur);
+										}
+									}
+									activeLocalLastUse.remove(sym);
+									localNames.remove(sym);
+								}
 							}
-							env.put(bname, bval);
-						} else {
-							TypedVal prevInScope = scopeLocal.remove(bname);
-							if (prevInScope != null) {
-								releaseEnv(prevInScope);
-							}
-							env.remove(bname);
 						}
-						if (hasOpt(OPT_REGISTER_REUSE)) {
-							pruneDeadLocals(scopeLocal, bindings, i + 1, e.elems, 2);
+
+						// In tail-position let, release shadowed outer binding's refcount immediately
+						if (isTailLet && !localNames.contains(bname) && saved.containsKey(bname)
+								&& !releasedOuter.containsKey(bname)) {
+							TypedVal outerCur = env.get(bname);
+							if (outerCur != null) {
+								if (!outerCur.isSpilled) {
+									releaseEnv(outerCur);
+								}
+								releasedOuter.put(bname, outerCur);
+							}
+						}
+
+						if (!hasOpt(OPT_REGISTER_REUSE) || bindLastUse[i] > i) {
+							if (localNames.contains(bname)) {
+								TypedVal prev = env.get(bname);
+								if (prev != null) {
+									if (prev.isSpilled) {
+										freeSpillIfUnreferenced(prev.spillSlot);
+									} else {
+										releaseEnv(prev);
+									}
+								}
+							}
+							retainEnv(bval);
+							localNames.add(bname);
+							env.put(bname, bval);
+							if (hasOpt(OPT_REGISTER_REUSE)) {
+								int lu = bindLastUse[i];
+								activeLocalLastUse.put(bname, lu);
+								if (lu < totalSteps) {
+									if (expireAtStep[lu] == null) {
+										expireAtStep[lu] = new ArrayList<>();
+									}
+									expireAtStep[lu].add(bname);
+								}
+							}
+						} else {
+							if (localNames.remove(bname)) {
+								TypedVal prev = env.remove(bname);
+								if (prev != null) {
+									if (prev.isSpilled) {
+										freeSpillIfUnreferenced(prev.spillSlot);
+									} else {
+										releaseEnv(prev);
+									}
+								}
+							} else {
+								env.remove(bname);
+							}
+							activeLocalLastUse.remove(bname);
 						}
 					}
 					TypedVal last = null;
 					for (int i = 2; i < e.elems.size(); i++) {
+						int step = nBinds + (i - 2);
+						inTailPos = (i + 1 == e.elems.size());
 						last = eval(e.elems.get(i));
-						if (hasOpt(OPT_REGISTER_REUSE) && i + 1 < e.elems.size()) {
-							pruneDeadLocals(scopeLocal, null, 0, e.elems, i + 1);
+						if (hasOpt(OPT_REGISTER_REUSE) && expireAtStep[step] != null) {
+							for (String sym : expireAtStep[step]) {
+								Integer lu = activeLocalLastUse.get(sym);
+								if (lu != null && lu <= step) {
+									TypedVal cur = env.remove(sym);
+									if (cur != null) {
+										if (cur.isSpilled) {
+											freeSpillIfUnreferenced(cur.spillSlot);
+										} else {
+											releaseEnv(cur);
+										}
+									}
+									activeLocalLastUse.remove(sym);
+									localNames.remove(sym);
+								}
+							}
 						}
 					}
 					return last;
 				} finally {
-					env = saved;
-					for (TypedVal bound : scopeLocal.values()) {
-						releaseEnv(bound);
+					inTailPos = isTailLet;
+					for (String sym : localNames) {
+						TypedVal cur = env.get(sym);
+						if (cur != null) {
+							if (cur.isSpilled) {
+								freeSpillIfUnreferenced(cur.spillSlot);
+							} else {
+								releaseEnv(cur);
+							}
+						}
 					}
+					for (TypedVal outerVal : releasedOuter.values()) {
+						if (!outerVal.isSpilled) {
+							retainEnv(outerVal);
+						}
+					}
+					env = saved;
 				}
 			}
 			if ("domain-all".equals(head)) {
