@@ -731,6 +731,7 @@ public final class ImpScmCompiler {
 
 		int usedSpillMask = 0;
 		boolean inTailPos = false;
+		final Deque<Map<String, TypedVal>> enclosingSavedEnvs = new ArrayDeque<>();
 
 		int allocSpillSlot() {
 			for (int s = 0; s < 16; s++) {
@@ -755,6 +756,13 @@ public final class ImpScmCompiler {
 			for (TypedVal tv : env.values()) {
 				if (tv != null && tv.isSpilled && tv.spillSlot == slot) {
 					return;
+				}
+			}
+			for (Map<String, TypedVal> savedEnv : enclosingSavedEnvs) {
+				for (TypedVal tv : savedEnv.values()) {
+					if (tv != null && tv.isSpilled && tv.spillSlot == slot) {
+						return;
+					}
 				}
 			}
 			freeSpillSlot(slot);
@@ -802,6 +810,27 @@ public final class ImpScmCompiler {
 					releaseEnv(tv);
 					entry.setValue(tv.asSpilled(slot));
 				}
+			}
+			for (Map<String, TypedVal> savedEnv : enclosingSavedEnvs) {
+				for (Map.Entry<String, TypedVal> entry : savedEnv.entrySet()) {
+					TypedVal tv = entry.getValue();
+					if (tv == null || tv.isSpilled || tv.reg != victimReg) {
+						continue;
+					}
+					boolean match = (bankKind == 0)
+							? tv.bank.isScalar()
+							: (bankKind == 1) ? (tv.bank == ValBank.FRONTIER) : tv.bank.isVec();
+					if (match) {
+						entry.setValue(tv.asSpilled(slot));
+					}
+				}
+			}
+			if (bankKind == 0) {
+				envRefR[victimReg] = 0;
+			} else if (bankKind == 1) {
+				envRefF[victimReg] = 0;
+			} else {
+				envRefV[victimReg] = 0;
 			}
 			return victimReg;
 		}
@@ -964,6 +993,10 @@ public final class ImpScmCompiler {
 			if (t2 != null && t2.bank.isScalar() && t2.reg >= 0 && t2.reg < 16 && (outerSavedR & (1 << t2.reg)) == 0
 					&& envRefR[t2.reg] == 0) {
 				return t2.reg;
+			}
+			int spilled = spillOneEnvVar(0);
+			if (spilled >= 0) {
+				return spilled;
 			}
 			throw new IllegalStateException("REGISTER_EXHAUSTION: R0..R15");
 		}
@@ -3352,15 +3385,25 @@ public final class ImpScmCompiler {
 					int newReg = (sub == 1) ? allocF() : (sub == 2) ? allocV() : allocR();
 					b.emitU16(ImpulseIsaTables.OP_RELOAD, sub, 0, newReg, 0, 0, 0, slot, 0);
 					TypedVal reloaded = v.asReloaded(newReg);
+					Set<String> reloadedNames = new HashSet<>();
 					for (Map.Entry<String, TypedVal> entry : env.entrySet()) {
 						TypedVal tv = entry.getValue();
 						if (tv != null && tv.isSpilled && tv.spillSlot == slot) {
 							TypedVal rtv = tv.asReloaded(newReg);
 							entry.setValue(rtv);
 							retainEnv(rtv);
+							reloadedNames.add(entry.getKey());
 						}
 					}
-					freeSpillSlot(slot);
+					for (Map<String, TypedVal> savedEnv : enclosingSavedEnvs) {
+						for (String sym : reloadedNames) {
+							TypedVal stv = savedEnv.get(sym);
+							if (stv != null && stv.isSpilled && stv.spillSlot == slot) {
+								savedEnv.put(sym, stv.asReloaded(newReg));
+							}
+						}
+					}
+					freeSpillIfUnreferenced(slot);
 					v = reloaded;
 				}
 				if (v.bank == ValBank.FRONTIER && v.knownEmpty && (mutatedFrontierMask & (1 << v.reg)) != 0) {
@@ -3399,6 +3442,7 @@ public final class ImpScmCompiler {
 				int nBinds = bindings.size();
 				boolean isTailLet = curTail;
 				Map<String, TypedVal> saved = new HashMap<>(env);
+				enclosingSavedEnvs.push(saved);
 				Set<String> localNames = new LinkedHashSet<>();
 				Map<String, TypedVal> releasedOuter = new HashMap<>();
 
@@ -3468,7 +3512,7 @@ public final class ImpScmCompiler {
 
 						if (!hasOpt(OPT_REGISTER_REUSE) || bindLastUse[i] > i) {
 							if (localNames.contains(bname)) {
-								TypedVal prev = env.get(bname);
+								TypedVal prev = env.remove(bname);
 								if (prev != null) {
 									if (prev.isSpilled) {
 										freeSpillIfUnreferenced(prev.spillSlot);
@@ -3533,7 +3577,7 @@ public final class ImpScmCompiler {
 				} finally {
 					inTailPos = isTailLet;
 					for (String sym : localNames) {
-						TypedVal cur = env.get(sym);
+						TypedVal cur = env.remove(sym);
 						if (cur != null) {
 							if (cur.isSpilled) {
 								freeSpillIfUnreferenced(cur.spillSlot);
@@ -3542,11 +3586,13 @@ public final class ImpScmCompiler {
 							}
 						}
 					}
-					for (TypedVal outerVal : releasedOuter.values()) {
-						if (!outerVal.isSpilled) {
+					for (String sym : releasedOuter.keySet()) {
+						TypedVal outerVal = saved.get(sym);
+						if (outerVal != null && !outerVal.isSpilled) {
 							retainEnv(outerVal);
 						}
 					}
+					enclosingSavedEnvs.pop();
 					env = saved;
 				}
 			}

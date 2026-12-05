@@ -465,8 +465,8 @@ public final class ImpulseValidator {
 		return reg >= 8 && ((writtenMask & (1 << (reg - 8))) == 0);
 	}
 
-	private static boolean hasUninitializedMorselVReadMask(int op, int subop, boolean scalar, int dst, int s1, int s2,
-			int s3, int wm) {
+	static boolean hasUninitializedMorselVReadMask(int op, int subop, boolean scalar, int dst, int s1, int s2, int s3,
+			int wm) {
 		return switch (op) {
 			case OP_MOV -> subop == 2 && checkUninitMask(s1, wm);
 			case OP_SWAP -> subop == 2 && (checkUninitMask(dst, wm) || checkUninitMask(s1, wm));

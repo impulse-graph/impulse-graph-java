@@ -342,7 +342,10 @@ public final class GraphContextImpl implements GraphContext {
 		ActiveEpoch ep = pinActiveEpoch();
 		try {
 			PlanKey key = new PlanKey(language, source, normalized);
-			ep.pinnedPlans.computeIfAbsent(key, k -> compilePlan(ep, k));
+			ep.pinnedPlans.computeIfAbsent(key, k -> {
+				BoundPlan existing = ep.adHocPlans.remove(k);
+				return existing != null ? existing : compilePlan(ep, k);
+			});
 			ep.adHocPlans.remove(key);
 		} finally {
 			ep.unpin();
@@ -853,6 +856,21 @@ public final class GraphContextImpl implements GraphContext {
 		v.elemTag = ImpulseVector.TAG_STR;
 		v.length = arr.length;
 		v.strData = arr.clone();
+		int words = (arr.length + 63) >>> 6;
+		long[] valid = null;
+		for (int i = 0; i < arr.length; i++) {
+			if (arr[i] != null) {
+				if (valid != null) {
+					valid[i >>> 6] |= (1L << i);
+				}
+			} else if (valid == null) {
+				valid = new long[words];
+				for (int j = 0; j < i; j++) {
+					valid[j >>> 6] |= (1L << j);
+				}
+			}
+		}
+		v.validBits = valid;
 		return v;
 	}
 

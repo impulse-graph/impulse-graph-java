@@ -182,13 +182,31 @@ class CscEdgeIdSnapshotTest {
 			assertEquals(ImpulseIsaTables.IMPULSE_VM_ERR_INVALID_OPERAND,
 					ImpulseInterpreter.executeValidated(walkFilteredRev, bind, ws, 10000L));
 
-			// 5. OP_WALK_MORSEL.rev (subop=1) on attributed relation MUST fail fast with
+			// 5a. Structural OP_WALK_MORSEL.rev (no OP_GATHER_EDGE_ATTR / V10 read) MUST
+			// still succeed even on an attributed relation without csc_edge_ids
+			ws.reset();
+			long[] morselRevStruct = new long[]{enc(0x20, 0, 1, 0, 0, 0, 0, 2), enc(0x35, 0, 1, 0, 0, 0, 0, (1L << 16)),
+					enc(0x38, 0, 0, 0, 0, 0, 0, (1L << 16)), enc(0x00, 0, 0, 0, 0, 0, 0, 0)};
+			assertEquals(ImpulseIsaTables.IMPULSE_VM_OK,
+					ImpulseInterpreter.executeValidated(morselRevStruct, bind, ws, 10000L));
+
+			// 5b. OP_WALK_MORSEL.rev with OP_GATHER_EDGE_ATTR MUST fail fast with
 			// INVALID_OPERAND
 			ws.reset();
-			long[] morselRev = new long[]{enc(0x20, 0, 1, 0, 0, 0, 0, 2), enc(0x35, 0, 1, 0, 0, 0, 0, (1L << 16)),
-					enc(0x38, 0, 0, 0, 0, 0, 0, (1L << 16)), enc(0x00, 0, 0, 0, 0, 0, 0, 0)};
+			long[] morselRevGatherEdge = new long[]{enc(0x20, 0, 1, 0, 0, 0, 0, 2),
+					enc(0x35, 0, 1, 0, 0, 0, 0, (2L << 16)),
+					enc(ImpulseIsaTables.OP_GATHER_EDGE_ATTR, 0, 0, 12, 10, 0, 0, 0),
+					enc(0x38, 0, 0, 0, 0, 0, 0, (2L << 16)), enc(0x00, 0, 0, 0, 0, 0, 0, 0)};
 			assertEquals(ImpulseIsaTables.IMPULSE_VM_ERR_INVALID_OPERAND,
-					ImpulseInterpreter.executeValidated(morselRev, bind, ws, 10000L));
+					ImpulseInterpreter.executeValidated(morselRevGatherEdge, bind, ws, 10000L));
+
+			// 5c. OP_WALK_MORSEL.rev reading V10 MUST fail fast with INVALID_OPERAND
+			ws.reset();
+			long[] morselRevReadV10 = new long[]{enc(0x20, 0, 1, 0, 0, 0, 0, 2),
+					enc(0x35, 0, 1, 0, 0, 0, 0, (2L << 16)), enc(ImpulseIsaTables.OP_MOV, 0, 2, 12, 10, 0, 0, 0),
+					enc(0x38, 0, 0, 0, 0, 0, 0, (2L << 16)), enc(0x00, 0, 0, 0, 0, 0, 0, 0)};
+			assertEquals(ImpulseIsaTables.IMPULSE_VM_ERR_INVALID_OPERAND,
+					ImpulseInterpreter.executeValidated(morselRevReadV10, bind, ws, 10000L));
 		}
 	}
 }
