@@ -125,7 +125,8 @@ public final class DefaultImpulseQueryCompiler implements ImpulseQueryCompiler {
 	}
 
 	private static boolean isSlot0ScalarCollect(long[] codeWords) {
-		for (long w : codeWords) {
+		for (int i = 0; i < codeWords.length; i++) {
+			long w = codeWords[i];
 			int op = (int) (w & 0xFFL);
 			if (op == org.impulsegraph.vm.ImpulseIsaTables.OP_COLLECT) {
 				int sub = (int) ((w >>> 8) & 0xFL);
@@ -134,6 +135,9 @@ public final class DefaultImpulseQueryCompiler implements ImpulseQueryCompiler {
 				if (slot == 0) {
 					return sub == org.impulsegraph.vm.ImpulseIsaTables.SUBOP_COLLECT_SCALAR;
 				}
+			}
+			if (((w >>> 12) & org.impulsegraph.vm.ImpulseIsaTables.FLAG_EXTENDED) != 0L) {
+				i++;
 			}
 		}
 		return false;

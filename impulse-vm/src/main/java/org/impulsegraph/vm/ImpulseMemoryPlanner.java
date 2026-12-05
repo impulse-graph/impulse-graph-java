@@ -43,7 +43,8 @@ public final class ImpulseMemoryPlanner {
 		long codeBytes = (program != null) ? align128((long) program.length * 8L) : 0L;
 
 		if (program != null) {
-			for (long w : program) {
+			for (int i = 0; i < program.length; i++) {
+				long w = program[i];
 				int op = (int) (w & 0xFFL);
 				int subop = (int) ((w >>> 8) & 0xFL);
 				int immLo = (int) ((w >>> 32) & 0xFFFFL);
@@ -67,6 +68,9 @@ public final class ImpulseMemoryPlanner {
 					}
 				} else if (op >= 0x40 && op <= 0x6F) {
 					vectorOps++;
+				}
+				if (((w >>> 12) & ImpulseIsaTables.FLAG_EXTENDED) != 0L) {
+					i++;
 				}
 			}
 		}

@@ -400,9 +400,10 @@ public final class ImpulseSnapshotView {
 
 		public int cscEdgeId(int cscPos) {
 			if (cscEdgeIdsSeg != null) {
-				return edgeIdxWidth == 8
-						? Math.toIntExact(cscEdgeIdsSeg.get(ValueLayout.JAVA_LONG_UNALIGNED, (long) cscPos << 3))
-						: cscEdgeIdsSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) cscPos << 2);
+				long eid = edgeIdxWidth == 8
+						? cscEdgeIdsSeg.get(ValueLayout.JAVA_LONG_UNALIGNED, (long) cscPos << 3)
+						: Integer.toUnsignedLong(cscEdgeIdsSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) cscPos << 2));
+				return (eid >= 0L && eid < edgeCount) ? (int) eid : -1;
 			}
 			return cscPos;
 		}

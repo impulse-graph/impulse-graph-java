@@ -248,4 +248,58 @@ class ImpScmScaleAndSpillTest {
 					"Expected large program code bytes to be reflected in planned scratchBytes");
 		}
 	}
+
+	@Test
+	void nestedNonTailLet_spillsAndReloadsOuterVarsCorrectly(@TempDir Path tempDir) throws Exception {
+		Path path = buildCycleSnapshot(tempDir, 5);
+		try (Arena arena = Arena.ofConfined()) {
+			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
+			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
+			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
+
+			// Outer let binds 10 live scalars (o0..o9) that are ALL used AFTER a nested
+			// non-tail let that binds 12 inner scalars (i0..i11), forcing spilling of outer
+			// vars inside the nested non-tail let AND reloading an outer var (o0) inside
+			// the nested non-tail let, then summing all outer vars + inner result after
+			// exiting the nested let.
+			StringBuilder q = new StringBuilder();
+			q.append("(query (param $x f64)\n  (let (");
+			double expected = 0.0;
+			for (int i = 0; i < 10; i++) {
+				double c = 10.0 + i;
+				q.append("[o").append(i).append(" (+ $x ").append(c).append(")]\n        ");
+				expected += (1.5 + c);
+			}
+			// Nested non-tail let binding innerRes:
+			q.append("[innerRes (let (");
+			double innerSum = 0.0;
+			for (int j = 0; j < 12; j++) {
+				double c = 100.0 + j;
+				q.append("[i").append(j).append(" (+ $x ").append(c).append(")]\n                        ");
+				innerSum += (1.5 + c);
+			}
+			// Reload outer o0 inside the nested non-tail let and combine with all i0..i11
+			String innerExpr = "o0";
+			innerSum += (1.5 + 10.0);
+			for (int j = 0; j < 12; j++) {
+				innerExpr = "(+ " + innerExpr + " i" + j + ")";
+			}
+			q.append(")\n                    ").append(innerExpr).append(")]\n       )\n");
+			expected += innerSum;
+			// After exiting nested non-tail let, use ALL outer vars o0..o9 + innerRes
+			String outerExpr = "innerRes";
+			for (int i = 0; i < 10; i++) {
+				outerExpr = "(+ " + outerExpr + " o" + i + ")";
+			}
+			q.append("    (collect :scalar \"total\" ").append(outerExpr).append(")))\n");
+
+			var cr = ImpScmCompiler.compile(q.toString(), snap, true);
+			assertEquals(IMPULSE_VM_OK, ImpulseValidator.validate(cr.codeWords()).status());
+
+			ImpulseWorkspace ws = new ImpulseWorkspace(16);
+			ws.params.put(0, new ImpulseWorkspace.ParamScalar(SCALAR_F64, true, Double.doubleToRawLongBits(1.5)));
+			assertEquals(IMPULSE_VM_OK, ImpulseInterpreter.executeValidated(cr.codeWords(), bind, ws, 100_000L));
+			assertEquals(expected, ws.outputs.get(0).f64Data[0], 1e-6);
+		}
+	}
 }

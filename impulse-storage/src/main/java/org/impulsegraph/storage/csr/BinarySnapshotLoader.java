@@ -1402,10 +1402,16 @@ public final class BinarySnapshotLoader {
 						? segment.asSlice(cscColIdxOffset, cscColIdxBytes)
 						: MemorySegment.NULL;
 				MemorySegment cscEdgeIdsSeg = MemorySegment.NULL;
-				if (isV011 && (((secFeatures & 0x400L) != 0L) || cscEdgeIdOffset > 0)) {
+				if (isV011 && (((secFeatures & 0x400L) != 0L) || cscEdgeIdOffset != 0L)) {
+					if (isVirtualRel || MemorySegment.NULL.equals(cscOffsetsSeg)) {
+						ImpulseAssert.checkWellFormed(false,
+								() -> "CSC edge_ids present without CSC topology for relation " + relId);
+						throw new IllegalArgumentException(
+								"CSC edge_ids present without CSC topology for relation " + relId);
+					}
 					long reqCscEidBytes = checkedMultiply(edgeCount, edgeIndexWidth, "CSC edgeIdBytes");
 					if (reqCscEidBytes > 0) {
-						if (cscEdgeIdOffset == 0) {
+						if (cscEdgeIdOffset == 0L) {
 							ImpulseAssert.checkWellFormed(false, () -> "CSC edge_ids offset missing for relation "
 									+ relId + " with edgeCount=" + edgeCount);
 							throw new IllegalArgumentException("CSC edge_ids offset missing for relation " + relId
@@ -1416,7 +1422,7 @@ public final class BinarySnapshotLoader {
 						if (ImpulseAssert.isAuditEnabled()) {
 							for (long p = 0; p < edgeCount; p++) {
 								long eid = readUnsignedAt(cscEdgeIdsSeg, p, edgeIndexWidth);
-								if (eid >= edgeCount) {
+								if (Long.compareUnsigned(eid, edgeCount) >= 0) {
 									ImpulseAssert.checkWellFormed(false,
 											() -> "CSC edge ID out of bounds for relation " + relId + ": " + eid);
 									throw new IllegalArgumentException(
@@ -1424,7 +1430,7 @@ public final class BinarySnapshotLoader {
 								}
 							}
 						}
-					} else if (cscEdgeIdOffset > 0) {
+					} else if (cscEdgeIdOffset != 0L) {
 						validateSectionBounds("CSC edge_ids", cscEdgeIdOffset, 0L, segSize);
 					}
 				}

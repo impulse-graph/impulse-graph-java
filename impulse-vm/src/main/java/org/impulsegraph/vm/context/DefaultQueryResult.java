@@ -43,7 +43,7 @@ final class DefaultQueryResult implements QueryResult {
 			boolean scalarResult, List<OutputColumnMeta> schema, int maxDomainCard) {
 		ImpulseVector out = ws.getOutput(0);
 		if (out == null) {
-			if (finalFReg >= 0 && finalFReg < 8 && ws.isFInitialized(finalFReg)) {
+			if (finalFReg >= 0 && finalFReg < ws.fRegs.length && ws.isFInitialized(finalFReg)) {
 				ImpulseFrontier f = ws.fRegs[finalFReg];
 				if (f.multiLane) {
 					return new DefaultQueryResult(epochGeneration, f.domainId, schema, frontierToLaneFrontier(f),
@@ -51,7 +51,7 @@ final class DefaultQueryResult implements QueryResult {
 				}
 				return new DefaultQueryResult(epochGeneration, f.domainId, schema, frontierToBitSet(f), maxDomainCard);
 			}
-			for (int f = 0; f < 8; f++) {
+			for (int f = 0; f < ws.fRegs.length; f++) {
 				if (ws.isFInitialized(f)) {
 					ImpulseFrontier fr = ws.fRegs[f];
 					if (fr.multiLane) {
@@ -86,7 +86,8 @@ final class DefaultQueryResult implements QueryResult {
 				int words = (out.length + 63) >>> 6;
 				if (out.boolDataBits != null) {
 					for (int w = 0; w < words; w++) {
-						long word = out.boolDataBits[w];
+						long word = out.boolDataBits[w]
+								& (out.validBits != null && w < out.validBits.length ? out.validBits[w] : -1L);
 						while (word != 0L) {
 							int bit = Long.numberOfTrailingZeros(word);
 							int node = (w << 6) + bit;
