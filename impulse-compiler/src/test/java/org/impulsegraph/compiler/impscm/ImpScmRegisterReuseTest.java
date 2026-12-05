@@ -325,14 +325,14 @@ class ImpScmRegisterReuseTest {
 		try (Arena arena = Arena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 
-			// 17 simultaneously live R bindings all referenced at the end ->
+			// 33 simultaneously live R bindings (> 16 R-regs + 16 spill slots) ->
 			// REGISTER_EXHAUSTION: R0..R15
 			StringBuilder qR = new StringBuilder("(query (let (");
-			for (int i = 0; i < 17; i++) {
+			for (int i = 0; i < 33; i++) {
 				qR.append("[r").append(i).append(" ").append(i + 1).append("] ");
 			}
 			qR.append(") ");
-			for (int i = 0; i < 17; i++) {
+			for (int i = 0; i < 33; i++) {
 				qR.append("(collect :scalar \"o").append(i).append("\" r").append(i).append(") ");
 			}
 			qR.append("))");
@@ -340,14 +340,14 @@ class ImpScmRegisterReuseTest {
 					() -> ImpScmCompiler.compile(qR.toString(), snap, true));
 			assertTrue(exR.getMessage().startsWith("REGISTER_EXHAUSTION"), exR.getMessage());
 
-			// 17 simultaneously live F bindings all referenced at the end ->
+			// 33 simultaneously live F bindings (> 16 F-regs + 16 spill slots) ->
 			// REGISTER_EXHAUSTION: F0..F15
 			StringBuilder qF = new StringBuilder("(query (let (");
-			for (int i = 0; i < 17; i++) {
+			for (int i = 0; i < 33; i++) {
 				qF.append("[f").append(i).append(" (domain-all \"Node\")] ");
 			}
 			qF.append(") ");
-			for (int i = 0; i < 17; i++) {
+			for (int i = 0; i < 33; i++) {
 				qF.append("(collect :frontier-ids \"o").append(i).append("\" f").append(i).append(") ");
 			}
 			qF.append("))");
@@ -355,14 +355,14 @@ class ImpScmRegisterReuseTest {
 					() -> ImpScmCompiler.compile(qF.toString(), snap, true));
 			assertTrue(exF.getMessage().startsWith("REGISTER_EXHAUSTION"), exF.getMessage());
 
-			// 9 simultaneously live V bindings all referenced at the end ->
-			// REGISTER_EXHAUSTION: V0..V7
+			// 33 simultaneously live V bindings (> 16 V-regs + 16 spill slots) ->
+			// REGISTER_EXHAUSTION: V0..V15
 			StringBuilder qV = new StringBuilder("(query (let (");
-			for (int i = 0; i < 9; i++) {
+			for (int i = 0; i < 33; i++) {
 				qV.append("[v").append(i).append(" (load-node-attr \"Node\" \"val\")] ");
 			}
 			qV.append(") ");
-			for (int i = 0; i < 9; i++) {
+			for (int i = 0; i < 33; i++) {
 				qV.append("(collect :vec \"o").append(i).append("\" v").append(i).append(") ");
 			}
 			qV.append("))");
