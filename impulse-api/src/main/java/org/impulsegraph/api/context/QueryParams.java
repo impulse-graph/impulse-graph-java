@@ -16,30 +16,14 @@ import java.util.Objects;
  * Parameter names are normalized to start with {@code "$"} (passing either
  * {@code "seed"} or {@code "$seed"} binds the same slot). Supports node seeds,
  * frontiers ({@link FrontierHandle} / {@link ImpulseBitSet}), scalars, and
- * comprehensive typed vectors ({@code boolean[]}, {@code int[]}, {@code long[]},
- * {@code float[]}, {@code double[]}, {@code Decimal64[]}, {@code String[]}).
+ * comprehensive typed vectors ({@code boolean[]}, {@code int[]},
+ * {@code long[]}, {@code float[]}, {@code double[]}, {@code Decimal64[]},
+ * {@code String[]}).
  */
 public final class QueryParams {
 
 	public enum Kind {
-		NODE,
-		NODES,
-		FRONTIER,
-		BITSET,
-		BOOL,
-		INT,
-		LONG,
-		FLOAT,
-		DOUBLE,
-		DECIMAL64,
-		STRING,
-		BOOL_VECTOR,
-		INT_VECTOR,
-		LONG_VECTOR,
-		FLOAT_VECTOR,
-		DOUBLE_VECTOR,
-		DECIMAL64_VECTOR,
-		STRING_VECTOR
+		NODE, NODES, FRONTIER, BITSET, BOOL, INT, LONG, FLOAT, DOUBLE, DECIMAL64, STRING, BOOL_VECTOR, INT_VECTOR, LONG_VECTOR, FLOAT_VECTOR, DOUBLE_VECTOR, DECIMAL64_VECTOR, STRING_VECTOR
 	}
 
 	/**
@@ -88,8 +72,9 @@ public final class QueryParams {
 	}
 
 	/**
-	 * Returns canonical parameter type declarations (e.g. {@code "$min" -> "DECIMAL(10, 2)"})
-	 * used both for schema-guided compilation and proc-cache {@code PlanKey} isolation.
+	 * Returns canonical parameter type declarations (e.g.
+	 * {@code "$min" -> "DECIMAL(10, 2)"}) used both for schema-guided compilation
+	 * and proc-cache {@code PlanKey} isolation.
 	 */
 	public Map<String, String> paramTypeSignature() {
 		return typeSignature;

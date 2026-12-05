@@ -770,7 +770,8 @@ public final class ImpScmCompiler {
 				if (tv == null || tv.isSpilled || tv.reg < 0 || tv.reg >= 16) {
 					continue;
 				}
-				boolean match = (bankKind == 0) ? tv.bank.isScalar()
+				boolean match = (bankKind == 0)
+						? tv.bank.isScalar()
 						: (bankKind == 1) ? (tv.bank == ValBank.FRONTIER) : tv.bank.isVec();
 				if (!match) {
 					continue;
@@ -794,7 +795,8 @@ public final class ImpScmCompiler {
 				if (tv == null || tv.isSpilled || tv.reg != victimReg) {
 					continue;
 				}
-				boolean match = (bankKind == 0) ? tv.bank.isScalar()
+				boolean match = (bankKind == 0)
+						? tv.bank.isScalar()
 						: (bankKind == 1) ? (tv.bank == ValBank.FRONTIER) : tv.bank.isVec();
 				if (match) {
 					releaseEnv(tv);

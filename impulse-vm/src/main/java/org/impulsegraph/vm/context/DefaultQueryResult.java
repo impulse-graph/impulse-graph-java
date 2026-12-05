@@ -26,7 +26,8 @@ final class DefaultQueryResult implements QueryResult {
 	private final long epochGeneration;
 	private final int domainId;
 	private final List<OutputColumnMeta> schema;
-	private final Object payload; // ImpulseBitSet | VmLaneFrontier | Double | Long | long[] | double[] | float[] | String[]
+	private final Object payload; // ImpulseBitSet | VmLaneFrontier | Double | Long | long[] | double[] | float[]
+									// | String[]
 	private final int maxDomainCard;
 
 	private DefaultQueryResult(long epochGeneration, int domainId, List<OutputColumnMeta> schema, Object payload,
@@ -38,8 +39,8 @@ final class DefaultQueryResult implements QueryResult {
 		this.maxDomainCard = Math.max(64, maxDomainCard);
 	}
 
-	static DefaultQueryResult materialize(ImpulseWorkspace ws, long epochGeneration, int defaultDomainId,
-			int finalFReg, boolean scalarResult, List<OutputColumnMeta> schema, int maxDomainCard) {
+	static DefaultQueryResult materialize(ImpulseWorkspace ws, long epochGeneration, int defaultDomainId, int finalFReg,
+			boolean scalarResult, List<OutputColumnMeta> schema, int maxDomainCard) {
 		ImpulseVector out = ws.getOutput(0);
 		if (out == null) {
 			if (finalFReg >= 0 && finalFReg < 8 && ws.isFInitialized(finalFReg)) {
@@ -65,16 +66,15 @@ final class DefaultQueryResult implements QueryResult {
 					new OffHeapBitSet(Arena.ofAuto(), Math.max(64, maxDomainCard)), maxDomainCard);
 		}
 
-		if (scalarResult && out.length == 1
-				&& (out.elemTag == ImpulseVector.TAG_F64 || out.elemTag == ImpulseVector.TAG_I64
-						|| out.elemTag == ImpulseVector.TAG_U64)) {
+		if (scalarResult && out.length == 1 && (out.elemTag == ImpulseVector.TAG_F64
+				|| out.elemTag == ImpulseVector.TAG_I64 || out.elemTag == ImpulseVector.TAG_U64)) {
 			if (out.isValidAt(0)) {
 				if (out.elemTag == ImpulseVector.TAG_F64) {
 					return new DefaultQueryResult(epochGeneration, defaultDomainId, schema,
 							Double.valueOf(out.f64Data[0]), maxDomainCard);
 				}
-				return new DefaultQueryResult(epochGeneration, defaultDomainId, schema,
-						Long.valueOf(out.i64Data[0]), maxDomainCard);
+				return new DefaultQueryResult(epochGeneration, defaultDomainId, schema, Long.valueOf(out.i64Data[0]),
+						maxDomainCard);
 			}
 			return new DefaultQueryResult(epochGeneration, defaultDomainId, schema, Long.valueOf(0L), maxDomainCard);
 		}
@@ -251,8 +251,7 @@ final class DefaultQueryResult implements QueryResult {
 	@Override
 	public Decimal64 toDecimal64() {
 		if (schema.isEmpty() || !schema.get(0).isDecimal()) {
-			throw new IllegalStateException(
-					"Result column 0 is not DECIMAL(P, S); schema=" + schema);
+			throw new IllegalStateException("Result column 0 is not DECIMAL(P, S); schema=" + schema);
 		}
 		OutputColumnMeta col = schema.get(0);
 		long unscaled;

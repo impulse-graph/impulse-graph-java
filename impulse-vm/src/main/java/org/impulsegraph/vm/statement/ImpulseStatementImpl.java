@@ -30,8 +30,10 @@ import java.util.Objects;
 /**
  * SQLite-style parameterized prepared statement implementation.
  *
- * @deprecated Since 0.11.0. Use {@link org.impulsegraph.api.context.GraphContext}
- *             ({@code impCypher}, {@code impK}, {@code impLog}, {@code impScheme}) instead.
+ * @deprecated Since 0.11.0. Use
+ *             {@link org.impulsegraph.api.context.GraphContext}
+ *             ({@code impCypher}, {@code impK}, {@code impLog},
+ *             {@code impScheme}) instead.
  */
 @Deprecated(since = "0.11.0")
 public class ImpulseStatementImpl implements ImpulseStatement {

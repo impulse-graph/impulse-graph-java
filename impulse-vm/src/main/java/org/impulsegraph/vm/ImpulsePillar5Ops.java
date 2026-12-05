@@ -715,6 +715,10 @@ public final class ImpulsePillar5Ops {
 			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
 			return;
 		}
+		if ((subop == 7 || subop == 9) && needsRev && rel.missingRequiredCscEdgeIds()) {
+			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+			return;
+		}
 
 		int outCard = (int) bind.view.domainCards[outDom];
 		if (subop == 0 && (flags & (FLAG_MASKED_S3 | FLAG_ACCUM)) == 0) {
@@ -1388,6 +1392,10 @@ public final class ImpulsePillar5Ops {
 			if (weightCol.elemTag != ImpulseVector.TAG_F64 && weightCol.elemTag != ImpulseVector.TAG_I64
 					&& weightCol.elemTag != ImpulseVector.TAG_U64) {
 				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+				return;
+			}
+			if (isRev && rel.missingRequiredCscEdgeIds()) {
+				ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
 				return;
 			}
 		}

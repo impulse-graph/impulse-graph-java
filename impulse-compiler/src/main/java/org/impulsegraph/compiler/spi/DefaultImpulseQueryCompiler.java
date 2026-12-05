@@ -66,8 +66,7 @@ public final class DefaultImpulseQueryCompiler implements ImpulseQueryCompiler {
 			}
 		}
 		for (CypherParser.WherePredicate pred : query.wherePredicates()) {
-			if (!pred.inValues().isEmpty() || "quorum".equalsIgnoreCase(pred.field())
-					|| !pred.vectorArg().isEmpty()) {
+			if (!pred.inValues().isEmpty() || "quorum".equalsIgnoreCase(pred.field()) || !pred.vectorArg().isEmpty()) {
 				return true;
 			}
 		}
@@ -97,7 +96,8 @@ public final class DefaultImpulseQueryCompiler implements ImpulseQueryCompiler {
 	private static boolean isSsaImpKOp(ImpKOpType op) {
 		return switch (op) {
 			case LOAD_ATTR, REDUCE_SUM, REDUCE_MIN, REDUCE_MAX, MATRIX_VECTOR_MUL, VECTOR_ADD, VECTOR_SUB, VECTOR_MUL,
-					VECTOR_DIV, VECTOR_SAFE_DIV, DECIMAL_EXPR, CAST, UNARY_MATH -> true;
+					VECTOR_DIV, VECTOR_SAFE_DIV, DECIMAL_EXPR, CAST, UNARY_MATH ->
+				true;
 			default -> false;
 		};
 	}

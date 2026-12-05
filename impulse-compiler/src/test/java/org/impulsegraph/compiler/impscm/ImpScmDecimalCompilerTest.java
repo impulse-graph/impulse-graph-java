@@ -693,7 +693,8 @@ class ImpScmDecimalCompilerTest {
 					    (collect :vec "c5" v5)
 					    (collect :vec "c6" v6)))
 					""";
-			// With V0..V15 unlocked + OP_SPILL/OP_RELOAD, 7 bound vectors + 2 temps compile cleanly
+			// With V0..V15 unlocked + OP_SPILL/OP_RELOAD, 7 bound vectors + 2 temps compile
+			// cleanly
 			var crSeven = ImpScmCompiler.compile(qSevenBound, snap, true);
 			assertEquals(IMPULSE_VM_OK, ImpulseValidator.validate(crSeven.codeWords()).status());
 

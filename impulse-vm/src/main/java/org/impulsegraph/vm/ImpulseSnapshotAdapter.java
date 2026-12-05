@@ -211,6 +211,7 @@ public final class ImpulseSnapshotAdapter {
 			MemorySegment ctSeg = rel.hasCsr() ? rel.getColumnTargetsSegment() : null;
 			MemorySegment cscRoSeg = rel.hasCsc() ? rel.getCscRowOffsetsSegment() : null;
 			MemorySegment cscCtSeg = rel.hasCsc() ? rel.getCscColumnTargetsSegment() : null;
+			MemorySegment cscEdgeIdsSeg = rel.hasCsc() ? rel.getCscEdgeIdsSegment() : null;
 			MemorySegment cooSrcSeg = rel.hasCoo() ? rel.getCooSrcSegment() : null;
 			MemorySegment cooTgtSeg = rel.hasCoo() ? rel.getCooTgtSegment() : null;
 			MemorySegment cooEdgeIdsSeg = rel.hasCoo() ? rel.getCooEdgeIdsSegment() : null;
@@ -222,6 +223,8 @@ public final class ImpulseSnapshotAdapter {
 				cscRoSeg = null;
 			if (cscCtSeg != null && cscCtSeg.equals(MemorySegment.NULL))
 				cscCtSeg = null;
+			if (cscEdgeIdsSeg != null && cscEdgeIdsSeg.equals(MemorySegment.NULL))
+				cscEdgeIdsSeg = null;
 			if (cooSrcSeg != null && cooSrcSeg.equals(MemorySegment.NULL))
 				cooSrcSeg = null;
 			if (cooTgtSeg != null && cooTgtSeg.equals(MemorySegment.NULL))
@@ -285,10 +288,10 @@ public final class ImpulseSnapshotAdapter {
 			boolean hasCoo = rel.hasCoo() && cooSrcSeg != null && cooSrcSeg.byteSize() > 0;
 			relViews[rid] = new ImpulseSnapshotView.RelView(rid, rel.getSrcDomainId(), rel.getTgtDomainId(),
 					hasCsr ? roSeg : null, hasCsr ? ctSeg : null, hasCsc ? cscRoSeg : null, hasCsc ? cscCtSeg : null,
-					null, hasCoo ? cooSrcSeg : null, hasCoo ? cooTgtSeg : null, hasCoo ? cooEdgeIdsSeg : null,
-					nodeIdWidth, edgeIdxWidth, srcNodeIdWidth, nodeIdWidth, rel.getCooOrder(),
-					hasCsr ? rel.getNodeCount() : 0, hasCsc ? rel.getCscNodeCount() : 0, nEdges, hasCoo ? nEdges : 0,
-					null, offHeapEdgeAttrs, hasCsr, hasCsc, hasCoo, false);
+					hasCsc ? cscEdgeIdsSeg : null, hasCoo ? cooSrcSeg : null, hasCoo ? cooTgtSeg : null,
+					hasCoo ? cooEdgeIdsSeg : null, nodeIdWidth, edgeIdxWidth, srcNodeIdWidth, nodeIdWidth,
+					rel.getCooOrder(), hasCsr ? rel.getNodeCount() : 0, hasCsc ? rel.getCscNodeCount() : 0, nEdges,
+					hasCoo ? nEdges : 0, null, offHeapEdgeAttrs, hasCsr, hasCsc, hasCoo, false);
 		}
 
 		return new ImpulseSnapshotView(domainCards, relViews, nodeEmbAttrs, offHeapNodeAttrs, Map.of(),

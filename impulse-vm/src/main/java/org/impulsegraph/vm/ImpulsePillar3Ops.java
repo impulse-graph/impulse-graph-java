@@ -904,6 +904,10 @@ public final class ImpulsePillar3Ops {
 			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
 			return;
 		}
+		if (isRev && rel.missingRequiredCscEdgeIds()) {
+			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+			return;
+		}
 
 		boolean rhsValid = (cmpOp <= 5) && ws.isRValid(s2);
 		long rhsBits = rhsValid ? ws.rRegs[s2] : 0L;
@@ -1190,6 +1194,10 @@ public final class ImpulsePillar3Ops {
 				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 				return;
 			}
+			if (isRev && rel.missingRequiredCscEdgeIds()) {
+				ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+				return;
+			}
 		}
 
 		if (!isRev && !rel.hasCsrSegments()) {
@@ -1458,8 +1466,7 @@ public final class ImpulsePillar3Ops {
 						int vi = v >>> 6;
 						long vbit = 1L << (v & 63);
 						boolean has = (outValid[vi] & vbit) != 0L;
-						boolean improves = !has || Double.isNaN(out[v])
-								|| (isMin ? (cand < out[v]) : (cand > out[v]));
+						boolean improves = !has || Double.isNaN(out[v]) || (isMin ? (cand < out[v]) : (cand > out[v]));
 						if (improves) {
 							out[v] = cand;
 							outValid[vi] |= vbit;
@@ -1717,6 +1724,11 @@ public final class ImpulsePillar3Ops {
 			return;
 		}
 		if (!isCoo && isRev && !rel.hasCscSegments()) {
+			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+			return;
+		}
+		if (!isCoo && isRev && (!rel.edgeAttrs.isEmpty() || !rel.offHeapEdgeAttrs.isEmpty())
+				&& rel.missingRequiredCscEdgeIds()) {
 			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
 			return;
 		}

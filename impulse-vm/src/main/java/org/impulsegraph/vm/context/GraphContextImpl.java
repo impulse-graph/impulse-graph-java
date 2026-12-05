@@ -51,10 +51,14 @@ import java.util.concurrent.locks.ReentrantLock;
 /**
  * Thread-safe, virtual-thread-safe {@link GraphContext} implementation with:
  * <ul>
- *   <li>Lock-free bounded proc/plan cache ({@link ConcurrentHashMap} + FIFO trim)</li>
- *   <li>Pinned vs. ad-hoc plan separation with {@code EAGER_STRICT} blue/green swap</li>
- *   <li>Refcount-driven {@code ActiveEpoch} retirement and safe {@link #close()} draining</li>
- *   <li>Bounded {@link Semaphore}-guarded {@link ImpulseWorkspace} bulkhead pool</li>
+ * <li>Lock-free bounded proc/plan cache ({@link ConcurrentHashMap} + FIFO
+ * trim)</li>
+ * <li>Pinned vs. ad-hoc plan separation with {@code EAGER_STRICT} blue/green
+ * swap</li>
+ * <li>Refcount-driven {@code ActiveEpoch} retirement and safe {@link #close()}
+ * draining</li>
+ * <li>Bounded {@link Semaphore}-guarded {@link ImpulseWorkspace} bulkhead
+ * pool</li>
  * </ul>
  */
 public final class GraphContextImpl implements GraphContext {
@@ -87,7 +91,8 @@ public final class GraphContextImpl implements GraphContext {
 		final ConcurrentHashMap<PlanKey, BoundPlan> adHocPlans = new ConcurrentHashMap<>();
 		final ConcurrentLinkedQueue<PlanKey> adHocOrder = new ConcurrentLinkedQueue<>();
 
-		// Refcount-driven epoch lifecycle (ReentrantLock+Condition avoids Java 21 vthread carrier pinning)
+		// Refcount-driven epoch lifecycle (ReentrantLock+Condition avoids Java 21
+		// vthread carrier pinning)
 		final AtomicInteger inFlight = new AtomicInteger(0);
 		final AtomicBoolean retiring = new AtomicBoolean(false);
 		final AtomicBoolean resourcesClosed = new AtomicBoolean(false);
@@ -437,7 +442,8 @@ public final class GraphContextImpl implements GraphContext {
 		}
 
 		// Retire blueEpoch outside swapLock; if drainTimeout expires, refcount-driven
-		// retirement still closes blueEpoch automatically when the last session finishes.
+		// retirement still closes blueEpoch automatically when the last session
+		// finishes.
 		blue.retireAndAwaitDrain(config.drainTimeout().toNanos());
 	}
 
@@ -538,9 +544,8 @@ public final class GraphContextImpl implements GraphContext {
 			}
 
 			if (status != ImpulseIsaTables.IMPULSE_VM_OK) {
-				throw new IllegalStateException(
-						"ImpulseVM execution failed: status=" + status + " at pc=" + ws.pc + " (gasLimit="
-								+ config.defaultGasLimit() + ")");
+				throw new IllegalStateException("ImpulseVM execution failed: status=" + status + " at pc=" + ws.pc
+						+ " (gasLimit=" + config.defaultGasLimit() + ")");
 			}
 
 			return DefaultQueryResult.materialize(ws, ep.generation, plan.startDomainId(), plan.finalFReg(),
@@ -723,7 +728,8 @@ public final class GraphContextImpl implements GraphContext {
 				FrontierHandle fh = (FrontierHandle) bv.value();
 				yield new ImpulseWorkspace.ParamFrontier(fh.domainId(), bitSetToLongs(fh.bitset()));
 			}
-			case BITSET -> new ImpulseWorkspace.ParamFrontier(defaultDomainId, bitSetToLongs((ImpulseBitSet) bv.value()));
+			case BITSET ->
+				new ImpulseWorkspace.ParamFrontier(defaultDomainId, bitSetToLongs((ImpulseBitSet) bv.value()));
 			default -> throw new IllegalArgumentException("Expected seed/frontier kind, got " + bv.kind());
 		};
 	}
@@ -734,8 +740,8 @@ public final class GraphContextImpl implements GraphContext {
 			case NODES, FRONTIER, BITSET -> toFrontierEntry(bv, defaultDomainId);
 			case BOOL -> new ImpulseWorkspace.ParamScalar(ImpulseIsaTables.SCALAR_BOOL_3VL, true,
 					((Boolean) bv.value()) ? 1L : 0L);
-			case INT -> new ImpulseWorkspace.ParamScalar(ImpulseIsaTables.SCALAR_I64, true,
-					((Integer) bv.value()).longValue());
+			case INT ->
+				new ImpulseWorkspace.ParamScalar(ImpulseIsaTables.SCALAR_I64, true, ((Integer) bv.value()).longValue());
 			case LONG -> new ImpulseWorkspace.ParamScalar(ImpulseIsaTables.SCALAR_I64, true, (Long) bv.value());
 			case FLOAT -> new ImpulseWorkspace.ParamScalar(ImpulseIsaTables.SCALAR_F64, true,
 					Double.doubleToRawLongBits(((Float) bv.value()).doubleValue()));
