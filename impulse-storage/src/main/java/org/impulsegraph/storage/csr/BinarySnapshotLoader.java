@@ -1185,6 +1185,7 @@ public final class BinarySnapshotLoader {
 				long cooEdgeIdOffset = 0L;
 				long cooEdgeIdBytes = 0L;
 				byte cooOrder = 0;
+				long cscEdgeIdOffset = 0L;
 				if (isV011) {
 					cooSrcOffset = dirBuf.getLong();
 					cooSrcBytes = dirBuf.getLong();
@@ -1193,7 +1194,8 @@ public final class BinarySnapshotLoader {
 					cooEdgeIdOffset = dirBuf.getLong();
 					cooEdgeIdBytes = dirBuf.getLong();
 					cooOrder = dirBuf.get();
-					dirBuf.position(dirBuf.position() + 15); // reserved3
+					dirBuf.position(dirBuf.position() + 7); // reserved3
+					cscEdgeIdOffset = dirBuf.getLong(); // offset 0xB8 (184)
 				}
 
 				if (relationsById.containsKey(relId)) {
@@ -1399,6 +1401,39 @@ public final class BinarySnapshotLoader {
 				MemorySegment cscTargetsSeg = (cscColIdxOffset > 0 && cscColIdxBytes > 0)
 						? segment.asSlice(cscColIdxOffset, cscColIdxBytes)
 						: MemorySegment.NULL;
+				MemorySegment cscEdgeIdsSeg = MemorySegment.NULL;
+				if (isV011 && (((secFeatures & 0x400L) != 0L) || cscEdgeIdOffset != 0L)) {
+					if (isVirtualRel || MemorySegment.NULL.equals(cscOffsetsSeg)) {
+						ImpulseAssert.checkWellFormed(false,
+								() -> "CSC edge_ids present without CSC topology for relation " + relId);
+						throw new IllegalArgumentException(
+								"CSC edge_ids present without CSC topology for relation " + relId);
+					}
+					long reqCscEidBytes = checkedMultiply(edgeCount, edgeIndexWidth, "CSC edgeIdBytes");
+					if (reqCscEidBytes > 0) {
+						if (cscEdgeIdOffset == 0L) {
+							ImpulseAssert.checkWellFormed(false, () -> "CSC edge_ids offset missing for relation "
+									+ relId + " with edgeCount=" + edgeCount);
+							throw new IllegalArgumentException("CSC edge_ids offset missing for relation " + relId
+									+ " with edgeCount=" + edgeCount);
+						}
+						validateSectionBounds("CSC edge_ids", cscEdgeIdOffset, reqCscEidBytes, segSize);
+						cscEdgeIdsSeg = segment.asSlice(cscEdgeIdOffset, reqCscEidBytes);
+						if (ImpulseAssert.isAuditEnabled()) {
+							for (long p = 0; p < edgeCount; p++) {
+								long eid = readUnsignedAt(cscEdgeIdsSeg, p, edgeIndexWidth);
+								if (Long.compareUnsigned(eid, edgeCount) >= 0) {
+									ImpulseAssert.checkWellFormed(false,
+											() -> "CSC edge ID out of bounds for relation " + relId + ": " + eid);
+									throw new IllegalArgumentException(
+											"CSC edge ID out of bounds for relation " + relId + ": " + eid);
+								}
+							}
+						}
+					} else if (cscEdgeIdOffset != 0L) {
+						validateSectionBounds("CSC edge_ids", cscEdgeIdOffset, 0L, segSize);
+					}
+				}
 
 				if (!isVirtualRel && edgeCount > 0) {
 					if (csrRowOffOffset > 0 && csrColIdxOffset == 0) {
@@ -1512,6 +1547,9 @@ public final class BinarySnapshotLoader {
 						Math.toIntExact(edgeCount), offsetsSeg, targetsSeg, cscOffsetsSeg, cscTargetsSeg, attrSegments,
 						validitySegments, srcNodeIdWidth, tgtNodeIdWidth, edgeIndexWidth);
 				relSnap.setCatalogMetadata(relId, srcDomId, tgtDomId, encodingId, secFeatures, virtualComponentIds);
+				if (!MemorySegment.NULL.equals(cscEdgeIdsSeg)) {
+					relSnap.setCscEdgeIdsSegment(cscEdgeIdsSeg);
+				}
 				if (hasCoo) {
 					relSnap.setCooSegments(cooSrcSeg, cooTgtSeg, cooEdgeIdsSeg, cooOrder);
 				}

@@ -536,14 +536,22 @@ public final class DefaultSnapshotBuilder {
 
 	public static MemorySegment[] computeCscSegments(Arena arena, int nodeCount, int edgeCount,
 			MemorySegment csrRowOffsets, MemorySegment csrColumnTargets) {
+		MemorySegment[] withEids = computeCscSegmentsWithEdgeIds(arena, nodeCount, edgeCount, csrRowOffsets,
+				csrColumnTargets);
+		return new MemorySegment[]{withEids[0], withEids[1]};
+	}
+
+	public static MemorySegment[] computeCscSegmentsWithEdgeIds(Arena arena, int nodeCount, int edgeCount,
+			MemorySegment csrRowOffsets, MemorySegment csrColumnTargets) {
 		if (nodeCount <= 0 || csrRowOffsets == null || csrRowOffsets.equals(MemorySegment.NULL)
 				|| csrColumnTargets == null || csrColumnTargets.equals(MemorySegment.NULL)) {
-			return new MemorySegment[]{MemorySegment.NULL, MemorySegment.NULL};
+			return new MemorySegment[]{MemorySegment.NULL, MemorySegment.NULL, MemorySegment.NULL};
 		}
 
 		int numEdges = (int) (csrColumnTargets.byteSize() / 4);
 		MemorySegment cscRowOffSeg = arena.allocate((long) (nodeCount + 1) * 4);
 		MemorySegment cscColIdxSeg = arena.allocate((long) numEdges * 4);
+		MemorySegment cscEdgeIdSeg = arena.allocate((long) numEdges * 4);
 
 		int[] inDegrees = new int[nodeCount];
 		for (int i = 0; i < numEdges; i++) {
@@ -573,11 +581,12 @@ public final class DefaultSnapshotBuilder {
 				if (v >= 0 && v < nodeCount) {
 					int insertPos = currentOffsets[v]++;
 					cscColIdxSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, insertPos, u);
+					cscEdgeIdSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, insertPos, edgeIdx);
 				}
 			}
 		}
 
-		return new MemorySegment[]{cscRowOffSeg, cscColIdxSeg};
+		return new MemorySegment[]{cscRowOffSeg, cscColIdxSeg, cscEdgeIdSeg};
 	}
 
 	public static byte[][] computeCscBytes(int nodeCount, int edgeCount, MemorySegment csrRowOffsets,
@@ -588,6 +597,19 @@ public final class DefaultSnapshotBuilder {
 				return new byte[][]{new byte[0], new byte[0]};
 			}
 			return new byte[][]{segs[0].toArray(ValueLayout.JAVA_BYTE), segs[1].toArray(ValueLayout.JAVA_BYTE)};
+		}
+	}
+
+	public static byte[][] computeCscBytesWithEdgeIds(int nodeCount, int edgeCount, MemorySegment csrRowOffsets,
+			MemorySegment csrColumnTargets) {
+		try (Arena arena = Arena.ofConfined()) {
+			MemorySegment[] segs = computeCscSegmentsWithEdgeIds(arena, nodeCount, edgeCount, csrRowOffsets,
+					csrColumnTargets);
+			if (segs[0] == MemorySegment.NULL) {
+				return new byte[][]{new byte[0], new byte[0], new byte[0]};
+			}
+			return new byte[][]{segs[0].toArray(ValueLayout.JAVA_BYTE), segs[1].toArray(ValueLayout.JAVA_BYTE),
+					segs[2].toArray(ValueLayout.JAVA_BYTE)};
 		}
 	}
 
@@ -833,23 +855,30 @@ public final class DefaultSnapshotBuilder {
 				long cscRowOffBytes = 0L;
 				long cscColIdxOffset = 0L;
 				long cscColIdxBytes = 0L;
+				long cscEdgeIdOffset = 0L;
+				long cscEdgeIdBytes = 0L;
 
 				if (includeCsc) {
 					byte[] cscRowBytes = new byte[0];
 					byte[] cscColBytes = new byte[0];
+					byte[] cscEidBytes = new byte[0];
 
 					if (sourceHasCsc) {
 						MemorySegment cscRowSeg = relSnap.getCscRowOffsetsSegment();
 						MemorySegment cscColSeg = relSnap.getCscColumnTargetsSegment();
+						MemorySegment cscEidSeg = relSnap.getCscEdgeIdsSegment();
 						if (cscRowSeg != null && cscRowSeg != MemorySegment.NULL)
 							cscRowBytes = cscRowSeg.toArray(ValueLayout.JAVA_BYTE);
 						if (cscColSeg != null && cscColSeg != MemorySegment.NULL)
 							cscColBytes = cscColSeg.toArray(ValueLayout.JAVA_BYTE);
+						if (cscEidSeg != null && cscEidSeg != MemorySegment.NULL && cscEidSeg.byteSize() > 0)
+							cscEidBytes = cscEidSeg.toArray(ValueLayout.JAVA_BYTE);
 					} else if (relSnap != null) {
-						byte[][] comp = computeCscBytes(relSnap.getNodeCount(), (int) relSnap.getEdgeCount(), rowSeg,
-								colSeg);
+						byte[][] comp = computeCscBytesWithEdgeIds(relSnap.getNodeCount(), (int) relSnap.getEdgeCount(),
+								rowSeg, colSeg);
 						cscRowBytes = comp[0];
 						cscColBytes = comp[1];
+						cscEidBytes = comp[2];
 					}
 
 					if (cscRowBytes.length > 0) {
@@ -862,6 +891,13 @@ public final class DefaultSnapshotBuilder {
 						cscColIdxOffset = payloadBaseOffset + payloadOut.size();
 						payloadOut.write(cscColBytes);
 						cscColIdxBytes = cscColBytes.length;
+
+						if (targetVersion >= 11 && cscEidBytes.length > 0) {
+							align128Out(payloadOut);
+							cscEdgeIdOffset = payloadBaseOffset + payloadOut.size();
+							payloadOut.write(cscEidBytes);
+							cscEdgeIdBytes = cscEidBytes.length;
+						}
 					}
 				}
 
@@ -1012,6 +1048,9 @@ public final class DefaultSnapshotBuilder {
 				relBuf.putInt(rNameOff); // name_offset
 
 				long sectionFeatures = (cscRowOffBytes > 0) ? 1L : 0L;
+				if (targetVersion >= 11 && cscEdgeIdBytes > 0) {
+					sectionFeatures |= 0x400L; // IMPULSE_SECTION_FEAT_CSC_EDGE_IDS
+				}
 				if (includeCoo) {
 					sectionFeatures |= 0x100L; // IMPULSE_SECTION_FEAT_HAS_COO
 					if (cooEdgeIdBytes > 0) {
@@ -1040,7 +1079,8 @@ public final class DefaultSnapshotBuilder {
 					relBuf.putLong(cooEdgeIdOffset);
 					relBuf.putLong(cooEdgeIdBytes);
 					relBuf.put(cooOrder);
-					relBuf.put(new byte[15]); // reserved3
+					relBuf.put(new byte[7]); // reserved3
+					relBuf.putLong(cscEdgeIdOffset); // offset 0xB8 (184)
 				}
 				if (attrCount > 0) {
 					relBuf.put(attrDescsBuf.array());

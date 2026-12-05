@@ -1,9 +1,12 @@
 package org.impulsegraph.vm.provider;
 
 import org.impulsegraph.api.ImpulseGraphSnapshot;
+import org.impulsegraph.api.context.GraphContext;
+import org.impulsegraph.api.context.GraphContextConfig;
 import org.impulsegraph.api.spi.ImpulseEngineProvider;
 import org.impulsegraph.api.statement.ImpulseStatement;
 import org.impulsegraph.api.traversal.DomainView;
+import org.impulsegraph.vm.context.GraphContextImpl;
 import org.impulsegraph.vm.statement.ImpulseStatementImpl;
 import org.impulsegraph.vm.traversal.DefaultDomainView;
 
@@ -30,5 +33,15 @@ public class DefaultImpulseEngineProvider implements ImpulseEngineProvider {
 		} catch (java.io.IOException e) {
 			throw new java.io.UncheckedIOException(e);
 		}
+	}
+
+	@Override
+	public GraphContext createContext(java.nio.file.Path path, GraphContextConfig config) {
+		return GraphContextImpl.open(path, config);
+	}
+
+	@Override
+	public GraphContext createContext(ImpulseGraphSnapshot snapshot, boolean ownsSnapshot, GraphContextConfig config) {
+		return GraphContextImpl.wrap(snapshot, ownsSnapshot, config);
 	}
 }

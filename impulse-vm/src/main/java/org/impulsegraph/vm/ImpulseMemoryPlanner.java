@@ -39,9 +39,12 @@ public final class ImpulseMemoryPlanner {
 		long resultBytes = 0L;
 		int frontierOps = 0;
 		int vectorOps = 0;
+		int maxSpillSlots = 0;
+		long codeBytes = (program != null) ? align128((long) program.length * 8L) : 0L;
 
 		if (program != null) {
-			for (long w : program) {
+			for (int i = 0; i < program.length; i++) {
+				long w = program[i];
 				int op = (int) (w & 0xFFL);
 				int subop = (int) ((w >>> 8) & 0xFL);
 				int immLo = (int) ((w >>> 32) & 0xFFFFL);
@@ -54,6 +57,10 @@ public final class ImpulseMemoryPlanner {
 						case ImpulseIsaTables.SUBOP_COLLECT_SCALAR -> ALIGN_128;
 						default -> align128((long) maxDom * 8L) + denseBitsetBytes;
 					};
+				} else if (op == ImpulseIsaTables.OP_SPILL) {
+					if (immLo + 1 > maxSpillSlots) {
+						maxSpillSlots = immLo + 1;
+					}
 				} else if (op >= 0x20 && op <= 0x3B) {
 					frontierOps++;
 					if (op == ImpulseIsaTables.OP_MORSEL_COMMIT && ((subop >= 2 && subop <= 7) || subop == 9)) {
@@ -62,15 +69,20 @@ public final class ImpulseMemoryPlanner {
 				} else if (op >= 0x40 && op <= 0x6F) {
 					vectorOps++;
 				}
+				if (((w >>> 12) & ImpulseIsaTables.FLAG_EXTENDED) != 0L) {
+					i++;
+				}
 			}
 		}
 
 		// Deterministic scratch upper bound: 8 global frontier registers + BFS/arena
-		// queues + vector scratch
+		// queues + vector scratch + spill slots + program code bytes
 		long frontierBank = 8L * denseBitsetBytes + 8L * align128(256L);
 		long queueScratch = (frontierOps > 0 ? 4L : 1L) * align128((long) maxDom * 4L);
 		long vecScratch = (vectorOps > 0 ? 4L : 0L) * align128((long) maxDom * 8L);
-		long scratchBytes = align128(frontierBank + queueScratch + vecScratch + 4096L);
+		long spillSlotBound = Math.max(denseBitsetBytes, align128((long) maxDom * 8L));
+		long spillScratch = (long) maxSpillSlots * spillSlotBound;
+		long scratchBytes = align128(frontierBank + queueScratch + vecScratch + spillScratch + codeBytes + 4096L);
 		resultBytes = align128(Math.max(ALIGN_128, resultBytes));
 
 		return new MemoryPlan(scratchBytes, resultBytes, maxDom, Math.max(1, maxOutputSlot));

@@ -693,9 +693,10 @@ class ImpScmDecimalCompilerTest {
 					    (collect :vec "c5" v5)
 					    (collect :vec "c6" v6)))
 					""";
-			IllegalStateException exh = assertThrows(IllegalStateException.class,
-					() -> ImpScmCompiler.compile(qSevenBound, snap, true));
-			assertTrue(exh.getMessage().startsWith("REGISTER_EXHAUSTION"), exh.getMessage());
+			// With V0..V15 unlocked + OP_SPILL/OP_RELOAD, 7 bound vectors + 2 temps compile
+			// cleanly
+			var crSeven = ImpScmCompiler.compile(qSevenBound, snap, true);
+			assertEquals(IMPULSE_VM_OK, ImpulseValidator.validate(crSeven.codeWords()).status());
 
 			// 6. [HIGH] vec-fill scale narrowing (1.2345 -> DECIMAL(10, 2) = 1.23)
 			String qFill = """
