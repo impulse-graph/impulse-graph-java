@@ -1,17 +1,32 @@
 package org.impulsegraph.vm;
 
+import static org.impulsegraph.vm.ImpulseIsaTables.*;
+
 /**
  * Deterministic Two-Buffer Memory Planner for ImpulseVM v0.11.0 (Java).
  *
  * <p>
- * Mirrors C++ {@code impulse_vm_plan_memory_v11}
- * ({@code v11_memory_planner.cpp}): given a bound
- * {@code (program, snapshotView)}, deterministically computes the required
- * caller-owned {@code scratchBytes} and {@code resultBytes} before execution.
+ * Mirrors C++ {@code impulse_vm_plan_memory} ({@code vm_memory_planner.cpp}):
+ * given a bound {@code (program, snapshotView)}, deterministically computes the
+ * required caller-owned {@code scratchBytes} and {@code resultBytes} before
+ * execution using:
+ * <ul>
+ * <li>Per-register scratch-allocation vs. zero-copy tracking ({@code F[0..15]},
+ * {@code V[0..15]})</li>
+ * <li>Per-register static domain cardinality tracking (falling back to
+ * {@code maxDom} when unknown)</li>
+ * <li>Control-flow (back-edge / {@code OP_CALL} / morsel) and compaction
+ * headroom accounting</li>
+ * <li>Subop-aware {@code OP_COLLECT} result sizing</li>
+ * </ul>
  */
 public final class ImpulseMemoryPlanner {
 
 	private static final long ALIGN_128 = 128L;
+	private static final long MORSEL_MAX = 2048L;
+	private static final int TRACKED_SPILLS = 272;
+	private static final long ZERO_COPY_F_HEADER = 128L;
+	private static final long ZERO_COPY_V_HEADER = 192L;
 
 	public record MemoryPlan(long scratchBytes, long resultBytes, int maxDomainCard, int maxOutputSlots) {
 	}
@@ -23,6 +38,45 @@ public final class ImpulseMemoryPlanner {
 		return (bytes + ALIGN_128 - 1L) & ~(ALIGN_128 - 1L);
 	}
 
+	private static long denseBytesFor(long card) {
+		long words = (card > 0L) ? ((card + 63L) >>> 6) : 1L;
+		return words * 8L;
+	}
+
+	private static long fSlotBoundFor(long card, boolean multiLane) {
+		if (multiLane) {
+			return card * 16L + 4096L;
+		}
+		return Math.max(denseBytesFor(card), card * 4L) + 4096L;
+	}
+
+	private static long vSlotBoundFor(long card, int laneK) {
+		if (laneK > 0) {
+			return card * laneK * 18L + 256L;
+		}
+		return card * 8L + denseBytesFor(card) + 128L;
+	}
+
+	private static long lookupDomCard(ImpulseSnapshotView view, int domId, long maxDom, boolean[] outFound) {
+		if (view != null && view.domainCards != null && domId >= 0 && domId < view.domainCards.length) {
+			if (outFound != null) {
+				outFound[0] = true;
+			}
+			return view.domainCards[domId];
+		}
+		if (outFound != null) {
+			outFound[0] = false;
+		}
+		return maxDom;
+	}
+
+	private static ImpulseSnapshotView.RelView lookupRel(ImpulseSnapshotView view, int relId) {
+		if (view != null && view.relations != null && relId >= 0 && relId < view.relations.length) {
+			return view.relations[relId];
+		}
+		return null;
+	}
+
 	public static MemoryPlan plan(long[] program, ImpulseSnapshotView view) {
 		int maxDom = 64;
 		if (view != null && view.domainCards != null) {
@@ -32,59 +86,1051 @@ public final class ImpulseMemoryPlanner {
 				}
 			}
 		}
-		int bitsetWords = Math.max(1, (maxDom + 63) >>> 6);
-		long denseBitsetBytes = align128((long) bitsetWords * 8L);
 
-		int maxOutputSlot = 0;
-		long resultBytes = 0L;
-		int frontierOps = 0;
-		int vectorOps = 0;
+		final int n = (program != null) ? program.length : 0;
+		final long codeBytes = align128((long) n * 8L);
+
+		boolean[] fUsed = new boolean[16];
+		boolean[] fScratch = new boolean[16];
+		boolean[] fMultiLane = new boolean[16];
+		boolean[] fDomKnown = new boolean[16];
+		long[] fDomCard = new long[16];
+
+		boolean[] vUsed = new boolean[16];
+		boolean[] vScratch = new boolean[16];
+		int[] vLaneK = new int[16];
+		boolean[] vDomKnown = new boolean[16];
+		long[] vDomCard = new long[16];
+
+		boolean[] spillF = new boolean[TRACKED_SPILLS];
+		boolean[] spillFScratch = new boolean[TRACKED_SPILLS];
+		boolean[] spillMultiLane = new boolean[TRACKED_SPILLS];
+		boolean[] spillV = new boolean[TRACKED_SPILLS];
+		boolean[] spillVScratch = new boolean[TRACKED_SPILLS];
+		int[] spillLaneK = new int[TRACKED_SPILLS];
+		boolean[] spillDomKnown = new boolean[TRACKED_SPILLS];
+		long[] spillDomCard = new long[TRACKED_SPILLS];
 		int maxSpillSlots = 0;
-		long codeBytes = (program != null) ? align128((long) program.length * 8L) : 0L;
 
-		if (program != null) {
-			for (int i = 0; i < program.length; i++) {
-				long w = program[i];
+		boolean hasBackEdge = false;
+		boolean hasCall = false;
+		boolean hasMorsel = false;
+
+		boolean[] found = new boolean[1];
+
+		// Pass 1: Monotone dataflow fixpoint over bytecode (skipping FLAG_EXTENDED
+		// payloads)
+		for (int iter = 0; iter < 16 && n > 0; iter++) {
+			boolean changed = false;
+			int morselEndPc = 0;
+			long morselOutCard = maxDom;
+			boolean morselOutKnown = false;
+
+			for (int pc = 0; pc < n;) {
+				long w = program[pc];
 				int op = (int) (w & 0xFFL);
 				int subop = (int) ((w >>> 8) & 0xFL);
-				int immLo = (int) ((w >>> 32) & 0xFFFFL);
-				if (op == ImpulseIsaTables.OP_COLLECT) {
-					maxOutputSlot = Math.max(maxOutputSlot, immLo + 1);
-					resultBytes += switch (subop) {
-						case ImpulseIsaTables.SUBOP_COLLECT_FRONTIER_BITSET -> denseBitsetBytes * 2L;
-						case ImpulseIsaTables.SUBOP_COLLECT_FRONTIER_IDS ->
-							align128((long) maxDom * 8L) + denseBitsetBytes;
-						case ImpulseIsaTables.SUBOP_COLLECT_SCALAR -> ALIGN_128;
-						default -> align128((long) maxDom * 8L) + denseBitsetBytes;
-					};
-				} else if (op == ImpulseIsaTables.OP_SPILL) {
-					if (immLo + 1 > maxSpillSlots) {
-						maxSpillSlots = immLo + 1;
+				int flags = (int) ((w >>> 12) & 0xFL);
+				int s1 = (int) ((w >>> 16) & 0xFL);
+				int dst = (int) ((w >>> 20) & 0xFL);
+				int s3 = (int) ((w >>> 24) & 0xFL);
+				int s2 = (int) ((w >>> 28) & 0xFL);
+				int imm32 = (int) (w >>> 32);
+				int immLo = imm32 & 0xFFFF;
+				int immHi = (imm32 >>> 16) & 0xFFFF;
+				boolean ext = (flags & FLAG_EXTENDED) != 0;
+				boolean inMorsel = (pc < morselEndPc);
+
+				switch (op) {
+					case OP_LOAD_CONST_POOL -> {
+						if (subop == 0) {
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, maxDom, false, maxDom);
+						} else if (subop == 1) {
+							long dc = lookupDomCard(view, immHi, maxDom, found);
+							changed |= markCard(fUsed, fDomKnown, fDomCard, dst, dc, found[0], maxDom);
+							if (!fScratch[dst]) {
+								fScratch[dst] = true;
+								changed = true;
+							}
+						}
 					}
-				} else if (op >= 0x20 && op <= 0x3B) {
-					frontierOps++;
-					if (op == ImpulseIsaTables.OP_MORSEL_COMMIT && ((subop >= 2 && subop <= 7) || subop == 9)) {
-						vectorOps++;
+					case OP_LOAD_PARAM -> {
+						if (subop == 1) {
+							long dc = lookupDomCard(view, immHi, maxDom, found);
+							changed |= markCard(fUsed, fDomKnown, fDomCard, dst, dc, found[0], maxDom);
+							if (!fScratch[dst]) {
+								fScratch[dst] = true;
+								changed = true;
+							}
+						} else if (subop == 2) {
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, maxDom, false, maxDom);
+						}
 					}
-				} else if (op >= 0x40 && op <= 0x6F) {
-					vectorOps++;
+					case OP_MOV -> {
+						if (subop == 1) {
+							long c = fDomKnown[s1] ? fDomCard[s1] : maxDom;
+							changed |= markCard(fUsed, fDomKnown, fDomCard, dst, c, fDomKnown[s1], maxDom);
+							if (fScratch[s1] && !fScratch[dst]) {
+								fScratch[dst] = true;
+								changed = true;
+							}
+							if (fMultiLane[s1] && !fMultiLane[dst]) {
+								fMultiLane[dst] = true;
+								changed = true;
+							}
+						} else if (subop == 2) {
+							long c = vDomKnown[s1] ? vDomCard[s1] : maxDom;
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, vDomKnown[s1], maxDom);
+							if (vScratch[s1] && !vScratch[dst]) {
+								vScratch[dst] = true;
+								changed = true;
+							}
+							if (vLaneK[s1] > vLaneK[dst]) {
+								vLaneK[dst] = vLaneK[s1];
+								changed = true;
+							}
+						} else if (subop == 4) {
+							if (!fUsed[dst]) {
+								fUsed[dst] = true;
+								changed = true;
+							}
+						} else if (subop == 5) {
+							if (!vUsed[dst]) {
+								vUsed[dst] = true;
+								changed = true;
+							}
+						}
+					}
+					case OP_SWAP -> {
+						if (subop == 1) {
+							long c0 = fDomKnown[dst] ? fDomCard[dst] : maxDom;
+							long c1 = fDomKnown[s1] ? fDomCard[s1] : maxDom;
+							boolean k0 = fDomKnown[dst];
+							boolean k1 = fDomKnown[s1];
+							boolean sc = fScratch[dst] || fScratch[s1];
+							boolean ml = fMultiLane[dst] || fMultiLane[s1];
+							changed |= markCard(fUsed, fDomKnown, fDomCard, dst, c1, k1, maxDom);
+							changed |= markCard(fUsed, fDomKnown, fDomCard, s1, c0, k0, maxDom);
+							if (sc && (!fScratch[dst] || !fScratch[s1])) {
+								fScratch[dst] = true;
+								fScratch[s1] = true;
+								changed = true;
+							}
+							if (ml && (!fMultiLane[dst] || !fMultiLane[s1])) {
+								fMultiLane[dst] = true;
+								fMultiLane[s1] = true;
+								changed = true;
+							}
+						} else if (subop == 2) {
+							long c0 = vDomKnown[dst] ? vDomCard[dst] : maxDom;
+							long c1 = vDomKnown[s1] ? vDomCard[s1] : maxDom;
+							boolean k0 = vDomKnown[dst];
+							boolean k1 = vDomKnown[s1];
+							boolean sc = vScratch[dst] || vScratch[s1];
+							int lk = Math.max(vLaneK[dst], vLaneK[s1]);
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c1, k1, maxDom);
+							changed |= markCard(vUsed, vDomKnown, vDomCard, s1, c0, k0, maxDom);
+							if (sc && (!vScratch[dst] || !vScratch[s1])) {
+								vScratch[dst] = true;
+								vScratch[s1] = true;
+								changed = true;
+							}
+							if (lk > vLaneK[dst] || lk > vLaneK[s1]) {
+								vLaneK[dst] = lk;
+								vLaneK[s1] = lk;
+								changed = true;
+							}
+						}
+					}
+					case OP_SPILL -> {
+						int slot = immLo;
+						if (slot + 1 > maxSpillSlots) {
+							maxSpillSlots = slot + 1;
+						}
+						if (slot < TRACKED_SPILLS) {
+							if (subop == 1) {
+								if (!spillF[slot]) {
+									spillF[slot] = true;
+									changed = true;
+								}
+								if (fScratch[s1] && !spillFScratch[slot]) {
+									spillFScratch[slot] = true;
+									changed = true;
+								}
+								if (fMultiLane[s1] && !spillMultiLane[slot]) {
+									spillMultiLane[slot] = true;
+									changed = true;
+								}
+								long c = fDomKnown[s1] ? fDomCard[s1] : maxDom;
+								if (!spillDomKnown[slot] || c > spillDomCard[slot]) {
+									spillDomKnown[slot] = true;
+									spillDomCard[slot] = c;
+									changed = true;
+								}
+							} else if (subop == 2) {
+								if (!spillV[slot]) {
+									spillV[slot] = true;
+									changed = true;
+								}
+								if (vScratch[s1] && !spillVScratch[slot]) {
+									spillVScratch[slot] = true;
+									changed = true;
+								}
+								if (vLaneK[s1] > spillLaneK[slot]) {
+									spillLaneK[slot] = vLaneK[s1];
+									changed = true;
+								}
+								long c = vDomKnown[s1] ? vDomCard[s1] : maxDom;
+								if (!spillDomKnown[slot] || c > spillDomCard[slot]) {
+									spillDomKnown[slot] = true;
+									spillDomCard[slot] = c;
+									changed = true;
+								}
+							}
+						}
+					}
+					case OP_RELOAD -> {
+						int slot = immLo;
+						if (slot < TRACKED_SPILLS) {
+							long sc = spillDomKnown[slot] ? spillDomCard[slot] : maxDom;
+							if (subop == 1) {
+								changed |= markCard(fUsed, fDomKnown, fDomCard, dst, sc, spillDomKnown[slot], maxDom);
+								if ((spillFScratch[slot] || !spillF[slot]) && !fScratch[dst]) {
+									fScratch[dst] = true;
+									changed = true;
+								}
+								if (spillMultiLane[slot] && !fMultiLane[dst]) {
+									fMultiLane[dst] = true;
+									changed = true;
+								}
+							} else if (subop == 2) {
+								changed |= markCard(vUsed, vDomKnown, vDomCard, dst, sc, spillDomKnown[slot], maxDom);
+								if ((spillVScratch[slot] || !spillV[slot]) && !vScratch[dst]) {
+									vScratch[dst] = true;
+									changed = true;
+								}
+								if (spillLaneK[slot] > vLaneK[dst]) {
+									vLaneK[dst] = spillLaneK[slot];
+									changed = true;
+								}
+							}
+						} else {
+							if (subop == 1) {
+								changed |= markCard(fUsed, fDomKnown, fDomCard, dst, maxDom, false, maxDom);
+								fScratch[dst] = true;
+							} else if (subop == 2) {
+								changed |= markCard(vUsed, vDomKnown, vDomCard, dst, maxDom, false, maxDom);
+								vScratch[dst] = true;
+							}
+						}
+					}
+					case OP_JMP, OP_JCC, OP_LOOP_DECR -> {
+						if (imm32 <= 0) {
+							hasBackEdge = true;
+						}
+					}
+					case OP_CALL -> hasCall = true;
+					case OP_FSEED -> {
+						if (subop <= 2) {
+							long dc = lookupDomCard(view, immHi, maxDom, found);
+							changed |= markCard(fUsed, fDomKnown, fDomCard, dst, dc, found[0], maxDom);
+							if (subop != 0 && !fScratch[dst]) {
+								fScratch[dst] = true;
+								changed = true;
+							}
+						} else {
+							if (!fUsed[dst] || !fScratch[dst]) {
+								fUsed[dst] = true;
+								fScratch[dst] = true;
+								changed = true;
+							}
+						}
+					}
+					case OP_INIT_DOMAIN_SPAN -> {
+						long dc = lookupDomCard(view, immLo, maxDom, found);
+						changed |= markCard(fUsed, fDomKnown, fDomCard, dst, dc, found[0], maxDom);
+					}
+					case OP_SET_OP -> {
+						boolean k = fDomKnown[s1] && fDomKnown[s2];
+						long c = Math.max(fDomKnown[s1] ? fDomCard[s1] : maxDom, fDomKnown[s2] ? fDomCard[s2] : maxDom);
+						changed |= markCard(fUsed, fDomKnown, fDomCard, dst, c, k, maxDom);
+						if (!fScratch[dst]) {
+							fScratch[dst] = true;
+							changed = true;
+						}
+						if ((fMultiLane[s1] || fMultiLane[s2]) && !fMultiLane[dst]) {
+							fMultiLane[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_SET_COMPLEMENT -> {
+						long c = fDomKnown[s1] ? fDomCard[s1] : maxDom;
+						changed |= markCard(fUsed, fDomKnown, fDomCard, dst, c, fDomKnown[s1], maxDom);
+						if (!fScratch[dst]) {
+							fScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_SET_CONVERT -> {
+						if (subop == 0 || subop == 3) {
+							long c = fDomKnown[s1] ? fDomCard[s1] : maxDom;
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, fDomKnown[s1], maxDom);
+							if (!vScratch[dst]) {
+								vScratch[dst] = true;
+								changed = true;
+							}
+						} else {
+							long dc = lookupDomCard(view, immLo, maxDom, found);
+							changed |= markCard(fUsed, fDomKnown, fDomCard, dst, dc, found[0], maxDom);
+							if (!fScratch[dst]) {
+								fScratch[dst] = true;
+								changed = true;
+							}
+						}
+					}
+					case OP_WALK -> {
+						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+						boolean known = false;
+						long outC = maxDom;
+						if (rel != null) {
+							boolean isRev = (subop == 1 || subop == 5 || subop == 6 || subop == 9);
+							if (subop == 2) {
+								boolean[] f1 = new boolean[1];
+								boolean[] f2 = new boolean[1];
+								long c1 = lookupDomCard(view, rel.srcDom, maxDom, f1);
+								long c2 = lookupDomCard(view, rel.tgtDom, maxDom, f2);
+								outC = Math.max(c1, c2);
+								known = f1[0] && f2[0];
+							} else {
+								outC = lookupDomCard(view, isRev ? rel.srcDom : rel.tgtDom, maxDom, found);
+								known = found[0];
+							}
+						}
+						changed |= markCard(fUsed, fDomKnown, fDomCard, dst, outC, known, maxDom);
+						if (!fScratch[dst]) {
+							fScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_WALK_FILTERED -> {
+						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+						boolean known = false;
+						long outC = maxDom;
+						if (rel != null) {
+							boolean isRev = (subop >= 8);
+							outC = lookupDomCard(view, isRev ? rel.srcDom : rel.tgtDom, maxDom, found);
+							known = found[0];
+						}
+						changed |= markCard(fUsed, fDomKnown, fDomCard, dst, outC, known, maxDom);
+						if (!fScratch[dst]) {
+							fScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_DEGREE -> {
+						if (subop == 2 || subop == 3) {
+							ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+							boolean known = false;
+							long outC = maxDom;
+							if (rel != null) {
+								outC = lookupDomCard(view, (subop == 3) ? rel.tgtDom : rel.srcDom, maxDom, found);
+								known = found[0];
+							}
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, outC, known, maxDom);
+							if (!vScratch[dst]) {
+								vScratch[dst] = true;
+								changed = true;
+							}
+						}
+					}
+					case OP_SPMV -> {
+						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+						boolean known = false;
+						long outC = maxDom;
+						if (rel != null) {
+							boolean isRev = (subop == 1 || subop == 3 || subop == 10 || subop == 12);
+							outC = lookupDomCard(view, isRev ? rel.srcDom : rel.tgtDom, maxDom, found);
+							known = found[0];
+						}
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, outC, known, maxDom);
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_WALK_MORSEL -> {
+						hasMorsel = true;
+						morselEndPc = pc + immHi;
+						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+						if (rel != null) {
+							boolean isRev = (subop == 1 || subop == 3);
+							morselOutCard = lookupDomCard(view, isRev ? rel.srcDom : rel.tgtDom, maxDom, found);
+							morselOutKnown = found[0];
+						} else {
+							morselOutCard = maxDom;
+							morselOutKnown = false;
+						}
+						for (int mr = 8; mr <= 11; mr++) {
+							changed |= markCard(vUsed, vDomKnown, vDomCard, mr, MORSEL_MAX, true, maxDom);
+							if (!vScratch[mr]) {
+								vScratch[mr] = true;
+								changed = true;
+							}
+						}
+					}
+					case OP_FILTER_MORSEL -> {
+						hasMorsel = true;
+						morselEndPc = pc + immHi;
+						morselOutCard = fDomKnown[s1] ? fDomCard[s1] : maxDom;
+						morselOutKnown = fDomKnown[s1];
+						changed |= markCard(vUsed, vDomKnown, vDomCard, 8, MORSEL_MAX, true, maxDom);
+						if (!vScratch[8]) {
+							vScratch[8] = true;
+							changed = true;
+						}
+					}
+					case OP_MORSEL_COMMIT -> {
+						boolean known = morselOutKnown;
+						long dc = morselOutCard;
+						if (immLo != 0xFFFF) {
+							dc = lookupDomCard(view, immLo, maxDom, found);
+							known = found[0];
+						}
+						if (subop == 0 || subop == 1) {
+							changed |= markCard(fUsed, fDomKnown, fDomCard, dst, dc, known, maxDom);
+							if (!fScratch[dst]) {
+								fScratch[dst] = true;
+								changed = true;
+							}
+							if (subop == 1 && !fMultiLane[dst]) {
+								fMultiLane[dst] = true;
+								changed = true;
+							}
+						} else if ((subop >= 2 && subop <= 7) || subop == 9) {
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, dc, known, maxDom);
+							if (!vScratch[dst]) {
+								vScratch[dst] = true;
+								changed = true;
+							}
+						}
+					}
+					case OP_MORSEL_END -> morselEndPc = 0;
+					case OP_SAMPLE_NEIGHBORS -> {
+						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+						boolean known = false;
+						long c = maxDom;
+						if (rel != null) {
+							c = lookupDomCard(view, rel.tgtDom, maxDom, found);
+							known = found[0];
+						}
+						if (subop == 0) {
+							changed |= markCard(fUsed, fDomKnown, fDomCard, dst, c, known, maxDom);
+							if (!fScratch[dst]) {
+								fScratch[dst] = true;
+								changed = true;
+							}
+						} else {
+							long k = (subop == 1 && immHi > 0) ? immHi : 1L;
+							long srcC = (rel != null) ? lookupDomCard(view, rel.srcDom, maxDom, found) : maxDom;
+							long outLen = Math.max(c, srcC * k);
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, outLen, known, maxDom);
+							if (!vScratch[dst]) {
+								vScratch[dst] = true;
+								changed = true;
+							}
+						}
+					}
+					case OP_GRAPH_KERNEL -> {
+						if (subop <= 3) {
+							ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+							long c = (rel != null) ? lookupDomCard(view, rel.srcDom, maxDom, found) : maxDom;
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, rel != null && found[0], maxDom);
+							if (!vScratch[dst]) {
+								vScratch[dst] = true;
+								changed = true;
+							}
+						}
+					}
+					case OP_LOAD_COLUMN -> {
+						// Zero-copy off-heap view
+						boolean known = false;
+						long c = maxDom;
+						if (subop == 0) {
+							c = lookupDomCard(view, immLo, maxDom, found);
+							known = found[0];
+						} else if (subop == 1) {
+							ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+							if (rel != null) {
+								c = rel.edgeCount;
+								known = true;
+							}
+						}
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, known, maxDom);
+					}
+					case OP_GATHER_NODE_ATTR -> {
+						if (subop == 0) {
+							long c = (inMorsel && dst >= 8) ? MORSEL_MAX : (vDomKnown[s1] ? vDomCard[s1] : maxDom);
+							boolean k = (inMorsel && dst >= 8) || vDomKnown[s1];
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, k, maxDom);
+							if (!vScratch[dst]) {
+								vScratch[dst] = true;
+								changed = true;
+							}
+						} else if (subop == 1) {
+							long dc = lookupDomCard(view, immLo, maxDom, found);
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, dc, found[0], maxDom);
+							if (!vScratch[dst]) {
+								vScratch[dst] = true;
+								changed = true;
+							}
+						}
+					}
+					case OP_GATHER_EDGE_ATTR -> {
+						if (subop == 0) {
+							long c = (inMorsel && dst >= 8) ? MORSEL_MAX : (vDomKnown[s1] ? vDomCard[s1] : maxDom);
+							boolean k = (inMorsel && dst >= 8) || vDomKnown[s1];
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, k, maxDom);
+							if (!vScratch[dst]) {
+								vScratch[dst] = true;
+								changed = true;
+							}
+						}
+					}
+					case OP_GATHER_VEC -> {
+						long c = (inMorsel && dst >= 8) ? MORSEL_MAX : (vDomKnown[s2] ? vDomCard[s2] : maxDom);
+						boolean k = (inMorsel && dst >= 8) || vDomKnown[s2];
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, k, maxDom);
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_NODE_FILTER -> {
+						boolean k = fDomKnown[s1];
+						long c = k ? fDomCard[s1] : lookupDomCard(view, immLo, maxDom, found);
+						if (!k) {
+							k = found[0];
+						}
+						changed |= markCard(fUsed, fDomKnown, fDomCard, dst, c, k, maxDom);
+						if (!fScratch[dst]) {
+							fScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_VEC_CMP, OP_VEC_3VL_OP, OP_VEC_STR_PRED, OP_VEC_MATH_ARITH, OP_VEC_MATH_EXP_LOG,
+							OP_VEC_MATH_TRIG_HYP, OP_VEC_MATH_ACT, OP_VEC_INT_BITWISE, OP_VEC_TERNARY, OP_VEC_BLEND,
+							OP_COALESCE, OP_VEC_DECIMAL_ALU -> {
+						if (inMorsel && dst >= 8) {
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, MORSEL_MAX, true, maxDom);
+						} else {
+							boolean k = vDomKnown[s1];
+							long c = k ? vDomCard[s1] : maxDom;
+							if (op == OP_VEC_TERNARY || op == OP_VEC_BLEND) {
+								if ((flags & FLAG_SCALAR_RHS) == 0) {
+									k = k && vDomKnown[s2];
+									c = Math.max(c, vDomKnown[s2] ? vDomCard[s2] : maxDom);
+								}
+								k = k && vDomKnown[s3];
+								c = Math.max(c, vDomKnown[s3] ? vDomCard[s3] : maxDom);
+							}
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, k, maxDom);
+						}
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_VEC_INIT -> {
+						boolean domMode = (subop & 8) != 0;
+						boolean known = true;
+						long len;
+						if (domMode) {
+							len = lookupDomCard(view, immLo, maxDom, found);
+							known = found[0];
+						} else {
+							len = immLo;
+						}
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, len, known, maxDom);
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_VEC_POINT -> {
+						if (subop == 1) {
+							if (!vUsed[dst] || !vScratch[dst]) {
+								vUsed[dst] = true;
+								vScratch[dst] = true;
+								changed = true;
+							}
+						} else if (subop >= 2) {
+							long c = (inMorsel && dst >= 8) ? MORSEL_MAX : (vDomKnown[s1] ? vDomCard[s1] : maxDom);
+							boolean k = (inMorsel && dst >= 8) || vDomKnown[s1];
+							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, k, maxDom);
+							if (!vScratch[dst]) {
+								vScratch[dst] = true;
+								changed = true;
+							}
+						}
+					}
+					case OP_TOP_K -> {
+						long srcC = vDomKnown[s1] ? vDomCard[s1] : maxDom;
+						long c = (immLo > 0) ? Math.min(immLo, srcC) : srcC;
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, true, maxDom);
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_INDEX_SCAN, OP_MAP_KEYS_TO_DENSE, OP_VECTOR_ANN_SEARCH -> {
+						long dc = lookupDomCard(view, immLo, maxDom, found);
+						changed |= markCard(fUsed, fDomKnown, fDomCard, dst, dc, found[0], maxDom);
+						if (!fScratch[dst]) {
+							fScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_MAP_DENSE_TO_KEYS -> {
+						long dc = lookupDomCard(view, immLo, maxDom, found);
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, dc, found[0], maxDom);
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_LANE_INIT_SEEDS, OP_LANE_INIT_GROUPS -> {
+						long dc = lookupDomCard(view, immHi, maxDom, found);
+						if (!found[0]) {
+							dc = lookupDomCard(view, immLo, maxDom, found);
+						}
+						changed |= markCard(fUsed, fDomKnown, fDomCard, dst, dc, found[0], maxDom);
+						if (!fScratch[dst] || !fMultiLane[dst]) {
+							fScratch[dst] = true;
+							fMultiLane[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_LANE_WALK -> {
+						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+						boolean known = false;
+						long outC = maxDom;
+						if (rel != null) {
+							boolean isRev = (subop == 1 || subop == 5 || subop == 6 || subop == 9);
+							outC = lookupDomCard(view, isRev ? rel.srcDom : rel.tgtDom, maxDom, found);
+							known = found[0];
+						}
+						changed |= markCard(fUsed, fDomKnown, fDomCard, dst, outC, known, maxDom);
+						if (!fScratch[dst] || !fMultiLane[dst]) {
+							fScratch[dst] = true;
+							fMultiLane[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_LANE_BITWISE -> {
+						boolean k = fDomKnown[s1] && fDomKnown[s2];
+						long c = Math.max(fDomKnown[s1] ? fDomCard[s1] : maxDom, fDomKnown[s2] ? fDomCard[s2] : maxDom);
+						changed |= markCard(fUsed, fDomKnown, fDomCard, dst, c, k, maxDom);
+						if (!fScratch[dst] || !fMultiLane[dst]) {
+							fScratch[dst] = true;
+							fMultiLane[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_LANE_FILTER_QUORUM, OP_LANE_REDUCE_AND -> {
+						long c = fDomKnown[s1] ? fDomCard[s1] : maxDom;
+						changed |= markCard(fUsed, fDomKnown, fDomCard, dst, c, fDomKnown[s1], maxDom);
+						if (!fScratch[dst]) {
+							fScratch[dst] = true;
+							changed = true;
+						}
+						if (op == OP_LANE_FILTER_QUORUM && !fMultiLane[dst]) {
+							fMultiLane[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_LANE_REDUCE_ATTR -> {
+						long c = fDomKnown[s1] ? fDomCard[s1] : maxDom;
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, fDomKnown[s1], maxDom);
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_VECTOR_RERANK -> {
+						long c = (inMorsel && dst >= 8) ? MORSEL_MAX : (fDomKnown[s1] ? fDomCard[s1] : maxDom);
+						boolean k = (inMorsel && dst >= 8) || fDomKnown[s1];
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, k, maxDom);
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_LANE_STATE_INIT -> {
+						long dc = lookupDomCard(view, immLo, maxDom, found);
+						int lk = (immHi > 0) ? immHi : 64;
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, dc, found[0], maxDom);
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+						if (lk > vLaneK[dst]) {
+							vLaneK[dst] = lk;
+							changed = true;
+						}
+					}
+					case OP_LANE_STATE_WALK -> {
+						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+						boolean known = false;
+						long outC = maxDom;
+						if (rel != null) {
+							boolean isRev = (subop == 1 || subop == 3 || subop == 5 || subop == 7 || subop == 9);
+							outC = lookupDomCard(view, isRev ? rel.srcDom : rel.tgtDom, maxDom, found);
+							known = found[0];
+						}
+						int lk = (vLaneK[s2] > 0) ? vLaneK[s2] : 64;
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, outC, known, maxDom);
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+						if (lk > vLaneK[dst]) {
+							vLaneK[dst] = lk;
+							changed = true;
+						}
+					}
+					case OP_LANE_STATE_OP -> {
+						int lk = (vLaneK[s1] > 0) ? vLaneK[s1] : 64;
+						long c = vDomKnown[s1] ? vDomCard[s1] : maxDom;
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, vDomKnown[s1], maxDom);
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+						if (lk > vLaneK[dst]) {
+							vLaneK[dst] = lk;
+							changed = true;
+						}
+					}
+					case OP_LANE_STATE_REDUCE -> {
+						long c = vDomKnown[s1] ? vDomCard[s1] : maxDom;
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, vDomKnown[s1], maxDom);
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+					}
+					case OP_VECTOR_POOL -> {
+						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+						long c = (rel != null) ? lookupDomCard(view, rel.tgtDom, maxDom, found) : maxDom;
+						changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, rel != null && found[0], maxDom);
+						if (!vScratch[dst]) {
+							vScratch[dst] = true;
+							changed = true;
+						}
+					}
+					default -> {
+					}
 				}
-				if (((w >>> 12) & ImpulseIsaTables.FLAG_EXTENDED) != 0L) {
-					i++;
-				}
+				pc += ext ? 2 : 1;
+			}
+			if (!changed) {
+				break;
 			}
 		}
 
-		// Deterministic scratch upper bound: 8 global frontier registers + BFS/arena
-		// queues + vector scratch + spill slots + program code bytes
-		long frontierBank = 8L * denseBitsetBytes + 8L * align128(256L);
-		long queueScratch = (frontierOps > 0 ? 4L : 1L) * align128((long) maxDom * 4L);
-		long vecScratch = (vectorOps > 0 ? 4L : 0L) * align128((long) maxDom * 8L);
-		long spillSlotBound = Math.max(denseBitsetBytes, align128((long) maxDom * 8L));
-		long spillScratch = (long) maxSpillSlots * spillSlotBound;
-		long scratchBytes = align128(frontierBank + queueScratch + vecScratch + spillScratch + codeBytes + 4096L);
+		// Pass 2: Compute transient peaks, straight-line sum, and subop-aware
+		// resultBytes
+		int maxOutputSlot = 0;
+		long resultBytes = 0L;
+		long singleInstPeak = 0L;
+		long straightNonRewoundSum = 0L;
+		long maxRewoundTransient = 0L;
+		long outputLiveBytes = 0L;
+
+		if (n > 0) {
+			int morselEndPc = 0;
+			long morselOutCard = maxDom;
+
+			for (int pc = 0; pc < n;) {
+				long w = program[pc];
+				int op = (int) (w & 0xFFL);
+				int subop = (int) ((w >>> 8) & 0xFL);
+				int flags = (int) ((w >>> 12) & 0xFL);
+				int s1 = (int) ((w >>> 16) & 0xFL);
+				int dst = (int) ((w >>> 20) & 0xFL);
+				int s3 = (int) ((w >>> 24) & 0xFL);
+				int imm32 = (int) (w >>> 32);
+				int immLo = imm32 & 0xFFFF;
+				int immHi = (imm32 >>> 16) & 0xFFFF;
+				boolean ext = (flags & FLAG_EXTENDED) != 0;
+				boolean inMorsel = (pc < morselEndPc);
+
+				long instPersist = 0L;
+				long instRewound = 0L;
+				long instNonRewoundTmp = 0L;
+
+				switch (op) {
+					case OP_LOAD_COLUMN -> instPersist = ZERO_COPY_V_HEADER;
+					case OP_FSEED -> {
+						if (subop != 0) {
+							long fb = fSlotBoundFor(fDomKnown[dst] ? fDomCard[dst] : maxDom, false);
+							instPersist = fb;
+						}
+					}
+					case OP_SET_OP, OP_SET_COMPLEMENT -> {
+						long c = fDomKnown[dst] ? fDomCard[dst] : maxDom;
+						instPersist = fSlotBoundFor(c, fMultiLane[dst]);
+						instNonRewoundTmp = c * 4L;
+					}
+					case OP_SET_CONVERT -> {
+						if (subop == 0 || subop == 3) {
+							long c = vDomKnown[dst] ? vDomCard[dst] : maxDom;
+							instPersist = vSlotBoundFor(c, 0);
+						} else {
+							long c = fDomKnown[dst] ? fDomCard[dst] : maxDom;
+							instPersist = fSlotBoundFor(c, false);
+						}
+					}
+					case OP_WALK, OP_WALK_FILTERED -> {
+						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+						boolean isRev = (op == OP_WALK)
+								? (subop == 1 || subop == 5 || subop == 6 || subop == 9)
+								: (subop >= 8);
+						long inC = (rel != null)
+								? lookupDomCard(view, isRev ? rel.tgtDom : rel.srcDom, maxDom, null)
+								: maxDom;
+						long outC = fDomKnown[dst] ? fDomCard[dst] : maxDom;
+						instPersist = fSlotBoundFor(outC, false);
+						instNonRewoundTmp = inC * 4L + outC * 8L + denseBytesFor(outC) + 256L;
+					}
+					case OP_SPMV -> {
+						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+						boolean isRev = (subop == 1 || subop == 3 || subop == 10 || subop == 12);
+						long inC = (rel != null)
+								? lookupDomCard(view, isRev ? rel.tgtDom : rel.srcDom, maxDom, null)
+								: maxDom;
+						long outC = vDomKnown[dst] ? vDomCard[dst] : maxDom;
+						instPersist = vSlotBoundFor(outC, 0);
+						if (subop >= 9 && subop <= 12) {
+							instRewound = Math.max(32768L, outC * 20L + denseBytesFor(outC) + 256L);
+						} else if (subop >= 13 && subop <= 15) {
+							instRewound = Math.max(32768L, inC * 4L + denseBytesFor(outC) + 256L);
+						} else {
+							instRewound = Math.max(32768L, inC * 13L + 256L);
+						}
+					}
+					case OP_WALK_MORSEL -> {
+						morselEndPc = pc + immHi;
+						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+						boolean isRev = (subop == 1 || subop == 3);
+						long inC = (rel != null)
+								? lookupDomCard(view, isRev ? rel.tgtDom : rel.srcDom, maxDom, null)
+								: maxDom;
+						morselOutCard = (rel != null)
+								? lookupDomCard(view, isRev ? rel.srcDom : rel.tgtDom, maxDom, null)
+								: maxDom;
+						instNonRewoundTmp = 32768L + inC * 8L;
+					}
+					case OP_FILTER_MORSEL -> {
+						morselEndPc = pc + immHi;
+						morselOutCard = fDomKnown[s1] ? fDomCard[s1] : maxDom;
+						instNonRewoundTmp = 32768L;
+					}
+					case OP_MORSEL_COMMIT -> {
+						long dc = (immLo != 0xFFFF) ? lookupDomCard(view, immLo, maxDom, null) : morselOutCard;
+						instNonRewoundTmp = 32768L + dc * 9L + denseBytesFor(dc);
+						if (subop == 0 || subop == 1) {
+							instPersist = fSlotBoundFor(dc, subop == 1);
+						} else if ((subop >= 2 && subop <= 7) || subop == 9) {
+							instPersist = vSlotBoundFor(dc, 0);
+						}
+					}
+					case OP_MORSEL_END -> morselEndPc = 0;
+					case OP_GRAPH_KERNEL -> {
+						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
+						long c = (rel != null) ? lookupDomCard(view, rel.srcDom, maxDom, null) : maxDom;
+						if (subop <= 3) {
+							instPersist = vSlotBoundFor(c, 0);
+						}
+						if (subop == 1 || subop == 2) {
+							instNonRewoundTmp = c * 16L;
+						} else if (subop == 3 || subop == 4) {
+							instNonRewoundTmp = c * 8L + ((c + 7L) >>> 3);
+						}
+					}
+					case OP_GATHER_NODE_ATTR, OP_GATHER_EDGE_ATTR, OP_GATHER_VEC -> {
+						if (op == OP_GATHER_NODE_ATTR && subop == 2) {
+							break;
+						}
+						if (op == OP_GATHER_EDGE_ATTR && subop != 0) {
+							break;
+						}
+						long c = (inMorsel && dst >= 8) ? MORSEL_MAX : (vDomKnown[dst] ? vDomCard[dst] : maxDom);
+						instPersist = vSlotBoundFor(c, 0);
+						instNonRewoundTmp = c * 5L + 256L;
+					}
+					case OP_NODE_FILTER -> {
+						long c = fDomKnown[dst] ? fDomCard[dst] : maxDom;
+						instPersist = fSlotBoundFor(c, false);
+						instNonRewoundTmp = c * 4L;
+					}
+					case OP_VEC_CMP, OP_VEC_3VL_OP, OP_VEC_STR_PRED, OP_VEC_MATH_ARITH, OP_VEC_MATH_EXP_LOG,
+							OP_VEC_MATH_TRIG_HYP, OP_VEC_MATH_ACT, OP_VEC_INT_BITWISE, OP_VEC_TERNARY, OP_VEC_BLEND,
+							OP_COALESCE, OP_VEC_DECIMAL_ALU, OP_VEC_INIT, OP_TOP_K, OP_MAP_DENSE_TO_KEYS,
+							OP_LANE_REDUCE_ATTR, OP_VECTOR_RERANK, OP_LANE_STATE_REDUCE, OP_VECTOR_POOL -> {
+						long c = (inMorsel && dst >= 8) ? MORSEL_MAX : (vDomKnown[dst] ? vDomCard[dst] : maxDom);
+						instPersist = vSlotBoundFor(c, 0);
+					}
+					case OP_VEC_POINT -> {
+						if (subop >= 1) {
+							long c = (inMorsel && dst >= 8) ? MORSEL_MAX : (vDomKnown[dst] ? vDomCard[dst] : maxDom);
+							instPersist = vSlotBoundFor(c, 0);
+						}
+					}
+					case OP_INDEX_SCAN, OP_MAP_KEYS_TO_DENSE, OP_VECTOR_ANN_SEARCH, OP_LANE_INIT_SEEDS,
+							OP_LANE_INIT_GROUPS, OP_LANE_WALK, OP_LANE_BITWISE, OP_LANE_FILTER_QUORUM,
+							OP_LANE_REDUCE_AND -> {
+						long c = fDomKnown[dst] ? fDomCard[dst] : maxDom;
+						instPersist = fSlotBoundFor(c, fMultiLane[dst]);
+					}
+					case OP_LANE_STATE_INIT, OP_LANE_STATE_WALK, OP_LANE_STATE_OP -> {
+						long c = vDomKnown[dst] ? vDomCard[dst] : maxDom;
+						instPersist = vSlotBoundFor(c, vLaneK[dst]);
+					}
+					case OP_COLLECT -> {
+						maxOutputSlot = Math.max(maxOutputSlot, immLo + 1);
+						if (subop == SUBOP_COLLECT_SCALAR) {
+							resultBytes += ALIGN_128;
+							instPersist = 256L;
+							outputLiveBytes += 256L;
+						} else if (subop == SUBOP_COLLECT_FRONTIER_BITSET) {
+							long c = fDomKnown[s1] ? fDomCard[s1] : maxDom;
+							long res = align128(denseBytesFor(c) * 2L + ALIGN_128);
+							resultBytes += res;
+							instPersist = res;
+							instNonRewoundTmp = c * 4L;
+							outputLiveBytes += res;
+						} else if (subop == SUBOP_COLLECT_FRONTIER_IDS) {
+							long c = fDomKnown[s1] ? fDomCard[s1] : maxDom;
+							long res = align128(vSlotBoundFor(c, 0));
+							resultBytes += res;
+							instPersist = res;
+							instNonRewoundTmp = c * 4L;
+							outputLiveBytes += res;
+						} else {
+							boolean masked = (flags & FLAG_MASKED_S3) != 0;
+							long c = masked
+									? (fDomKnown[s3] ? fDomCard[s3] : maxDom)
+									: (vDomKnown[s1] ? vDomCard[s1] : maxDom);
+							long res = align128(vSlotBoundFor(c, 0));
+							resultBytes += res;
+							if (masked) {
+								instPersist = res;
+								instNonRewoundTmp = c * 4L;
+								outputLiveBytes += res;
+							} else {
+								instPersist = ZERO_COPY_V_HEADER;
+								outputLiveBytes += ZERO_COPY_V_HEADER;
+							}
+						}
+					}
+					default -> {
+					}
+				}
+
+				long instPeak = instPersist + instNonRewoundTmp + instRewound;
+				if (instPeak > singleInstPeak) {
+					singleInstPeak = instPeak;
+				}
+				if (instRewound > maxRewoundTransient) {
+					maxRewoundTransient = instRewound;
+				}
+				if (!inMorsel) {
+					straightNonRewoundSum += instPersist + instNonRewoundTmp;
+				}
+
+				pc += ext ? 2 : 1;
+			}
+		}
+
+		long liveBytes = 0L;
+		long spillLiveBytes = 0L;
+		if (hasCall) {
+			long fMax = fSlotBoundFor(maxDom, false);
+			long vMax = vSlotBoundFor(maxDom, 0);
+			spillLiveBytes = (long) maxSpillSlots * Math.max(fMax, vMax);
+			liveBytes = 16L * fMax + 16L * vMax + spillLiveBytes + outputLiveBytes;
+		} else {
+			for (int r = 0; r < 16; r++) {
+				if (fScratch[r]) {
+					liveBytes += fSlotBoundFor(fDomKnown[r] ? fDomCard[r] : maxDom, fMultiLane[r]);
+				} else if (fUsed[r]) {
+					liveBytes += ZERO_COPY_F_HEADER;
+				}
+				if (vScratch[r]) {
+					liveBytes += vSlotBoundFor(vDomKnown[r] ? vDomCard[r] : maxDom, vLaneK[r]);
+				} else if (vUsed[r]) {
+					liveBytes += ZERO_COPY_V_HEADER;
+				}
+			}
+			int lim = Math.min(maxSpillSlots, TRACKED_SPILLS);
+			for (int s = 0; s < lim; s++) {
+				if (!spillF[s] && !spillV[s]) {
+					continue;
+				}
+				long sc = spillDomKnown[s] ? spillDomCard[s] : maxDom;
+				long sb = 0L;
+				if (spillF[s]) {
+					sb = Math.max(sb, fSlotBoundFor(sc, spillMultiLane[s]));
+				}
+				if (spillV[s]) {
+					sb = Math.max(sb, vSlotBoundFor(sc, spillLaneK[s]));
+				}
+				spillLiveBytes += sb;
+			}
+			if (maxSpillSlots > TRACKED_SPILLS) {
+				long maxSlot = Math.max(fSlotBoundFor(maxDom, false), vSlotBoundFor(maxDom, 0));
+				spillLiveBytes += (long) (maxSpillSlots - TRACKED_SPILLS) * maxSlot;
+			}
+			liveBytes += spillLiveBytes + outputLiveBytes;
+		}
+
+		long execCompact = liveBytes + 2L * singleInstPeak + 4096L;
+		long execArena = execCompact;
+		if (!hasBackEdge && !hasCall && !hasMorsel) {
+			long execStraight = straightNonRewoundSum + maxRewoundTransient + spillLiveBytes + 4096L;
+			execArena = Math.min(execCompact, execStraight);
+		}
+		long morselTls = hasMorsel ? 136192L : 0L;
+		long scratchBytes = align128(execArena + morselTls + codeBytes + 4096L);
 		resultBytes = align128(Math.max(ALIGN_128, resultBytes));
 
 		return new MemoryPlan(scratchBytes, resultBytes, maxDom, Math.max(1, maxOutputSlot));
+	}
+
+	private static boolean markCard(boolean[] used, boolean[] knownArr, long[] cardArr, int reg, long card,
+			boolean known, long maxDom) {
+		boolean changed = false;
+		if (!used[reg]) {
+			used[reg] = true;
+			changed = true;
+		}
+		if (known) {
+			if (!knownArr[reg]) {
+				knownArr[reg] = true;
+				cardArr[reg] = card;
+				changed = true;
+			} else if (card > cardArr[reg]) {
+				cardArr[reg] = card;
+				changed = true;
+			}
+		} else {
+			if (!knownArr[reg] || cardArr[reg] < maxDom) {
+				knownArr[reg] = true;
+				cardArr[reg] = maxDom;
+				changed = true;
+			}
+		}
+		return changed;
 	}
 }
