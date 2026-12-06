@@ -185,4 +185,72 @@ public final class ImpulseMemoryPlannerTest {
 		assertEquals(IMPULSE_VM_OK, ImpulseInterpreter.execute(morselProg, bind, ws4));
 		assertEquals(nTile, ws4.outputs.get(0).length);
 	}
+
+	@Test
+	void crit18SharedPlannerRegressions() {
+		final int nPin = 20_000;
+		final int nTile = 128;
+		ImpulseSnapshotView view = buildMultiDomainFixture(nPin, nTile);
+
+		// 1. OP_VECTOR_POOL uses immLo as domId (not relId) and OP_COLLECT bills embDim
+		double[][] tileEmbs = new double[nTile][64];
+		Map<Long, ImpulseVector> embAttrs = Map.of(ImpulseSnapshotView.domAttrKey(1, 0),
+				ImpulseVector.ofEmb(64, tileEmbs));
+		ImpulseSnapshotView embView = new ImpulseSnapshotView(new long[]{nPin, nTile}, view.relations, embAttrs,
+				Map.of(), Map.of());
+		long[] embProg = {enc(OP_VECTOR_POOL, 0, SUBOP_VECTOR_POOL_LOAD_NODE, 0, 0, 0, 0, pack16(1, 0)),
+				enc(OP_COLLECT, 0, SUBOP_COLLECT_VEC, 0, 0, 0, 0, pack16(0, 0)), enc(OP_HALT, 0, 0, 0, 0, 0, 0, 0)};
+		ImpulseMemoryPlanner.MemoryPlan embPlan = ImpulseMemoryPlanner.plan(embProg, embView);
+		long minEmbBytes = (long) nTile * 64L * 8L;
+		assertTrue(embPlan.resultBytes() >= minEmbBytes,
+				"OP_COLLECT of TAG_EMB must bill embDim*8, got " + embPlan.resultBytes());
+		assertTrue(embPlan.scratchBytes() < 256L * 1024L,
+				"OP_VECTOR_POOL on small domain 1 must not bill domain 0, got " + embPlan.scratchBytes());
+
+		// 2. OP_VECTOR_ANN_SEARCH writes V[dst] and OP_VECTOR_RERANK reads vDomCard[s1]
+		long[] annProg = {enc(OP_VECTOR_ANN_SEARCH, 0, SUBOP_VECTOR_ANN_SEARCH_IDS, 1, 0, 0, 0, pack16(1, 16)),
+				enc(OP_VECTOR_RERANK, 0, SUBOP_VECTOR_RERANK_COSINE, 2, 1, 0, 0, pack16(1, 0)),
+				enc(OP_COLLECT, 0, SUBOP_COLLECT_VEC, 0, 2, 0, 0, pack16(0, 0)), enc(OP_HALT, 0, 0, 0, 0, 0, 0, 0)};
+		ImpulseMemoryPlanner.MemoryPlan annPlan = ImpulseMemoryPlanner.plan(annProg, view);
+		assertTrue(annPlan.resultBytes() < 8192L,
+				"ANN+RERANK on small domain 1 must propagate vDomCard[1]=128, got resultBytes="
+						+ annPlan.resultBytes());
+
+		// 3. OP_LANE_STATE_WALK reads vLaneK[s1] (not s2) and OP_LANE_STATE_OP subop 3
+		// writes F[dst]
+		long[] lsProg = {enc(OP_LANE_STATE_INIT, 0, 0, 0, 0, 0, 0, pack16(1, 32)),
+				enc(OP_LANE_STATE_WALK, 0, 0, 1, 0, 0, 0, pack16(1, 0)),
+				enc(OP_LANE_STATE_OP, 0, SUBOP_LANE_STATE_OP_TO_LANE_FRONTIER, 2, 1, 0, 0, 0),
+				enc(OP_COLLECT, 0, SUBOP_COLLECT_VEC, 0, 1, 0, 0, pack16(0, 0)), enc(OP_HALT, 0, 0, 0, 0, 0, 0, 0)};
+		ImpulseMemoryPlanner.MemoryPlan lsPlan = ImpulseMemoryPlanner.plan(lsProg, view);
+		long minLsBytes = (long) nTile * 32L * 18L;
+		assertTrue(lsPlan.resultBytes() >= minLsBytes,
+				"COLLECT of TAG_LANE_STATE must bill laneK=32, got resultBytes=" + lsPlan.resultBytes());
+
+		// 4. OP_GRAPH_KERNEL subop 4 (TRI_COUNT_VEC) writes V[dst] and budgets
+		// symmetric adj
+		long[] triProg = {enc(OP_GRAPH_KERNEL, 0, SUBOP_GRAPH_KERNEL_TRI_COUNT_VEC, 0, 0, 0, 0, pack16(0, 0)),
+				enc(OP_COLLECT, 0, SUBOP_COLLECT_VEC, 0, 0, 0, 0, pack16(0, 0)), enc(OP_HALT, 0, 0, 0, 0, 0, 0, 0)};
+		ImpulseMemoryPlanner.MemoryPlan triPlan = ImpulseMemoryPlanner.plan(triProg, view);
+		assertTrue(triPlan.scratchBytes() >= (long) nPin * 8L * 2L,
+				"TRI_COUNT_VEC must budget V[dst] + undirected adj, got " + triPlan.scratchBytes());
+
+		// 5. OP_VEC_BLEND odd subop (scalar s3) must not contaminate domCard with
+		// unknown V[s3]
+		long[] blendProg = {enc(OP_LOAD_COLUMN, 0, SUBOP_LOAD_COLUMN_NODE_ATTR, 0, 0, 0, 0, pack16(1, 0)),
+				enc(OP_VEC_BLEND, FLAG_SCALAR_RHS, SUBOP_VEC_BLEND_KLEENE_VR, 1, 0, 0, 5, 0),
+				enc(OP_COLLECT, 0, SUBOP_COLLECT_VEC, 0, 1, 0, 0, pack16(0, 0)), enc(OP_HALT, 0, 0, 0, 0, 0, 0, 0)};
+		ImpulseMemoryPlanner.MemoryPlan blendPlan = ImpulseMemoryPlanner.plan(blendProg, view);
+		assertTrue(blendPlan.resultBytes() < 8192L,
+				"OP_VEC_BLEND with scalar s3 must keep domain 1 card=128, got resultBytes=" + blendPlan.resultBytes());
+
+		// 6. OP_MAP_KEYS_TO_DENSE subop 1 writes V[dst] with s1 card; subop 2 writes
+		// R[dst]
+		long[] mapProg = {enc(OP_LOAD_COLUMN, 0, SUBOP_LOAD_COLUMN_NODE_ATTR, 0, 0, 0, 0, pack16(1, 0)),
+				enc(OP_MAP_KEYS_TO_DENSE, 0, SUBOP_MAP_KEYS_TO_DENSE_VEC_TO_V, 1, 0, 0, 0, pack16(0, 0)),
+				enc(OP_COLLECT, 0, SUBOP_COLLECT_VEC, 0, 1, 0, 0, pack16(0, 0)), enc(OP_HALT, 0, 0, 0, 0, 0, 0, 0)};
+		ImpulseMemoryPlanner.MemoryPlan mapPlan = ImpulseMemoryPlanner.plan(mapProg, view);
+		assertTrue(mapPlan.resultBytes() < 8192L,
+				"OP_MAP_KEYS_TO_DENSE.vec_to_v must preserve s1 card=128, got resultBytes=" + mapPlan.resultBytes());
+	}
 }
