@@ -1,12 +1,12 @@
 package org.impulsegraph.vm;
 
+import org.impulsegraph.api.memory.OffHeapArena;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
-import java.lang.foreign.Arena;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -53,10 +53,10 @@ public final class VmFixtureBatchMain {
 				snapshotPath = arg.substring("--snapshot=".length());
 			}
 		}
-		Arena snapArena = null;
+		OffHeapArena snapArena = null;
 		try {
 			if (snapshotPath != null && !snapshotPath.isEmpty()) {
-				snapArena = Arena.ofConfined();
+				snapArena = OffHeapArena.ofConfined();
 				BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(Path.of(snapshotPath),
 						snapArena);
 				ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(loaded.graph());

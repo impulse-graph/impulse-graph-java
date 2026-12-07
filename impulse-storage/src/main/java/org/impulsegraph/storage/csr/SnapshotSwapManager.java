@@ -40,11 +40,11 @@ public class SnapshotSwapManager<T extends AutoCloseable> implements AutoCloseab
 		}
 
 		public void release() {
-			int remaining = activeReaders.decrementAndGet();
-			if (remaining < 0) {
-				throw new IllegalStateException("Negative reader count for Holder");
+			int prev = activeReaders.getAndUpdate(v -> v > 0 ? v - 1 : 0);
+			if (prev == 0) {
+				throw new IllegalStateException("release() called with activeReaders == 0");
 			}
-			if (remaining == 0 && retired.get()) {
+			if (prev == 1 && retired.get()) {
 				closeOnce(closeErrorHandler);
 			}
 		}

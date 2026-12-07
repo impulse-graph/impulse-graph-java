@@ -4,8 +4,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.io.IOException;
-import java.lang.foreign.Arena;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -73,7 +73,7 @@ class TestVectorSuiteTest {
 		boolean shouldSucceed = "SUCCESS".equalsIgnoreCase(manifest.expected_status());
 
 		if (shouldSucceed) {
-			try (Arena arena = Arena.ofShared()) {
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
 				BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotBytes, arena,
 						true);
 
@@ -100,7 +100,7 @@ class TestVectorSuiteTest {
 			// Expected Failure test cases (e.g. SHA256 bit-flip corruption, unsupported
 			// global features)
 			assertThrows(Exception.class, () -> {
-				try (Arena arena = Arena.ofAuto()) {
+				try (OffHeapArena arena = OffHeapArena.ofAuto()) {
 					BinarySnapshotLoader.loadSnapshot(snapshotBytes, arena, true);
 				}
 			}, "Expected failure test case " + manifest.name() + " MUST throw an exception");

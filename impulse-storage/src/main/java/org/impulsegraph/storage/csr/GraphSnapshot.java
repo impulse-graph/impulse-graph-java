@@ -1,11 +1,12 @@
 package org.impulsegraph.storage.csr;
 
-import java.lang.foreign.Arena;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 
 /**
  * High-performance off-heap multi-relation graph container holding relation
@@ -17,7 +18,7 @@ public class GraphSnapshot
 			AutoCloseable,
 			org.impulsegraph.storage.stats.StatisticsView {
 
-	private final Arena arena;
+	private final OffHeapArena arena;
 	private final Map<String, RelationSnapshot> relationMap;
 	private final Map<String, RelationSnapshot> aliasMap;
 	private final Map<String, org.impulsegraph.api.RelationSnapshot> unmodifiableRelationMap;
@@ -29,7 +30,7 @@ public class GraphSnapshot
 	private final Map<Integer, BinarySnapshotLoader.LoadedDomain> domainIdMap;
 	private final List<BinarySnapshotLoader.LoadedIndex> secondaryIndices;
 	private final org.impulsegraph.api.meta.SnapshotHeader header;
-	private final java.lang.foreign.MemorySegment rootSegment;
+	private final OffHeapSlice rootSegment;
 	private final List<org.impulsegraph.api.meta.DomainMeta> domainMetas;
 	private final Map<String, org.impulsegraph.api.meta.DomainMeta> domainMetaByName;
 	private final Map<Integer, org.impulsegraph.api.meta.DomainMeta> domainMetaById;
@@ -37,46 +38,46 @@ public class GraphSnapshot
 	private final Object sha256Lock = new Object();
 	private volatile String cachedSha256;
 
-	public GraphSnapshot(Arena arena, Map<String, RelationSnapshot> snapshots) {
+	public GraphSnapshot(OffHeapArena arena, Map<String, RelationSnapshot> snapshots) {
 		this(arena, snapshots, Map.of(), Map.of());
 	}
 
-	public GraphSnapshot(Arena arena, Map<String, RelationSnapshot> snapshots, Map<String, String> metadata) {
+	public GraphSnapshot(OffHeapArena arena, Map<String, RelationSnapshot> snapshots, Map<String, String> metadata) {
 		this(arena, snapshots, metadata, Map.of());
 	}
 
-	public GraphSnapshot(Arena arena, Map<String, RelationSnapshot> snapshots, Map<String, String> metadata,
+	public GraphSnapshot(OffHeapArena arena, Map<String, RelationSnapshot> snapshots, Map<String, String> metadata,
 			Map<String, RelationSnapshot> aliases) {
 		this(arena, snapshots, metadata, aliases, Map.of());
 	}
 
-	public GraphSnapshot(Arena arena, Map<String, RelationSnapshot> snapshots, Map<String, String> metadata,
+	public GraphSnapshot(OffHeapArena arena, Map<String, RelationSnapshot> snapshots, Map<String, String> metadata,
 			Map<String, RelationSnapshot> aliases, Map<String, BinarySnapshotLoader.LoadedDomain> domains) {
 		this(arena, snapshots, metadata, aliases, domains, List.of());
 	}
 
-	public GraphSnapshot(Arena arena, Map<String, RelationSnapshot> snapshots, Map<String, String> metadata,
+	public GraphSnapshot(OffHeapArena arena, Map<String, RelationSnapshot> snapshots, Map<String, String> metadata,
 			Map<String, RelationSnapshot> aliases, Map<String, BinarySnapshotLoader.LoadedDomain> domains,
 			List<BinarySnapshotLoader.LoadedIndex> secondaryIndices) {
 		this(arena, snapshots, metadata, aliases, domains, secondaryIndices, null, null);
 	}
 
-	public GraphSnapshot(Arena arena, Map<String, RelationSnapshot> snapshots, Map<String, String> metadata,
+	public GraphSnapshot(OffHeapArena arena, Map<String, RelationSnapshot> snapshots, Map<String, String> metadata,
 			Map<String, RelationSnapshot> aliases, Map<String, BinarySnapshotLoader.LoadedDomain> domains,
 			List<BinarySnapshotLoader.LoadedIndex> secondaryIndices, org.impulsegraph.api.meta.SnapshotHeader header,
-			java.lang.foreign.MemorySegment rootSegment) {
+			OffHeapSlice rootSegment) {
 		this(arena, snapshots, metadata, aliases, domains, domains != null ? domains.values() : List.of(),
 				secondaryIndices, header, rootSegment);
 	}
 
-	public GraphSnapshot(Arena arena, Map<String, RelationSnapshot> snapshots, Map<String, String> metadata,
+	public GraphSnapshot(OffHeapArena arena, Map<String, RelationSnapshot> snapshots, Map<String, String> metadata,
 			Map<String, RelationSnapshot> aliases, Map<String, BinarySnapshotLoader.LoadedDomain> domains,
 			java.util.Collection<BinarySnapshotLoader.LoadedDomain> orderedDomains,
 			List<BinarySnapshotLoader.LoadedIndex> secondaryIndices, org.impulsegraph.api.meta.SnapshotHeader header,
-			java.lang.foreign.MemorySegment rootSegment) {
+			OffHeapSlice rootSegment) {
 		this.arena = Objects.requireNonNull(arena, "Arena must not be null");
 		this.header = header;
-		this.rootSegment = rootSegment;
+		this.rootSegment = rootSegment != null ? rootSegment : OffHeapSlice.NULL;
 		this.secondaryIndices = (secondaryIndices != null && !secondaryIndices.isEmpty())
 				? List.copyOf(secondaryIndices)
 				: List.of();
@@ -123,7 +124,7 @@ public class GraphSnapshot
 			this.relationMap = Map.of();
 			this.unmodifiableRelationMap = Map.of();
 			this.relationsById = new RelationSnapshot[0];
-			this.maxNodeCount = maxDomNodes > 0 ? maxDomNodes : 1024 * 1024;
+			this.maxNodeCount = maxDomNodes;
 		} else {
 			java.util.LinkedHashMap<String, RelationSnapshot> copy = new java.util.LinkedHashMap<>(snapshots);
 			this.relationMap = Collections.unmodifiableMap(copy);
@@ -143,8 +144,10 @@ public class GraphSnapshot
 				}
 			}
 			RelationSnapshot[] arr = new RelationSnapshot[maxSlot + 1];
-			int nextFallbackSlot = 0;
+			java.util.List<RelationSnapshot> unassigned = new java.util.ArrayList<>();
 			int maxNodes = maxDomNodes;
+			// Pass 1: assign explicit relationId >= 0 (or explicit rel_<N> key slots) first
+			// so unassigned fallback entries never clobber slot 0 or any explicit slot.
 			for (Map.Entry<String, RelationSnapshot> entry : copy.entrySet()) {
 				String key = entry.getKey();
 				RelationSnapshot rel = entry.getValue();
@@ -152,23 +155,37 @@ public class GraphSnapshot
 					continue;
 				}
 				rel.setOwnsArena(false);
+				long rNodes = rel.getNodeCountLong();
+				if (rNodes > 0L && rNodes <= Integer.MAX_VALUE) {
+					maxNodes = Math.max(maxNodes, (int) rNodes);
+				}
+				long rTgtNodes = rel.getTargetNodeCountLong();
+				if (rTgtNodes > 0L && rTgtNodes <= Integer.MAX_VALUE) {
+					maxNodes = Math.max(maxNodes, (int) rTgtNodes);
+				}
 				int slot = rel.getRelationId();
 				if (slot < 0 && key != null && key.startsWith("rel_")) {
 					slot = parseNonNegativeSlot(key.substring(4));
 				}
-				if (slot < 0) {
-					while (nextFallbackSlot < arr.length && arr[nextFallbackSlot] != null) {
-						nextFallbackSlot++;
-					}
-					slot = nextFallbackSlot++;
-					rel.setCatalogMetadata(slot, rel.getSrcDomainId(), rel.getTgtDomainId(), rel.getEncodingId(),
-							rel.getSectionFeatures(), rel.getComponentIds());
-				}
 				if (slot >= 0 && slot < arr.length) {
 					arr[slot] = rel;
+				} else if (slot < 0) {
+					unassigned.add(rel);
 				}
-				maxNodes = Math.max(maxNodes, rel.getNodeCount());
-				maxNodes = Math.max(maxNodes, rel.getTargetNodeCount());
+			}
+			// Pass 2: place unassigned relationId < 0 entries strictly into free slots.
+			int nextFallbackSlot = 0;
+			for (RelationSnapshot rel : unassigned) {
+				while (nextFallbackSlot < arr.length && arr[nextFallbackSlot] != null) {
+					nextFallbackSlot++;
+				}
+				if (nextFallbackSlot >= arr.length) {
+					arr = java.util.Arrays.copyOf(arr, nextFallbackSlot + 1);
+				}
+				int slot = nextFallbackSlot++;
+				rel.setCatalogMetadata(slot, rel.getSrcDomainId(), rel.getTgtDomainId(), rel.getEncodingId(),
+						rel.getSectionFeatures(), rel.getComponentIds());
+				arr[slot] = rel;
 			}
 			this.relationsById = arr;
 			this.maxNodeCount = maxNodes;
@@ -448,15 +465,15 @@ public class GraphSnapshot
 	}
 
 	@Override
-	public java.util.List<java.lang.foreign.MemorySegment> getDomainAttributeSegments(String domainName) {
+	public java.util.List<OffHeapSlice> getDomainAttributeSegments(String domainName) {
 		BinarySnapshotLoader.LoadedDomain dom = getDomain(domainName);
 		return dom != null ? dom.attributeSegments() : java.util.List.of();
 	}
 
 	@Override
-	public java.lang.foreign.MemorySegment getDomainAttributeSegment(String domainName, String attrName) {
+	public OffHeapSlice getDomainAttributeSegment(String domainName, String attrName) {
 		BinarySnapshotLoader.LoadedDomain dom = getDomain(domainName);
-		return dom != null ? dom.getAttributeSegment(attrName) : java.lang.foreign.MemorySegment.NULL;
+		return dom != null ? dom.getAttributeSegment(attrName) : OffHeapSlice.NULL;
 	}
 
 	@Override
@@ -498,24 +515,22 @@ public class GraphSnapshot
 							+ attr.scale() + "), expected DECIMAL(" + expectedPrecision + ", " + expectedScale + ")");
 		}
 		if (attr.isNullable()) {
-			java.lang.foreign.MemorySegment valSeg = dom.getValiditySegment(attrName);
-			if (valSeg == null || valSeg.address() == 0L || valSeg.byteSize() <= (nodeId >>> 3)) {
+			OffHeapSlice valSeg = dom.getValiditySegment(attrName);
+			if (valSeg == null || valSeg.isNull() || valSeg.byteSize() <= (nodeId >>> 3)) {
 				throw new IllegalStateException("Validity bitmap unavailable for nullable DECIMAL64 attribute '"
 						+ domainName + "." + attrName + "'");
 			}
-			byte b = valSeg.get(java.lang.foreign.ValueLayout.JAVA_BYTE, nodeId >>> 3);
+			byte b = valSeg.getByte(nodeId >>> 3);
 			if ((b & (1 << (int) (nodeId & 7L))) == 0) {
 				return null;
 			}
 		}
-		java.lang.foreign.MemorySegment dataSeg = dom.getAttributeSegment(attrName);
-		if (dataSeg == null || dataSeg.address() == 0L || dataSeg.byteSize() < (nodeId + 1L) * 8L) {
+		OffHeapSlice dataSeg = dom.getAttributeSegment(attrName);
+		if (dataSeg == null || dataSeg.isNull() || dataSeg.byteSize() < (nodeId + 1L) * 8L) {
 			throw new IllegalStateException(
 					"Attribute segment unavailable for '" + domainName + "." + attrName + "' at nodeId=" + nodeId);
 		}
-		long unscaled = dataSeg.get(
-				java.lang.foreign.ValueLayout.JAVA_LONG_UNALIGNED.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN),
-				nodeId * 8L);
+		long unscaled = dataSeg.getLongAtIndexLE(nodeId);
 		return new org.impulsegraph.api.Decimal64(unscaled, attr.precision(), attr.scale());
 	}
 
@@ -557,9 +572,13 @@ public class GraphSnapshot
 	}
 
 	@Override
-	public java.lang.foreign.MemorySegment getRelationTargetsSegment(String relationName) {
+	public OffHeapSlice getRelationTargetsSegment(String relationName) {
 		RelationSnapshot rel = getRelationSnapshot(relationName);
 		return rel != null ? rel.getColumnTargetsSegment() : null;
+	}
+
+	public OffHeapSlice getRootSegment() {
+		return rootSegment;
 	}
 
 	@Override
@@ -572,9 +591,7 @@ public class GraphSnapshot
 		if (header != null) {
 			return header.fileSizeBytes();
 		}
-		return (rootSegment != null && !rootSegment.equals(java.lang.foreign.MemorySegment.NULL))
-				? rootSegment.byteSize()
-				: 0L;
+		return (rootSegment != null && !rootSegment.isNull()) ? rootSegment.byteSize() : 0L;
 	}
 
 	@Override
@@ -611,8 +628,7 @@ public class GraphSnapshot
 		if (cached != null) {
 			return cached;
 		}
-		if (rootSegment == null || rootSegment.equals(java.lang.foreign.MemorySegment.NULL)
-				|| rootSegment.byteSize() <= 0L) {
+		if (rootSegment == null || rootSegment.isNull() || rootSegment.byteSize() <= 0L) {
 			return "";
 		}
 		synchronized (sha256Lock) {
@@ -622,7 +638,7 @@ public class GraphSnapshot
 			}
 			enterQuery();
 			try {
-				if (!rootSegment.scope().isAlive()) {
+				if (!rootSegment.isAlive()) {
 					throw new IllegalStateException("Snapshot is closed");
 				}
 				java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
@@ -630,8 +646,7 @@ public class GraphSnapshot
 				byte[] chunk = new byte[65536];
 				for (long off = 0L; off < total; off += chunk.length) {
 					int len = (int) Math.min(chunk.length, total - off);
-					java.lang.foreign.MemorySegment.copy(rootSegment, java.lang.foreign.ValueLayout.JAVA_BYTE, off,
-							chunk, 0, len);
+					rootSegment.copyToByteArray(off, chunk, 0, len);
 					md.update(chunk, 0, len);
 				}
 				String hex = java.util.HexFormat.of().formatHex(md.digest());
@@ -663,7 +678,7 @@ public class GraphSnapshot
 			false);
 
 	public boolean isAlive() {
-		return !retiring.get() && !arenaClosed.get() && (arena == null || arena.scope().isAlive());
+		return !retiring.get() && !arenaClosed.get() && (arena == null || arena.isAlive());
 	}
 
 	public void enterQuery() {
@@ -681,10 +696,9 @@ public class GraphSnapshot
 	}
 
 	public void exitQuery() {
-		long prev = activeQueryCount.getAndUpdate(v -> v > 0L ? v - 1L : -1L);
-		if (prev <= 0L) {
-			activeQueryCount.compareAndSet(-1L, 0L);
-			throw new IllegalStateException("exitQuery() called without a matching enterQuery()");
+		long prev = activeQueryCount.getAndUpdate(v -> v > 0L ? v - 1L : 0L);
+		if (prev == 0L) {
+			throw new IllegalStateException("exitQuery() called with activeQueryCount == 0");
 		}
 		if (prev == 1L && retiring.get()) {
 			closeArenaOnce();
@@ -733,12 +747,17 @@ public class GraphSnapshot
 
 	private void closeArenaOnce() {
 		if (arena != null && arenaClosed.compareAndSet(false, true)) {
-			if (arena.scope().isAlive()) {
-				try {
+			try {
+				if (arena.isAlive()) {
 					arena.close();
-				} catch (UnsupportedOperationException ignored) {
-					// Auto or global arenas are managed by the GC/runtime
 				}
+			} catch (UnsupportedOperationException ignored) {
+				// Auto or global arenas are managed by the GC/runtime
+			} catch (RuntimeException | Error t) {
+				if (arena.isAlive()) {
+					arenaClosed.set(false);
+				}
+				throw t;
 			}
 		}
 	}

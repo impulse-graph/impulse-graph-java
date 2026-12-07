@@ -1,5 +1,6 @@
 package org.impulsegraph.builder;
 
+import org.impulsegraph.api.memory.OffHeapArena;
 import org.impulsegraph.builder.api.*;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.impulsegraph.storage.csr.GraphSnapshot;
@@ -7,7 +8,6 @@ import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
-import java.lang.foreign.Arena;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -48,7 +48,7 @@ class SnapshotBuilderDiskAndVmTest {
 			assertTrue(Files.size(tempSnapshot) > 4096);
 
 			// Load snapshot from file
-			try (Arena arena = Arena.ofConfined()) {
+			try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 				BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(tempSnapshot, arena);
 				assertNotNull(loaded);
 

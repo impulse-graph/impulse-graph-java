@@ -4,8 +4,8 @@ import com.sun.management.ThreadMXBean;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -58,8 +58,8 @@ public final class EngineCoreInvariantsTest {
 
 	@Test
 	void upfrontValidationRejectsInvalidWidthAndTruncatedSegments() {
-		try (Arena arena = Arena.ofConfined()) {
-			MemorySegment tiny = arena.allocate(4L);
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			OffHeapSlice tiny = arena.allocate(4L, 4L);
 			// Invalid nodeIdWidth = 1
 			assertThrows(IllegalArgumentException.class, () -> new ImpulseSnapshotView.RelView(0, 0, 0, tiny, tiny,
 					null, null, (byte) 1, (byte) 4, 0, 0, 0, Map.of(), true, false));
@@ -99,7 +99,7 @@ public final class EngineCoreInvariantsTest {
 			return;
 
 		ThreadMXBean tmxb = (ThreadMXBean) ManagementFactory.getThreadMXBean();
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			var loaded = BinarySnapshotLoader.loadSnapshot(hetio, arena);
 			// Warm up adapter classloading once
 			ImpulseSnapshotAdapter.from(loaded.graph());

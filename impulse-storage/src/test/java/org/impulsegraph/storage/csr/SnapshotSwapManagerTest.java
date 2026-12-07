@@ -2,14 +2,14 @@ package org.impulsegraph.storage.csr;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import org.junit.jupiter.api.Test;
 
 class SnapshotSwapManagerTest {
 
 	@Test
 	void testSwapAndRelease() throws Exception {
-		Arena arena1 = Arena.ofShared();
+		OffHeapArena arena1 = OffHeapArena.ofShared();
 		RelationSnapshot initialSnapshot = new RelationSnapshot(arena1, 1, 1, new int[]{0, 1}, new int[]{0});
 
 		try (SnapshotSwapManager<RelationSnapshot> swapManager = new SnapshotSwapManager<>(initialSnapshot)) {
@@ -17,7 +17,7 @@ class SnapshotSwapManagerTest {
 			assertNotNull(holder1);
 			assertEquals(initialSnapshot, holder1.getResource());
 
-			Arena arena2 = Arena.ofShared();
+			OffHeapArena arena2 = OffHeapArena.ofShared();
 			RelationSnapshot newSnapshot = new RelationSnapshot(arena2, 2, 2, new int[]{0, 1, 2}, new int[]{0, 1});
 
 			swapManager.swap(newSnapshot);
@@ -31,7 +31,7 @@ class SnapshotSwapManagerTest {
 
 			// Wait briefly for virtual thread async cleanup
 			Thread.sleep(100);
-			assertFalse(arena1.scope().isAlive(), "Old arena should be closed after swap and release");
+			assertFalse(arena1.isAlive(), "Old arena should be closed after swap and release");
 
 			holder2.release();
 		}

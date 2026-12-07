@@ -7,7 +7,7 @@ import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.impulsegraph.storage.csr.GraphSnapshot;
 import org.impulsegraph.storage.csr.RelationSnapshot;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -29,7 +29,7 @@ public class RbacSnapshotQueryExample {
 		System.out.println("[+] Loading binary snapshot: " + snapshotPath);
 
 		// 1. Allocate shared memory arena for off-heap C-ABI graph buffers
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			BinarySnapshotLoader.LoadedSnapshot loadedSnapshot = BinarySnapshotLoader.loadSnapshot(snapshotPath, arena);
 
 			System.out.printf("[+] Snapshot Magic: 0x%X | Version: %d | SHA256: %s%n", loadedSnapshot.magic(),

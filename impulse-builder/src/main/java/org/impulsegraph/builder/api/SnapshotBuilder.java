@@ -15,9 +15,9 @@ import java.security.cert.Certificate;
 import java.util.List;
 
 /**
- * Fluent builder entry point for streaming Impulse Binary Snapshots (.imps
- * v0.9.0) with strict single-pass S3 semantics and bounded O(chunk) heap
- * footprint.
+ * Fluent builder entry point for streaming Impulse Binary Snapshots
+ * ({@code .imps} v0.9.0 / v0.10.0 / v0.11.0) with strict single-pass S3
+ * semantics and bounded O(chunk) heap footprint.
  */
 public interface SnapshotBuilder {
 
@@ -26,8 +26,8 @@ public interface SnapshotBuilder {
 	}
 
 	/**
-	 * Configures target binary snapshot specification version (e.g. 9 for v0.9.0 or
-	 * 10 for v0.10.0).
+	 * Configures target binary snapshot specification version (9 for v0.9.0, 10 for
+	 * v0.10.0, or 11 for v0.11.0; default is 11).
 	 */
 	default SnapshotBuilder withVersion(short version) {
 		return this;

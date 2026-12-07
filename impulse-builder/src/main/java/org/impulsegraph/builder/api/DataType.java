@@ -3,7 +3,8 @@ package org.impulsegraph.builder.api;
 import java.util.Objects;
 
 /**
- * Attribute data type specification conforming to C-ABI Binary Snapshot v0.9.0.
+ * Attribute data type specification conforming to C-ABI Binary Snapshot
+ * v0.11.0.
  */
 public final class DataType {
 
@@ -69,6 +70,7 @@ public final class DataType {
 		if (base.isVariableLength()) {
 			throw new IllegalArgumentException("Variable length types cannot be fixed-width vectors");
 		}
+		Math.multiplyExact(base.elementSize, dimension);
 		return new DataType(base.baseCode, base.elementSize, dimension, base.precision, base.scale,
 				base.name + "[" + dimension + "]");
 	}

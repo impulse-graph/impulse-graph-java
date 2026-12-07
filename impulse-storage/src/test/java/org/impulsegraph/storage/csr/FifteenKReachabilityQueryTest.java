@@ -3,7 +3,7 @@ package org.impulsegraph.storage.csr;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -24,7 +24,7 @@ class FifteenKReachabilityQueryTest {
 
 		byte[] snapshotBytes = Files.readAllBytes(snapshotPath);
 
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotBytes, arena, true);
 			assertNotNull(loaded);
 			GraphSnapshot graph = loaded.graph();

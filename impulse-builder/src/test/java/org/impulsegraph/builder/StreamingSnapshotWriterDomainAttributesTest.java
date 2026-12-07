@@ -1,5 +1,7 @@
 package org.impulsegraph.builder;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.builder.api.*;
 import org.impulsegraph.builder.spi.AttributeChunkIterator;
 import org.impulsegraph.builder.spi.AttributeDataSource;
@@ -10,9 +12,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -49,10 +48,10 @@ class StreamingSnapshotWriterDomainAttributesTest {
 					}
 
 					@Override
-					public int nextChunk(MemorySegment destination, int limit) {
+					public int nextChunk(OffHeapSlice destination, int limit) {
 						int count = 0;
 						while (index < ages.length && count < limit) {
-							destination.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, count, ages[index++]);
+							destination.setIntAtIndexLE(count, ages[index++]);
 							count++;
 						}
 						return count;
@@ -61,8 +60,9 @@ class StreamingSnapshotWriterDomainAttributesTest {
 			}
 		};
 
-		// Attribute 2: score (float64 nullable) for 5 users [1.5, 2.5, 3.5, 4.5, 5.5]
-		double[] scores = {1.5, 2.5, 3.5, 4.5, 5.5};
+		// Attribute 2: score (float64 nullable) for 5 users [1.5, null, 3.5, 4.5, null]
+		double[] scores = {1.5, 0.0, 3.5, 4.5, 0.0};
+		boolean[] scoreValid = {true, false, true, true, false};
 		AttributeDataSource scoreSource = new AttributeDataSource() {
 			@Override
 			public DataType dataType() {
@@ -85,10 +85,22 @@ class StreamingSnapshotWriterDomainAttributesTest {
 					}
 
 					@Override
-					public int nextChunk(MemorySegment destination, int limit) {
+					public int nextChunk(OffHeapSlice destination, int limit) {
 						int count = 0;
 						while (index < scores.length && count < limit) {
-							destination.setAtIndex(ValueLayout.JAVA_DOUBLE_UNALIGNED, count, scores[index++]);
+							destination.setDoubleAtIndexLE(count, scores[index++]);
+							count++;
+						}
+						return count;
+					}
+
+					@Override
+					public int nextChunk(OffHeapSlice destination, boolean[] validityBits, int limit) {
+						int count = 0;
+						while (index < scores.length && count < limit) {
+							validityBits[count] = scoreValid[index];
+							destination.setDoubleAtIndexLE(count, scores[index]);
+							index++;
 							count++;
 						}
 						return count;
@@ -118,8 +130,8 @@ class StreamingSnapshotWriterDomainAttributesTest {
 		assertThat(Files.exists(snapshotPath)).isTrue();
 
 		// Load back via BinarySnapshotLoader
-		try (Arena arena = Arena.ofConfined()) {
-			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotPath, arena);
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotPath, arena, true);
 			assertThat(loaded).isNotNull();
 			assertThat(loaded.version()).isEqualTo((short) 10);
 			assertThat(loaded.domainCount()).isEqualTo(2);
@@ -131,22 +143,26 @@ class StreamingSnapshotWriterDomainAttributesTest {
 			assertThat(dom.keyAttrIndex()).isEqualTo(0);
 
 			// Check age attribute
-			MemorySegment ageSeg = dom.getAttributeSegment("age");
-			assertThat(ageSeg).isNotNull().isNotEqualTo(MemorySegment.NULL);
+			OffHeapSlice ageSeg = dom.getAttributeSegment("age");
+			assertThat(ageSeg).isNotNull().isNotEqualTo(OffHeapSlice.NULL);
 			for (int i = 0; i < ages.length; i++) {
-				assertThat(ageSeg.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, i)).isEqualTo(ages[i]);
+				assertThat(ageSeg.getIntAtIndexLE(i)).isEqualTo(ages[i]);
 			}
 
 			// Check score attribute
-			MemorySegment scoreSeg = dom.getAttributeSegment("score");
-			assertThat(scoreSeg).isNotNull().isNotEqualTo(MemorySegment.NULL);
+			OffHeapSlice scoreSeg = dom.getAttributeSegment("score");
+			assertThat(scoreSeg).isNotNull().isNotEqualTo(OffHeapSlice.NULL);
 			for (int i = 0; i < scores.length; i++) {
-				assertThat(scoreSeg.getAtIndex(ValueLayout.JAVA_DOUBLE_UNALIGNED, i)).isEqualTo(scores[i]);
+				assertThat(scoreSeg.getDoubleAtIndexLE(i)).isEqualTo(scores[i]);
 			}
 
-			// Check validity segment for nullable score
-			MemorySegment scoreVal = dom.getValiditySegment("score");
-			assertThat(scoreVal).isNotNull().isNotEqualTo(MemorySegment.NULL);
+			// Check validity segment for nullable score reflects exact supplied null bits
+			OffHeapSlice scoreVal = dom.getValiditySegment("score");
+			assertThat(scoreVal).isNotNull().isNotEqualTo(OffHeapSlice.NULL);
+			for (int i = 0; i < scoreValid.length; i++) {
+				boolean bit = ((scoreVal.getByte(i / 8) >>> (i % 8)) & 1) != 0;
+				assertThat(bit).isEqualTo(scoreValid[i]);
+			}
 
 			// Check GraphSnapshot domain attribute query APIs
 			GraphSnapshot graph = loaded.graph();

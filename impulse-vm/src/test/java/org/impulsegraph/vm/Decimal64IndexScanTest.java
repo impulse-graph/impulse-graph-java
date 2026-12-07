@@ -7,7 +7,7 @@ import org.impulsegraph.storage.csr.GraphSnapshot;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.lang.management.ManagementFactory;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -169,7 +169,7 @@ public final class Decimal64IndexScanTest {
 				4_000L};
 		boolean[] balValid = {true, false, true, true, false, false, false, false, true, true, false, true};
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot emptyGraph = new GraphSnapshot(arena, Map.of());
 			BinarySnapshotLoader.LoadedSnapshot emptyLoaded = new BinarySnapshotLoader.DefaultLoadedSnapshot(0x494D5053,
 					(short) 11, emptyGraph, Map.of(), Map.of(), Map.of(), Map.of());
@@ -326,7 +326,7 @@ public final class Decimal64IndexScanTest {
 		legacyPerm.putInt(2);
 		legacyPerm.putInt(3);
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot emptyGraph = new GraphSnapshot(arena, Map.of());
 			BinarySnapshotLoader.LoadedSnapshot emptyLoaded = new BinarySnapshotLoader.DefaultLoadedSnapshot(0x494D5053,
 					(short) 11, emptyGraph, Map.of(), Map.of(), Map.of(), Map.of());

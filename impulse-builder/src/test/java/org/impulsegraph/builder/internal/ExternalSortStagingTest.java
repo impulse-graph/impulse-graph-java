@@ -3,6 +3,7 @@ package org.impulsegraph.builder.internal;
 import net.jqwik.api.ForAll;
 import net.jqwik.api.Property;
 import net.jqwik.api.constraints.IntRange;
+import org.impulsegraph.api.memory.OffHeapArena;
 import org.impulsegraph.builder.SimpleEdgeSource;
 import org.impulsegraph.builder.api.*;
 import org.impulsegraph.builder.spi.EdgeChunkIterator;
@@ -15,9 +16,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
@@ -97,7 +95,8 @@ class ExternalSortStagingTest {
 		};
 
 		Path prefix = tempDir.resolve("test_100k");
-		ExternalSortStaging.TopologyFiles csrFiles = staging.buildCsr(srcNodeCount, totalEdges, 4, 4, prefix, reader);
+		ExternalSortStaging.TopologyFiles csrFiles = staging.buildCsr(srcNodeCount, tgtNodeCount, totalEdges, 4, 4,
+				prefix, reader);
 
 		assertThat(Files.exists(csrFiles.rowOffsetsFile())).isTrue();
 		assertThat(Files.exists(csrFiles.columnTargetsFile())).isTrue();
@@ -246,7 +245,8 @@ class ExternalSortStagingTest {
 		};
 
 		Path prefix = tempDir.resolve("direct_buf_test");
-		try (ExternalSortStaging.TopologyFiles csr = staging.buildCsr(srcNodeCount, edgeCount, 4, 4, prefix, reader);
+		try (ExternalSortStaging.TopologyFiles csr = staging.buildCsr(srcNodeCount, tgtNodeCount, edgeCount, 4, 4,
+				prefix, reader);
 				ExternalSortStaging.TopologyFiles csc = staging.buildCscFromCsr(tgtNodeCount, edgeCount, 4, 4, 4,
 						prefix, csr.rowOffsetsFile(), csr.columnTargetsFile(), srcNodeCount)) {
 
@@ -319,8 +319,8 @@ class ExternalSortStagingTest {
 			}
 		};
 
-		try (ExternalSortStaging.TopologyFiles csr = staging.buildCsr(srcCount, edgeCount, tgtIdWidth, edgeIndexWidth,
-				prefix, reader);
+		try (ExternalSortStaging.TopologyFiles csr = staging.buildCsr(srcCount, tgtCount, edgeCount, tgtIdWidth,
+				edgeIndexWidth, prefix, reader);
 				ExternalSortStaging.TopologyFiles csc = staging.buildCscFromCsr(tgtCount, edgeCount, srcIdWidth,
 						tgtIdWidth, edgeIndexWidth, prefix, csr.rowOffsetsFile(), csr.columnTargetsFile(), srcCount)) {
 
@@ -365,7 +365,7 @@ class ExternalSortStagingTest {
 		assertThat(Files.size(snapshotFile)).isGreaterThan(4096);
 
 		// Load and verify snapshot
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotFile, arena);
 			assertThat(loaded).isNotNull();
 
@@ -428,7 +428,7 @@ class ExternalSortStagingTest {
 		};
 
 		Path zeroPrefix = tempDir.resolve("zero_edge");
-		try (ExternalSortStaging.TopologyFiles csr = staging.buildCsr(10, 0, 4, 4, zeroPrefix, emptyReader);
+		try (ExternalSortStaging.TopologyFiles csr = staging.buildCsr(10, 10, 0, 4, 4, zeroPrefix, emptyReader);
 				ExternalSortStaging.TopologyFiles csc = staging.buildCscFromCsr(10, 0, 4, 4, 4, zeroPrefix,
 						csr.rowOffsetsFile(), csr.columnTargetsFile(), 10)) {
 
@@ -465,7 +465,7 @@ class ExternalSortStagingTest {
 		};
 
 		Path singlePrefix = tempDir.resolve("single_edge");
-		try (ExternalSortStaging.TopologyFiles csr = staging.buildCsr(10, 1, 4, 4, singlePrefix, singleReader);
+		try (ExternalSortStaging.TopologyFiles csr = staging.buildCsr(10, 10, 1, 4, 4, singlePrefix, singleReader);
 				ExternalSortStaging.TopologyFiles csc = staging.buildCscFromCsr(10, 1, 4, 4, 4, singlePrefix,
 						csr.rowOffsetsFile(), csr.columnTargetsFile(), 10)) {
 
@@ -556,7 +556,8 @@ class ExternalSortStagingTest {
 			};
 
 			Path prefix = propDir.resolve("prop");
-			try (ExternalSortStaging.TopologyFiles csr = staging.buildCsr(srcCount, edges.size(), 4, 4, prefix, reader);
+			try (ExternalSortStaging.TopologyFiles csr = staging.buildCsr(srcCount, tgtCount, edges.size(), 4, 4,
+					prefix, reader);
 					ExternalSortStaging.TopologyFiles csc = staging.buildCscFromCsr(tgtCount, edges.size(), 4, 4, 4,
 							prefix, csr.rowOffsetsFile(), csr.columnTargetsFile(), srcCount)) {
 

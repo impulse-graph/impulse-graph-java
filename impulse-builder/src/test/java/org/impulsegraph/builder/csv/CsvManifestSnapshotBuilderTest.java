@@ -1,5 +1,7 @@
 package org.impulsegraph.builder.csv;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedAttribute;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain;
@@ -9,12 +11,8 @@ import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -63,7 +61,7 @@ class CsvManifestSnapshotBuilderTest {
 		assertTrue(Files.exists(outImps));
 		assertTrue(Files.size(outImps) > 4096);
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(outImps, arena);
 			assertNotNull(loaded);
 			assertEquals(9, loaded.version());
@@ -115,7 +113,7 @@ class CsvManifestSnapshotBuilderTest {
 			RelationSnapshot mat50Zero = (RelationSnapshot) loaded.graph().getRelationSnapshot("MAT50_ZERO_CSR");
 			int obsIdx = mat50Zero.findAttributeIndex("MatGrid50.opt_obs_f32");
 			assertTrue(obsIdx >= 0, "Expected MatGrid50.opt_obs_f32 on MAT50_ZERO_CSR");
-			MemorySegment obsValidSeg = mat50Zero.getValiditySegments().get(obsIdx);
+			OffHeapSlice obsValidSeg = mat50Zero.getValiditySegments().get(obsIdx);
 			assertEquals(128L, obsValidSeg.byteSize());
 			int validCount50 = countValidBits(obsValidSeg, 50);
 			assertEquals(40, validCount50, "MatGrid50.opt_obs_f32 must have 40 valid entries and 10 nulls");
@@ -126,7 +124,7 @@ class CsvManifestSnapshotBuilderTest {
 					.getRelationSnapshot("MAT100_STOCHASTIC_CSR");
 			int priorIdx = mat100Stoch.findAttributeIndex("MatNet100.opt_prior_f32");
 			assertTrue(priorIdx >= 0, "Expected MatNet100.opt_prior_f32 on MAT100_STOCHASTIC_CSR");
-			MemorySegment priorValidSeg = mat100Stoch.getValiditySegments().get(priorIdx);
+			OffHeapSlice priorValidSeg = mat100Stoch.getValiditySegments().get(priorIdx);
 			assertEquals(128L, priorValidSeg.byteSize());
 			int validCount100 = countValidBits(priorValidSeg, 100);
 			assertEquals(80, validCount100, "MatNet100.opt_prior_f32 must have 80 valid entries and 20 nulls");
@@ -146,7 +144,7 @@ class CsvManifestSnapshotBuilderTest {
 		CsvManifestSnapshotBuilder.buildViaStreamingSnapshotWriter(manifestPath, outStreaming);
 		assertTrue(Files.exists(outStreaming));
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(outStreaming, arena);
 			assertEquals(16, loaded.domainsById().size());
 			assertEquals(26, loaded.relationsById().size());
@@ -172,10 +170,10 @@ class CsvManifestSnapshotBuilderTest {
 		}
 	}
 
-	private static int countValidBits(MemorySegment validSeg, int numElements) {
+	private static int countValidBits(OffHeapSlice validSeg, int numElements) {
 		int valid = 0;
 		for (int i = 0; i < numElements; i++) {
-			byte b = validSeg.get(ValueLayout.JAVA_BYTE, i / 8);
+			byte b = validSeg.getByte(i / 8);
 			if ((b & (1 << (i % 8))) != 0) {
 				valid++;
 			}

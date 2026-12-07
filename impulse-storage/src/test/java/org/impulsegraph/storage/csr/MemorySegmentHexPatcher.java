@@ -1,19 +1,18 @@
 package org.impulsegraph.storage.csr;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-import java.nio.ByteOrder;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
+
 import java.util.HexFormat;
 
 /**
- * Off-heap {@link MemorySegment} hex-level inspection and mutation utility
+ * Off-heap {@link OffHeapSlice} hex-level inspection and mutation utility
  * modeled on SQLite's {@code src/test_hexio.c} ({@code hexio_read},
  * {@code hexio_write}).
  *
  * <p>
- * Operates strictly on in-memory {@link Arena} buffers without writing corrupt
- * {@code .imps} files to disk (AGENTS.md Rules 3.6 and 3.17).
+ * Operates strictly on in-memory {@link OffHeapArena} buffers without writing
+ * corrupt {@code .imps} files to disk (AGENTS.md Rules 3.6 and 3.17).
  */
 public final class MemorySegmentHexPatcher {
 
@@ -25,18 +24,22 @@ public final class MemorySegmentHexPatcher {
 	/**
 	 * Allocate a mutable off-heap copy of {@code srcBytes} inside {@code arena}.
 	 */
-	public static MemorySegment cloneBytes(Arena arena, byte[] srcBytes) {
-		MemorySegment seg = arena.allocate(srcBytes.length, 128);
-		MemorySegment.copy(srcBytes, 0, seg, ValueLayout.JAVA_BYTE, 0, srcBytes.length);
+	public static OffHeapSlice cloneBytes(OffHeapArena arena, byte[] srcBytes) {
+		OffHeapSlice seg = arena.allocate(srcBytes.length, 128L);
+		if (srcBytes.length > 0) {
+			seg.copyFromByteArray(srcBytes, 0, 0L, srcBytes.length);
+		}
 		return seg;
 	}
 
 	/**
 	 * Allocate a mutable off-heap copy of {@code srcSeg} inside {@code arena}.
 	 */
-	public static MemorySegment cloneSegment(Arena arena, MemorySegment srcSeg) {
-		MemorySegment seg = arena.allocate(srcSeg.byteSize(), 128);
-		seg.copyFrom(srcSeg);
+	public static OffHeapSlice cloneSegment(OffHeapArena arena, OffHeapSlice srcSeg) {
+		OffHeapSlice seg = arena.allocate(srcSeg.byteSize(), 128L);
+		if (srcSeg.byteSize() > 0L) {
+			seg.copyFrom(srcSeg);
+		}
 		return seg;
 	}
 
@@ -44,9 +47,8 @@ public final class MemorySegmentHexPatcher {
 	 * Read {@code length} bytes starting at {@code offset} as an uppercase hex
 	 * string (equivalent to SQLite's {@code hexio_read}).
 	 */
-	public static String readHex(MemorySegment seg, long offset, int length) {
-		byte[] bytes = new byte[length];
-		MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, offset, bytes, 0, length);
+	public static String readHex(OffHeapSlice seg, long offset, int length) {
+		byte[] bytes = seg.toByteArray(offset, length);
 		return HEX.formatHex(bytes);
 	}
 
@@ -54,39 +56,39 @@ public final class MemorySegmentHexPatcher {
 	 * Overwrite bytes starting at {@code offset} with the decoded {@code hexBytes}
 	 * (whitespace-insensitive, equivalent to SQLite's {@code hexio_write}).
 	 */
-	public static int writeHex(MemorySegment seg, long offset, String hexBytes) {
+	public static int writeHex(OffHeapSlice seg, long offset, String hexBytes) {
 		String compact = hexBytes.replaceAll("\\s+", "");
 		byte[] raw = HEX.parseHex(compact);
-		MemorySegment.copy(raw, 0, seg, ValueLayout.JAVA_BYTE, offset, raw.length);
+		seg.copyFromByteArray(raw, 0, offset, raw.length);
 		return raw.length;
 	}
 
 	/**
 	 * Patch a 16-bit little-endian integer at {@code offset}.
 	 */
-	public static void writeU16Le(MemorySegment seg, long offset, int value) {
-		seg.set(ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), offset, (short) value);
+	public static void writeU16Le(OffHeapSlice seg, long offset, int value) {
+		seg.setShortLE(offset, (short) value);
 	}
 
 	/**
 	 * Patch a 32-bit little-endian integer at {@code offset}.
 	 */
-	public static void writeU32Le(MemorySegment seg, long offset, int value) {
-		seg.set(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), offset, value);
+	public static void writeU32Le(OffHeapSlice seg, long offset, int value) {
+		seg.setIntLE(offset, value);
 	}
 
 	/**
 	 * Patch a 64-bit little-endian integer at {@code offset}.
 	 */
-	public static void writeU64Le(MemorySegment seg, long offset, long value) {
-		seg.set(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), offset, value);
+	public static void writeU64Le(OffHeapSlice seg, long offset, long value) {
+		seg.setLongLE(offset, value);
 	}
 
 	/**
 	 * Flip bit {@code bitIndex} ({@code 0..7}) at {@code byteOffset}.
 	 */
-	public static void flipBit(MemorySegment seg, long byteOffset, int bitIndex) {
-		byte b = seg.get(ValueLayout.JAVA_BYTE, byteOffset);
-		seg.set(ValueLayout.JAVA_BYTE, byteOffset, (byte) (b ^ (1 << (bitIndex & 7))));
+	public static void flipBit(OffHeapSlice seg, long byteOffset, int bitIndex) {
+		byte b = seg.getByte(byteOffset);
+		seg.setByte(byteOffset, (byte) (b ^ (1 << (bitIndex & 7))));
 	}
 }

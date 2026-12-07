@@ -1,5 +1,7 @@
 package org.impulsegraph.builder;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.builder.api.*;
 import org.impulsegraph.builder.internal.StreamingSnapshotWriter;
 import org.impulsegraph.builder.spi.*;
@@ -11,15 +13,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.OutputStream;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.WritableByteChannel;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
@@ -43,11 +39,11 @@ class BuilderSpiAndWriterTest {
 			int maxVal = Integer.MIN_VALUE;
 
 			@Override
-			public void observeChunk(MemorySegment segment, int count) {
+			public void observeChunk(OffHeapSlice segment, int count) {
 				chunkCount++;
 				totalValues += count;
 				for (int i = 0; i < count; i++) {
-					int val = segment.getAtIndex(ValueLayout.JAVA_INT, i);
+					int val = segment.getIntAtIndexLE(i);
 					if (val < minVal)
 						minVal = val;
 					if (val > maxVal)
@@ -68,10 +64,10 @@ class BuilderSpiAndWriterTest {
 
 		TestStatCollector collector = new TestStatCollector();
 
-		try (Arena arena = Arena.ofConfined()) {
-			MemorySegment seg = arena.allocate(100 * ValueLayout.JAVA_INT.byteSize());
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			OffHeapSlice seg = arena.allocate(100L * Integer.BYTES);
 			for (int i = 0; i < 10; i++) {
-				seg.setAtIndex(ValueLayout.JAVA_INT, i, (i + 1) * 5);
+				seg.setIntAtIndexLE(i, (i + 1) * 5);
 			}
 			collector.observeChunk(seg, 10);
 		}
@@ -124,7 +120,7 @@ class BuilderSpiAndWriterTest {
 	}
 
 	@Test
-	@DisplayName("AttributeChunkIterator streaming chunks into off-heap MemorySegment")
+	@DisplayName("AttributeChunkIterator streaming chunks into off-heap OffHeapSlice")
 	void testAttributeChunkIterator() {
 		int[] values = {10, 20, 30, 40, 50, 60, 70};
 
@@ -137,40 +133,40 @@ class BuilderSpiAndWriterTest {
 			}
 
 			@Override
-			public int nextChunk(MemorySegment destination, int limit) {
+			public int nextChunk(OffHeapSlice destination, int limit) {
 				int count = 0;
 				while (pos < values.length && count < limit) {
-					destination.setAtIndex(ValueLayout.JAVA_INT, count, values[pos++]);
+					destination.setIntAtIndexLE(count, values[pos++]);
 					count++;
 				}
 				return count;
 			}
 		};
 
-		try (Arena arena = Arena.ofConfined()) {
-			MemorySegment seg = arena.allocate(3 * ValueLayout.JAVA_INT.byteSize());
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			OffHeapSlice seg = arena.allocate(3L * Integer.BYTES);
 
 			// Chunk 1 (limit 3) -> 10, 20, 30
 			assertThat(iterator.hasNext()).isTrue();
 			int c1 = iterator.nextChunk(seg, 3);
 			assertThat(c1).isEqualTo(3);
-			assertThat(seg.getAtIndex(ValueLayout.JAVA_INT, 0)).isEqualTo(10);
-			assertThat(seg.getAtIndex(ValueLayout.JAVA_INT, 1)).isEqualTo(20);
-			assertThat(seg.getAtIndex(ValueLayout.JAVA_INT, 2)).isEqualTo(30);
+			assertThat(seg.getIntAtIndexLE(0)).isEqualTo(10);
+			assertThat(seg.getIntAtIndexLE(1)).isEqualTo(20);
+			assertThat(seg.getIntAtIndexLE(2)).isEqualTo(30);
 
 			// Chunk 2 (limit 3) -> 40, 50, 60
 			assertThat(iterator.hasNext()).isTrue();
 			int c2 = iterator.nextChunk(seg, 3);
 			assertThat(c2).isEqualTo(3);
-			assertThat(seg.getAtIndex(ValueLayout.JAVA_INT, 0)).isEqualTo(40);
-			assertThat(seg.getAtIndex(ValueLayout.JAVA_INT, 1)).isEqualTo(50);
-			assertThat(seg.getAtIndex(ValueLayout.JAVA_INT, 2)).isEqualTo(60);
+			assertThat(seg.getIntAtIndexLE(0)).isEqualTo(40);
+			assertThat(seg.getIntAtIndexLE(1)).isEqualTo(50);
+			assertThat(seg.getIntAtIndexLE(2)).isEqualTo(60);
 
 			// Chunk 3 (limit 3) -> 70
 			assertThat(iterator.hasNext()).isTrue();
 			int c3 = iterator.nextChunk(seg, 3);
 			assertThat(c3).isEqualTo(1);
-			assertThat(seg.getAtIndex(ValueLayout.JAVA_INT, 0)).isEqualTo(70);
+			assertThat(seg.getIntAtIndexLE(0)).isEqualTo(70);
 
 			// Exhausted
 			assertThat(iterator.hasNext()).isFalse();
@@ -188,7 +184,7 @@ class BuilderSpiAndWriterTest {
 				return false;
 			}
 			@Override
-			public int nextChunk(MemorySegment srcIds, MemorySegment tgtIds, int limit) {
+			public int nextChunk(OffHeapSlice srcIds, OffHeapSlice tgtIds, int limit) {
 				return 0;
 			}
 		};
@@ -205,11 +201,11 @@ class BuilderSpiAndWriterTest {
 				return idx < edges.length;
 			}
 			@Override
-			public int nextChunk(MemorySegment srcIds, MemorySegment tgtIds, int limit) {
+			public int nextChunk(OffHeapSlice srcIds, OffHeapSlice tgtIds, int limit) {
 				int count = 0;
 				while (idx < edges.length && count < limit) {
-					srcIds.setAtIndex(ValueLayout.JAVA_INT, count, (int) edges[idx][0]);
-					tgtIds.setAtIndex(ValueLayout.JAVA_INT, count, (int) edges[idx][1]);
+					srcIds.setIntAtIndexLE(count, (int) edges[idx][0]);
+					tgtIds.setIntAtIndexLE(count, (int) edges[idx][1]);
 					count++;
 					idx++;
 				}
@@ -217,16 +213,16 @@ class BuilderSpiAndWriterTest {
 			}
 		};
 
-		try (Arena arena = Arena.ofConfined()) {
-			MemorySegment srcSeg = arena.allocate(10 * ValueLayout.JAVA_INT.byteSize());
-			MemorySegment tgtSeg = arena.allocate(10 * ValueLayout.JAVA_INT.byteSize());
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			OffHeapSlice srcSeg = arena.allocate(10L * Integer.BYTES);
+			OffHeapSlice tgtSeg = arena.allocate(10L * Integer.BYTES);
 
 			int read = customIt.nextChunk(srcSeg, tgtSeg, 10);
 			assertThat(read).isEqualTo(3);
-			assertThat(srcSeg.getAtIndex(ValueLayout.JAVA_INT, 0)).isEqualTo(0);
-			assertThat(tgtSeg.getAtIndex(ValueLayout.JAVA_INT, 0)).isEqualTo(1);
-			assertThat(srcSeg.getAtIndex(ValueLayout.JAVA_INT, 2)).isEqualTo(1);
-			assertThat(tgtSeg.getAtIndex(ValueLayout.JAVA_INT, 2)).isEqualTo(2);
+			assertThat(srcSeg.getIntAtIndexLE(0)).isEqualTo(0);
+			assertThat(tgtSeg.getIntAtIndexLE(0)).isEqualTo(1);
+			assertThat(srcSeg.getIntAtIndexLE(2)).isEqualTo(1);
+			assertThat(tgtSeg.getIntAtIndexLE(2)).isEqualTo(2);
 			assertThat(customIt.hasNext()).isFalse();
 		}
 	}
@@ -266,12 +262,12 @@ class BuilderSpiAndWriterTest {
 						return index < reverseEdges.size();
 					}
 					@Override
-					public int nextChunk(MemorySegment srcIds, MemorySegment tgtIds, int limit) {
+					public int nextChunk(OffHeapSlice srcIds, OffHeapSlice tgtIds, int limit) {
 						int count = 0;
 						while (index < reverseEdges.size() && count < limit) {
 							SimpleEdgeSource.Edge e = reverseEdges.get(index++);
-							srcIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, count, (int) e.src());
-							tgtIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, count, (int) e.tgt());
+							srcIds.setIntAtIndexLE(count, (int) e.src());
+							tgtIds.setIntAtIndexLE(count, (int) e.tgt());
 							count++;
 						}
 						return count;
@@ -288,7 +284,7 @@ class BuilderSpiAndWriterTest {
 		byte[] snapshotBytes = SnapshotBuilder.create().addDomain("Node", nodeDomain).addRelation("LINK", relDef)
 				.toByteArray();
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotBytes, arena);
 			RelationSnapshot rel = loaded.graph().getRelationSnapshot("LINK");
 			assertThat(rel).isNotNull();
@@ -350,7 +346,7 @@ class BuilderSpiAndWriterTest {
 		assertThat(channelBaos.toByteArray().length).isEqualTo(bytesFromBa.length);
 
 		// Verify snapshot metadata
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(bytesFromBa, arena);
 			assertThat(loaded.getMetadata("app_name")).isEqualTo("ImpulseUnitTest");
 

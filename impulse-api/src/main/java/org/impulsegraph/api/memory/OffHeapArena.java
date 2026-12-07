@@ -64,6 +64,11 @@ public final class OffHeapArena implements AutoCloseable {
 		return OffHeapSlice.of(mapped);
 	}
 
+	public OffHeapSlice mapReadWrite(FileChannel channel, long offset, long size) throws IOException {
+		MemorySegment mapped = channel.map(FileChannel.MapMode.READ_WRITE, offset, size, arena);
+		return OffHeapSlice.of(mapped);
+	}
+
 	public boolean isAlive() {
 		return !closed.get() && arena.scope().isAlive();
 	}
@@ -71,8 +76,15 @@ public final class OffHeapArena implements AutoCloseable {
 	@Override
 	public void close() {
 		if (closeable && closed.compareAndSet(false, true)) {
-			if (arena.scope().isAlive()) {
-				arena.close();
+			try {
+				if (arena.scope().isAlive()) {
+					arena.close();
+				}
+			} catch (RuntimeException | Error t) {
+				if (arena.scope().isAlive()) {
+					closed.set(false);
+				}
+				throw t;
 			}
 		}
 	}

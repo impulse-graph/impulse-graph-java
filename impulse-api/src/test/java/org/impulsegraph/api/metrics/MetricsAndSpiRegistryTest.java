@@ -3,8 +3,8 @@ package org.impulsegraph.api.metrics;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -139,7 +139,7 @@ class MetricsAndSpiRegistryTest {
 		assertThat(ImpulseEngineRegistry.getProvider()).isSameAs(provider);
 
 		// Default loadSnapshot on provider
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			assertThatThrownBy(() -> provider.loadSnapshot(Path.of("test.imps"), arena))
 					.isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("Not implemented");
 		}
@@ -209,7 +209,7 @@ class MetricsAndSpiRegistryTest {
 	@Test
 	@DisplayName("Test RelationStatistics structural properties and multiplicity classifications")
 	void testRelationStatistics() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet supernodes = new OffHeapBitSet(arena, 100);
 			supernodes.set(10);
 			supernodes.set(20);
@@ -416,8 +416,8 @@ class MetricsAndSpiRegistryTest {
 			return 0;
 		}
 		@Override
-		public MemorySegment getRelationTargetsSegment(String relationName) {
-			return MemorySegment.NULL;
+		public OffHeapSlice getRelationTargetsSegment(String relationName) {
+			return OffHeapSlice.NULL;
 		}
 		@Override
 		public RelationSnapshot getRelationSnapshot(String relationName) {

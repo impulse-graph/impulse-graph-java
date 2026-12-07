@@ -1368,7 +1368,12 @@ public final class ImpulsePillar5Ops {
 		if (subop <= 3) {
 			int k = Math.max(1, imm16Hi);
 			boolean isZero = (subop == 0 || subop == 2);
-			int total = n * k;
+			long total64 = (long) n * (long) k;
+			if (total64 > Integer.MAX_VALUE) {
+				ws.status = IMPULSE_VM_ERR_BUFFER_OVERFLOW;
+				return;
+			}
+			int total = (int) total64;
 			double[] vals = ws.arena.allocDoubleZeroed(total);
 			byte[] valid = ws.arena.allocByte(total);
 			Arrays.fill(valid, 0, total, isZero ? (byte) 1 : (byte) 0);
@@ -1390,7 +1395,12 @@ public final class ImpulsePillar5Ops {
 			double seedVal = ((flags & FLAG_SCALAR_RHS) != 0 && seedValid)
 					? ImpulsePillar4MathOps.readScalarF64Bits(ws, s2)
 					: 0.0;
-			int total = n * kk;
+			long total64 = (long) n * (long) kk;
+			if (total64 > Integer.MAX_VALUE) {
+				ws.status = IMPULSE_VM_ERR_BUFFER_OVERFLOW;
+				return;
+			}
+			int total = (int) total64;
 			double[] vals = ws.arena.allocDoubleZeroed(total);
 			byte[] valid = ws.arena.allocByteZeroed(total);
 			long[] wit = (subop == 5) ? ws.arena.allocLongZeroed(total) : null;
@@ -1479,7 +1489,12 @@ public final class ImpulsePillar5Ops {
 
 		int nOut = (int) bind.view.domainCards[outDom];
 		int k = ls.lsK;
-		int totalOut = nOut * k;
+		long totalOut64 = (long) nOut * (long) k;
+		if (totalOut64 > Integer.MAX_VALUE) {
+			ws.status = IMPULSE_VM_ERR_BUFFER_OVERFLOW;
+			return;
+		}
+		int totalOut = (int) totalOut64;
 		double[] outVals = ws.arena.allocDoubleZeroed(totalOut);
 		byte[] outValid = ws.arena.allocByteZeroed(totalOut);
 		boolean hasWit = ls.lsHasWitness();
@@ -1642,7 +1657,12 @@ public final class ImpulsePillar5Ops {
 			return;
 		}
 		int n = ls.length, k = ls.lsK, dom = ls.lsDom;
-		int total = n * k;
+		long total64 = (long) n * (long) k;
+		if (total64 > Integer.MAX_VALUE) {
+			ws.status = IMPULSE_VM_ERR_BUFFER_OVERFLOW;
+			return;
+		}
+		int total = (int) total64;
 		double[] srcVals = ls.lsValsFlat;
 		byte[] srcValid = ls.lsValidFlat;
 		switch (subop) {

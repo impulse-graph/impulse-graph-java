@@ -1,5 +1,7 @@
 package org.impulsegraph.builder.benchmark;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.builder.api.*;
 import org.impulsegraph.builder.spi.EdgeChunkIterator;
 import org.impulsegraph.builder.spi.RelationDataSource;
@@ -10,9 +12,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.io.BufferedReader;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -79,7 +78,7 @@ public class HetionetVmTraversalBenchmarkTest {
 					(1.0 - (double) genSizeBytes / baseSizeBytes) * 100.0);
 
 			// 3. Traversal Microbenchmarks
-			try (Arena baseArena = Arena.ofShared(); Arena genArena = Arena.ofShared()) {
+			try (OffHeapArena baseArena = OffHeapArena.ofShared(); OffHeapArena genArena = OffHeapArena.ofShared()) {
 				GraphSnapshot baseGraph = BinarySnapshotLoader.loadSnapshot(HETIONET_V09, baseArena).graph();
 				GraphSnapshot genGraph = BinarySnapshotLoader.loadSnapshot(tempSnapshot, genArena).graph();
 
@@ -162,7 +161,7 @@ public class HetionetVmTraversalBenchmarkTest {
 	private double benchmarkColdLoad(Path snapshotPath, int iterations) throws Exception {
 		long totalNanos = 0;
 		for (int i = 0; i < iterations; i++) {
-			try (Arena arena = Arena.ofShared()) {
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
 				long t0 = System.nanoTime();
 				BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotPath, arena);
 				long t1 = System.nanoTime();
@@ -305,14 +304,14 @@ public class HetionetVmTraversalBenchmarkTest {
 										}
 
 										@Override
-										public int nextChunk(MemorySegment srcIds, MemorySegment tgtIds, int limit) {
+										public int nextChunk(OffHeapSlice srcIds, OffHeapSlice tgtIds, int limit) {
 											int count = 0;
 											while (pos < sortedEdges.length && count < limit) {
 												long e = sortedEdges[pos++];
 												int u = (int) (e >>> 32);
 												int v = (int) e;
-												srcIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, count, u);
-												tgtIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, count, v);
+												srcIds.setIntAtIndexLE(count, u);
+												tgtIds.setIntAtIndexLE(count, v);
 												count++;
 											}
 											return count;

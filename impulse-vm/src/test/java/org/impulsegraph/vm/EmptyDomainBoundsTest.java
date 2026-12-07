@@ -5,7 +5,7 @@ import org.impulsegraph.storage.csr.GraphSnapshot;
 import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -69,7 +69,7 @@ public final class EmptyDomainBoundsTest {
 
 	@Test
 	void snapshotAdapterPreservesZeroNodeCountWhenRelationTargetsEmptyDomainWithoutCsc() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// Domain 0 has 4 nodes; Domain 1 explicitly has 0 nodes.
 			BinarySnapshotLoader.LoadedDomain dom0 = new BinarySnapshotLoader.LoadedDomain(0, "Src", (byte) 4, 4L);
 			BinarySnapshotLoader.LoadedDomain dom1 = new BinarySnapshotLoader.LoadedDomain(1, "EmptyTgt", (byte) 4, 0L);
@@ -103,7 +103,7 @@ public final class EmptyDomainBoundsTest {
 		if (!Files.exists(verif)) {
 			return;
 		}
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(verif, arena);
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(loaded.graph());
 			int emptyDom = -1;

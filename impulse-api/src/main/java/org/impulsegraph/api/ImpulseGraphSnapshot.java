@@ -1,9 +1,10 @@
 package org.impulsegraph.api;
 
-import java.lang.foreign.MemorySegment;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.api.meta.DomainMeta;
 import org.impulsegraph.api.meta.IndexMeta;
 import org.impulsegraph.api.meta.SnapshotHeader;
@@ -112,10 +113,10 @@ public interface ImpulseGraphSnapshot extends AutoCloseable {
 	long getEdgeCount(String relationName);
 
 	/**
-	 * Obtains the off-heap {@link MemorySegment} for the given relation's target
+	 * Obtains the off-heap {@link OffHeapSlice} for the given relation's target
 	 * array.
 	 */
-	MemorySegment getRelationTargetsSegment(String relationName);
+	OffHeapSlice getRelationTargetsSegment(String relationName);
 
 	/**
 	 * Obtains the {@link RelationSnapshot} for the given relation.
@@ -172,7 +173,7 @@ public interface ImpulseGraphSnapshot extends AutoCloseable {
 				}
 			}
 		}
-		return max > 0 ? max : 1024 * 1024;
+		return max;
 	}
 
 	/**
@@ -222,17 +223,17 @@ public interface ImpulseGraphSnapshot extends AutoCloseable {
 	}
 
 	/**
-	 * Returns the off-heap {@link MemorySegment} for the given domain attribute.
+	 * Returns the off-heap {@link OffHeapSlice} for the given domain attribute.
 	 */
-	default MemorySegment getDomainAttributeSegment(String domainName, String attributeName) {
-		return MemorySegment.NULL;
+	default OffHeapSlice getDomainAttributeSegment(String domainName, String attributeName) {
+		return OffHeapSlice.NULL;
 	}
 
 	/**
-	 * Returns the list of off-heap {@link MemorySegment}s for all attributes in the
+	 * Returns the list of off-heap {@link OffHeapSlice}s for all attributes in the
 	 * given domain.
 	 */
-	default java.util.List<MemorySegment> getDomainAttributeSegments(String domainName) {
+	default java.util.List<OffHeapSlice> getDomainAttributeSegments(String domainName) {
 		return java.util.List.of();
 	}
 
@@ -319,7 +320,7 @@ public interface ImpulseGraphSnapshot extends AutoCloseable {
 	 * @return true if all queries drained; false if timeout expired
 	 */
 	default boolean awaitDrained(long timeout, java.util.concurrent.TimeUnit unit) throws InterruptedException {
-		return true;
+		return isDrained();
 	}
 
 	/**
@@ -398,8 +399,7 @@ public interface ImpulseGraphSnapshot extends AutoCloseable {
 	 * managed Arenas to prevent virtual memory exhaustion.
 	 */
 	static ImpulseGraphSnapshot load(java.nio.file.Path path) {
-		return org.impulsegraph.api.spi.ImpulseEngineRegistry.getProvider().loadSnapshot(path,
-				java.lang.foreign.Arena.ofAuto());
+		return org.impulsegraph.api.spi.ImpulseEngineRegistry.getProvider().loadSnapshot(path, OffHeapArena.ofAuto());
 	}
 
 	@Override

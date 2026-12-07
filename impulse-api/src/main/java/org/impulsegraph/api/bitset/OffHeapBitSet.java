@@ -1,7 +1,5 @@
 package org.impulsegraph.api.bitset;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
 import org.impulsegraph.api.memory.OffHeapArena;
 import org.impulsegraph.api.memory.OffHeapSlice;
 
@@ -44,7 +42,7 @@ public class OffHeapBitSet implements ImpulseBitSet {
 	}
 
 	public OffHeapBitSet(OffHeapSlice preAllocated, int bitCount) {
-		this(preAllocated, bitCount, true);
+		this(preAllocated, bitCount, false);
 	}
 
 	public static OffHeapBitSet heapBacked(int bitCount) {
@@ -57,28 +55,40 @@ public class OffHeapBitSet implements ImpulseBitSet {
 		if (src == null) {
 			return heapBacked(0);
 		}
+		if (src instanceof OffHeapBitSet obs) {
+			OffHeapBitSet copy = heapBacked(obs.bitCount);
+			if (obs.wordCount > 0 && obs.minWord <= obs.maxWord) {
+				int start = Math.max(0, obs.minWord);
+				int end = Math.min(obs.wordCount - 1, obs.maxWord);
+				if (start <= end) {
+					long byteOff = (long) start * 8L;
+					long byteLen = (long) (end - start + 1) * 8L;
+					copy.slice.copyFrom(obs.slice, byteOff, byteOff, byteLen);
+					if (end == obs.wordCount - 1 && obs.lastWordMask != -1L) {
+						long tail = copy.slice.getLongAtIndexLE(end) & obs.lastWordMask;
+						copy.slice.setLongAtIndexLE(end, tail);
+					}
+					copy.minWord = start;
+					copy.maxWord = end;
+					copy.tightenBounds();
+				}
+			}
+			return copy;
+		}
 		int maxBit = -1;
-		for (int u = src.nextSetBit(0); u >= 0; u = src.nextSetBit(u + 1)) {
+		for (int u = src.nextSetBit(0); u >= 0; u = (u == Integer.MAX_VALUE) ? -1 : src.nextSetBit(u + 1)) {
 			maxBit = u;
 		}
-		int cap = (src instanceof OffHeapBitSet obs) ? Math.max(obs.bitCount(), maxBit + 1) : Math.max(1, maxBit + 1);
+		int cap = (maxBit == Integer.MAX_VALUE) ? Integer.MAX_VALUE : Math.max(1, maxBit + 1);
 		OffHeapBitSet copy = heapBacked(cap);
-		for (int u = src.nextSetBit(0); u >= 0; u = src.nextSetBit(u + 1)) {
+		for (int u = src.nextSetBit(0); u >= 0; u = (u == Integer.MAX_VALUE) ? -1 : src.nextSetBit(u + 1)) {
 			copy.set(u);
 		}
 		return copy;
 	}
 
-	public OffHeapBitSet(Arena arena, int bitCount) {
-		this(OffHeapArena.wrap(arena, false), bitCount);
-	}
-
-	public OffHeapBitSet(MemorySegment preAllocated, int bitCount) {
-		this(preAllocated, bitCount, false);
-	}
-
-	public OffHeapBitSet(MemorySegment preAllocated, int bitCount, boolean isZeroed) {
-		this(preAllocated != null ? OffHeapSlice.of(preAllocated) : null, bitCount, isZeroed);
+	public OffHeapSlice slice() {
+		return slice;
 	}
 
 	public int wordCount() {
@@ -87,6 +97,11 @@ public class OffHeapBitSet implements ImpulseBitSet {
 
 	public int bitCount() {
 		return bitCount;
+	}
+
+	private long readMaskedWord(int w) {
+		long val = slice.getLongAtIndexLE(w);
+		return (w == wordCount - 1) ? (val & lastWordMask) : val;
 	}
 
 	public int maxPossibleCardinality() {
@@ -101,8 +116,8 @@ public class OffHeapBitSet implements ImpulseBitSet {
 	public void set(int bitIndex) {
 		if (bitIndex < 0 || bitIndex >= bitCount)
 			return;
-		int wordIndex = bitIndex >> 6;
-		long word = slice.getLongAtIndexLE(wordIndex);
+		int wordIndex = bitIndex >>> 6;
+		long word = readMaskedWord(wordIndex);
 		slice.setLongAtIndexLE(wordIndex, word | (1L << bitIndex));
 		if (wordIndex < minWord)
 			minWord = wordIndex;
@@ -114,10 +129,10 @@ public class OffHeapBitSet implements ImpulseBitSet {
 	public boolean get(int bitIndex) {
 		if (bitIndex < 0 || bitIndex >= bitCount)
 			return false;
-		int wordIndex = bitIndex >> 6;
+		int wordIndex = bitIndex >>> 6;
 		if (wordIndex < minWord || wordIndex > maxWord)
 			return false;
-		long word = slice.getLongAtIndexLE(wordIndex);
+		long word = readMaskedWord(wordIndex);
 		return (word & (1L << bitIndex)) != 0;
 	}
 
@@ -125,9 +140,9 @@ public class OffHeapBitSet implements ImpulseBitSet {
 	public void clear(int bitIndex) {
 		if (bitIndex < 0 || bitIndex >= bitCount)
 			return;
-		int wordIndex = bitIndex >> 6;
+		int wordIndex = bitIndex >>> 6;
 		if (wordIndex >= minWord && wordIndex <= maxWord) {
-			long word = slice.getLongAtIndexLE(wordIndex);
+			long word = readMaskedWord(wordIndex);
 			long updated = word & ~(1L << bitIndex);
 			slice.setLongAtIndexLE(wordIndex, updated);
 			if (updated == 0L && (wordIndex == minWord || wordIndex == maxWord)) {
@@ -153,8 +168,9 @@ public class OffHeapBitSet implements ImpulseBitSet {
 	public boolean isEmpty() {
 		if (minWord > maxWord)
 			return true;
-		for (int i = minWord; i <= maxWord; i++) {
-			if (slice.getLongAtIndexLE(i) != 0L) {
+		int end = Math.min(wordCount - 1, maxWord);
+		for (int i = Math.max(0, minWord); i <= end; i++) {
+			if (readMaskedWord(i) != 0L) {
 				return false;
 			}
 		}
@@ -168,8 +184,9 @@ public class OffHeapBitSet implements ImpulseBitSet {
 		if (minWord > maxWord)
 			return 0L;
 		long count = 0;
-		for (int i = minWord; i <= maxWord; i++) {
-			count += Long.bitCount(slice.getLongAtIndexLE(i));
+		int end = Math.min(wordCount - 1, maxWord);
+		for (int i = Math.max(0, minWord); i <= end; i++) {
+			count += Long.bitCount(readMaskedWord(i));
 		}
 		return count;
 	}
@@ -178,26 +195,26 @@ public class OffHeapBitSet implements ImpulseBitSet {
 	public int nextSetBit(int fromIndex) {
 		if (fromIndex < 0 || fromIndex >= bitCount || minWord > maxWord)
 			return -1;
-		int u = fromIndex >> 6;
+		int u = fromIndex >>> 6;
 		if (u > maxWord || u >= wordCount)
 			return -1;
 
 		long word;
 		if (u < minWord) {
 			u = minWord;
-			word = slice.getLongAtIndexLE(u);
+			word = readMaskedWord(u);
 		} else {
-			word = slice.getLongAtIndexLE(u) & (0xffffffffffffffffL << fromIndex);
+			word = readMaskedWord(u) & (0xffffffffffffffffL << fromIndex);
 		}
 		int limit = Math.min(maxWord, wordCount - 1);
 		while (true) {
 			if (word != 0L) {
-				int idx = (u * 64) + Long.numberOfTrailingZeros(word);
-				return idx < bitCount ? idx : -1;
+				long idx = ((long) u << 6) + Long.numberOfTrailingZeros(word);
+				return idx < bitCount ? (int) idx : -1;
 			}
 			if (++u > limit)
 				return -1;
-			word = slice.getLongAtIndexLE(u);
+			word = readMaskedWord(u);
 		}
 	}
 
@@ -207,12 +224,12 @@ public class OffHeapBitSet implements ImpulseBitSet {
 			return true;
 		if (other instanceof OffHeapBitSet o) {
 			int end = Math.min(this.maxWord, this.wordCount - 1);
-			for (int w = this.minWord; w <= end; w++) {
-				long sw = this.slice.getLongAtIndexLE(w);
+			for (int w = Math.max(0, this.minWord); w <= end; w++) {
+				long sw = this.readMaskedWord(w);
 				if (sw != 0L) {
 					if (w < o.minWord || w > o.maxWord || w >= o.wordCount)
 						return false;
-					long dw = o.slice.getLongAtIndexLE(w);
+					long dw = o.readMaskedWord(w);
 					if ((sw & ~dw) != 0L)
 						return false;
 				}
@@ -228,7 +245,7 @@ public class OffHeapBitSet implements ImpulseBitSet {
 			if (other.minWord > other.maxWord)
 				return;
 			int startW = Math.max(0, other.minWord);
-			int endW = Math.min(this.wordCount - 1, other.maxWord);
+			int endW = Math.min(this.wordCount - 1, Math.min(other.wordCount - 1, other.maxWord));
 			if (startW > endW)
 				return;
 			if (startW < this.minWord)
@@ -237,8 +254,8 @@ public class OffHeapBitSet implements ImpulseBitSet {
 				this.maxWord = endW;
 
 			for (int w = startW; w <= endW; w++) {
-				long w1 = this.slice.getLongAtIndexLE(w);
-				long w2 = other.slice.getLongAtIndexLE(w);
+				long w1 = this.readMaskedWord(w);
+				long w2 = other.readMaskedWord(w);
 				long combined = w1 | w2;
 				if (w == this.wordCount - 1) {
 					combined &= this.lastWordMask;
@@ -247,7 +264,7 @@ public class OffHeapBitSet implements ImpulseBitSet {
 			}
 			tightenBounds();
 		} else {
-			for (int i = set.nextSetBit(0); i >= 0; i = set.nextSetBit(i + 1)) {
+			for (int i = set.nextSetBit(0); i >= 0; i = (i == Integer.MAX_VALUE) ? -1 : set.nextSetBit(i + 1)) {
 				this.set(i);
 			}
 		}
@@ -262,28 +279,29 @@ public class OffHeapBitSet implements ImpulseBitSet {
 				this.clear();
 				return;
 			}
-			int startW = Math.max(this.minWord, other.minWord);
-			int endW = Math.min(this.maxWord, Math.min(this.wordCount - 1, other.maxWord));
+			int startW = Math.max(Math.max(0, this.minWord), Math.max(0, other.minWord));
+			int endW = Math.min(Math.min(this.maxWord, this.wordCount - 1),
+					Math.min(other.maxWord, other.wordCount - 1));
 			if (startW > endW) {
 				this.clear();
 				return;
 			}
-			for (int w = this.minWord; w < startW; w++) {
+			for (int w = Math.max(0, this.minWord); w < startW; w++) {
 				this.slice.setLongAtIndexLE(w, 0L);
 			}
-			for (int w = endW + 1; w <= this.maxWord; w++) {
+			for (int w = endW + 1; w <= Math.min(this.maxWord, this.wordCount - 1); w++) {
 				this.slice.setLongAtIndexLE(w, 0L);
 			}
 			for (int w = startW; w <= endW; w++) {
-				long w1 = this.slice.getLongAtIndexLE(w);
-				long w2 = other.slice.getLongAtIndexLE(w);
+				long w1 = this.readMaskedWord(w);
+				long w2 = other.readMaskedWord(w);
 				this.slice.setLongAtIndexLE(w, w1 & w2);
 			}
 			this.minWord = startW;
 			this.maxWord = endW;
 			tightenBounds();
 		} else {
-			for (int i = this.nextSetBit(0); i >= 0; i = this.nextSetBit(i + 1)) {
+			for (int i = this.nextSetBit(0); i >= 0; i = (i == Integer.MAX_VALUE) ? -1 : this.nextSetBit(i + 1)) {
 				if (!set.get(i)) {
 					this.clear(i);
 				}
@@ -296,28 +314,34 @@ public class OffHeapBitSet implements ImpulseBitSet {
 		if (set instanceof OffHeapBitSet other) {
 			if (this.minWord > this.maxWord || other.minWord > other.maxWord)
 				return;
-			int startW = Math.max(this.minWord, other.minWord);
-			int endW = Math.min(this.maxWord, Math.min(this.wordCount - 1, other.maxWord));
+			int startW = Math.max(Math.max(0, this.minWord), Math.max(0, other.minWord));
+			int endW = Math.min(Math.min(this.maxWord, this.wordCount - 1),
+					Math.min(other.maxWord, other.wordCount - 1));
 			if (startW > endW)
 				return;
 			for (int w = startW; w <= endW; w++) {
-				long w1 = this.slice.getLongAtIndexLE(w);
-				long w2 = other.slice.getLongAtIndexLE(w);
+				long w1 = this.readMaskedWord(w);
+				long w2 = other.readMaskedWord(w);
 				this.slice.setLongAtIndexLE(w, w1 & ~w2);
 			}
 			tightenBounds();
 		} else {
-			for (int i = set.nextSetBit(0); i >= 0; i = set.nextSetBit(i + 1)) {
+			for (int i = set.nextSetBit(0); i >= 0; i = (i == Integer.MAX_VALUE) ? -1 : set.nextSetBit(i + 1)) {
 				this.clear(i);
 			}
 		}
 	}
 
 	private void tightenBounds() {
-		while (minWord <= maxWord && slice.getLongAtIndexLE(minWord) == 0L) {
+		int limit = wordCount - 1;
+		if (minWord < 0)
+			minWord = 0;
+		if (maxWord > limit)
+			maxWord = limit;
+		while (minWord <= maxWord && readMaskedWord(minWord) == 0L) {
 			minWord++;
 		}
-		while (maxWord >= minWord && slice.getLongAtIndexLE(maxWord) == 0L) {
+		while (maxWord >= minWord && readMaskedWord(maxWord) == 0L) {
 			maxWord--;
 		}
 		if (minWord > maxWord) {
@@ -331,13 +355,13 @@ public class OffHeapBitSet implements ImpulseBitSet {
 		if (minWord > maxWord)
 			return;
 		int limit = Math.min(maxWord, wordCount - 1);
-		for (int u = minWord; u <= limit; u++) {
-			long word = slice.getLongAtIndexLE(u);
+		for (int u = Math.max(0, minWord); u <= limit; u++) {
+			long word = readMaskedWord(u);
 			while (word != 0) {
 				int t = Long.numberOfTrailingZeros(word);
-				int idx = (u * 64) + t;
+				long idx = ((long) u << 6) + t;
 				if (idx < bitCount) {
-					action.accept(idx);
+					action.accept((int) idx);
 				}
 				word &= ~(1L << t);
 			}

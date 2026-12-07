@@ -1,9 +1,6 @@
 package org.impulsegraph.storage.csr;
 
 import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
@@ -16,6 +13,8 @@ import java.nio.file.StandardOpenOption;
 import java.util.*;
 import java.util.function.BiFunction;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.api.util.ImpulseAssert;
 
 import static org.impulsegraph.spec.v0_9.ImpulseLayoutsV0_9.SPEC_MAGIC;
@@ -36,9 +35,11 @@ public final class BinarySnapshotLoader {
 		private final int attrCount;
 		private final int keyAttrIndex;
 		private final List<LoadedAttribute> attributes;
-		private final List<MemorySegment> attributeSegments;
-		private final List<MemorySegment> validitySegments;
-		private final List<MemorySegment> offsetsSegments;
+		private final List<OffHeapSlice> attributeSegments;
+		private final List<OffHeapSlice> validitySegments;
+		private final List<OffHeapSlice> offsetsSegments;
+		private volatile OffHeapSlice mphfIndexSegment = OffHeapSlice.NULL;
+		private volatile OffHeapSlice permKeyIndexSegment = OffHeapSlice.NULL;
 
 		public LoadedDomain(int domainId, String name, byte keyType) {
 			this(domainId, name, keyType, (byte) 0, 0L, 0xFFFF, List.of(), List.of(), List.of(), List.of());
@@ -55,15 +56,15 @@ public final class BinarySnapshotLoader {
 		}
 
 		public LoadedDomain(int domainId, String name, byte keyType, long nodeCount, int keyAttrIndex,
-				List<LoadedAttribute> attributes, List<MemorySegment> attributeSegments,
-				List<MemorySegment> validitySegments, List<MemorySegment> offsetsSegments) {
+				List<LoadedAttribute> attributes, List<OffHeapSlice> attributeSegments,
+				List<OffHeapSlice> validitySegments, List<OffHeapSlice> offsetsSegments) {
 			this(domainId, name, keyType, (byte) 0, nodeCount, keyAttrIndex, attributes, attributeSegments,
 					validitySegments, offsetsSegments);
 		}
 
 		public LoadedDomain(int domainId, String name, byte keyType, byte denseIdWidth, long nodeCount,
-				int keyAttrIndex, List<LoadedAttribute> attributes, List<MemorySegment> attributeSegments,
-				List<MemorySegment> validitySegments, List<MemorySegment> offsetsSegments) {
+				int keyAttrIndex, List<LoadedAttribute> attributes, List<OffHeapSlice> attributeSegments,
+				List<OffHeapSlice> validitySegments, List<OffHeapSlice> offsetsSegments) {
 			this.domainId = domainId;
 			this.name = name;
 			this.keyType = keyType;
@@ -75,6 +76,32 @@ public final class BinarySnapshotLoader {
 			this.attributeSegments = attributeSegments != null ? List.copyOf(attributeSegments) : List.of();
 			this.validitySegments = validitySegments != null ? List.copyOf(validitySegments) : List.of();
 			this.offsetsSegments = offsetsSegments != null ? List.copyOf(offsetsSegments) : List.of();
+		}
+
+		void attachKeyIndex(LoadedIndex idx) {
+			if (idx == null || idx.relationId() != 0xFFFF || idx.dataSegment() == null || idx.dataSegment().isNull()
+					|| idx.dataSegment().byteSize() == 0L) {
+				return;
+			}
+			int type = Byte.toUnsignedInt(idx.indexType());
+			if (type == 0x04) { // IMP_INDEX_MINIMAL_PERFECT_HASH
+				if (idx.attributeIndex() == keyAttrIndex || idx.attributeIndex() == 0
+						|| idx.attributeIndex() == 0xFFFF) {
+					this.mphfIndexSegment = idx.dataSegment();
+				}
+			} else if (type == 0x01) { // IMP_INDEX_PERMUTATION
+				if (keyAttrIndex != 0xFFFF && idx.attributeIndex() == keyAttrIndex) {
+					this.permKeyIndexSegment = idx.dataSegment();
+				}
+			}
+		}
+
+		LoadedDomain withDomainId(int newDomainId) {
+			LoadedDomain copy = new LoadedDomain(newDomainId, name, keyType, denseIdWidth, nodeCount, keyAttrIndex,
+					attributes, attributeSegments, validitySegments, offsetsSegments);
+			copy.mphfIndexSegment = this.mphfIndexSegment;
+			copy.permKeyIndexSegment = this.permKeyIndexSegment;
+			return copy;
 		}
 
 		public int domainId() {
@@ -104,13 +131,13 @@ public final class BinarySnapshotLoader {
 		public List<LoadedAttribute> attributes() {
 			return attributes;
 		}
-		public List<MemorySegment> attributeSegments() {
+		public List<OffHeapSlice> attributeSegments() {
 			return attributeSegments;
 		}
-		public List<MemorySegment> validitySegments() {
+		public List<OffHeapSlice> validitySegments() {
 			return validitySegments;
 		}
-		public List<MemorySegment> offsetsSegments() {
+		public List<OffHeapSlice> offsetsSegments() {
 			return offsetsSegments;
 		}
 
@@ -140,31 +167,31 @@ public final class BinarySnapshotLoader {
 			return -1;
 		}
 
-		public MemorySegment getAttributeSegment(int index) {
-			return (index >= 0 && index < attributeSegments.size()) ? attributeSegments.get(index) : MemorySegment.NULL;
+		public OffHeapSlice getAttributeSegment(int index) {
+			return (index >= 0 && index < attributeSegments.size()) ? attributeSegments.get(index) : OffHeapSlice.NULL;
 		}
 
-		public MemorySegment getAttributeSegment(String attrName) {
+		public OffHeapSlice getAttributeSegment(String attrName) {
 			int idx = getAttributeIndex(attrName);
-			return idx >= 0 ? getAttributeSegment(idx) : MemorySegment.NULL;
+			return idx >= 0 ? getAttributeSegment(idx) : OffHeapSlice.NULL;
 		}
 
-		public MemorySegment getValiditySegment(int index) {
-			return (index >= 0 && index < validitySegments.size()) ? validitySegments.get(index) : MemorySegment.NULL;
+		public OffHeapSlice getValiditySegment(int index) {
+			return (index >= 0 && index < validitySegments.size()) ? validitySegments.get(index) : OffHeapSlice.NULL;
 		}
 
-		public MemorySegment getValiditySegment(String attrName) {
+		public OffHeapSlice getValiditySegment(String attrName) {
 			int idx = getAttributeIndex(attrName);
-			return idx >= 0 ? getValiditySegment(idx) : MemorySegment.NULL;
+			return idx >= 0 ? getValiditySegment(idx) : OffHeapSlice.NULL;
 		}
 
-		public MemorySegment getOffsetsSegment(int index) {
-			return (index >= 0 && index < offsetsSegments.size()) ? offsetsSegments.get(index) : MemorySegment.NULL;
+		public OffHeapSlice getOffsetsSegment(int index) {
+			return (index >= 0 && index < offsetsSegments.size()) ? offsetsSegments.get(index) : OffHeapSlice.NULL;
 		}
 
-		public MemorySegment getOffsetsSegment(String attrName) {
+		public OffHeapSlice getOffsetsSegment(String attrName) {
 			int idx = getAttributeIndex(attrName);
-			return idx >= 0 ? getOffsetsSegment(idx) : MemorySegment.NULL;
+			return idx >= 0 ? getOffsetsSegment(idx) : OffHeapSlice.NULL;
 		}
 
 		public LoadedAttribute getKeyAttribute() {
@@ -180,6 +207,17 @@ public final class BinarySnapshotLoader {
 					keyAttrIndex, attrMetas);
 		}
 
+		private boolean isKeyValid(LoadedAttribute keyAttr, OffHeapSlice valSeg, long denseId) {
+			if (!keyAttr.isNullable()) {
+				return true;
+			}
+			if (valSeg != null && !valSeg.isNull() && (denseId >>> 3) < valSeg.byteSize()) {
+				byte b = valSeg.getByte(denseId >>> 3);
+				return (b & (1 << (int) (denseId & 7L))) != 0;
+			}
+			return true;
+		}
+
 		/**
 		 * Resolves external business key string for the given dense ID via §5.1 O(1)
 		 * array lookup.
@@ -192,75 +230,65 @@ public final class BinarySnapshotLoader {
 				return null;
 			}
 			LoadedAttribute keyAttr = attributes.get(keyAttrIndex);
-			if (keyAttr.isNullable()) {
-				MemorySegment valSeg = getValiditySegment(keyAttrIndex);
-				if (valSeg != null && !valSeg.equals(MemorySegment.NULL) && (denseId >>> 3) < valSeg.byteSize()) {
-					byte b = valSeg.get(ValueLayout.JAVA_BYTE, denseId >>> 3);
-					if ((b & (1 << (denseId & 7))) == 0) {
-						return null;
-					}
-				}
-			}
-			MemorySegment dataSeg = getAttributeSegment(keyAttrIndex);
-			if (dataSeg == null || dataSeg.equals(MemorySegment.NULL)) {
+			OffHeapSlice valSeg = keyAttr.isNullable() ? getValiditySegment(keyAttrIndex) : OffHeapSlice.NULL;
+			if (!isKeyValid(keyAttr, valSeg, denseId)) {
 				return null;
 			}
-			MemorySegment offsSeg = getOffsetsSegment(keyAttrIndex);
-			boolean hasOffsets = offsSeg != null && !offsSeg.equals(MemorySegment.NULL)
-					&& offsSeg.byteSize() >= (denseId + 2L) * 4L;
+			OffHeapSlice dataSeg = getAttributeSegment(keyAttrIndex);
+			if (dataSeg == null || dataSeg.isNull()) {
+				return null;
+			}
+			OffHeapSlice offsSeg = getOffsetsSegment(keyAttrIndex);
+			boolean hasOffsets = offsSeg != null && !offsSeg.isNull() && offsSeg.byteSize() >= (denseId + 2L) * 4L;
 			byte code = (byte) (keyAttr.typeCode() & 0x7F);
-			ValueLayout.OfInt leInt = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-			ValueLayout.OfLong leLong = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-			ValueLayout.OfShort leShort = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 			if ((code == 0x0B || code == 0x09) && hasOffsets) { // VAR_STRING
-				long start = Integer.toUnsignedLong(offsSeg.get(leInt, denseId * 4L));
-				long end = Integer.toUnsignedLong(offsSeg.get(leInt, (denseId + 1L) * 4L));
+				long start = Integer.toUnsignedLong(offsSeg.getIntAtIndexLE(denseId));
+				long end = Integer.toUnsignedLong(offsSeg.getIntAtIndexLE(denseId + 1L));
 				if (end < start || end > dataSeg.byteSize() || (end - start) > Integer.MAX_VALUE) {
 					ImpulseAssert.checkWellFormed(false, () -> "Corrupt VAR_STRING key offsets at denseId=" + denseId
 							+ ": start=" + start + ", end=" + end + ", dataBytes=" + dataSeg.byteSize());
 					throw new IllegalArgumentException("Corrupt VAR_STRING key offsets at denseId=" + denseId
 							+ ": start=" + start + ", end=" + end + ", dataBytes=" + dataSeg.byteSize());
 				}
-				return decodeStrictUtf8(dataSeg.asSlice(start, end - start).asByteBuffer(),
+				return decodeStrictUtf8(dataSeg.asByteBuffer(start, end - start),
 						"VAR_STRING primary key for domain '" + name + "' at denseId=" + denseId);
 			} else if (code == 0x04 || code == 0x08 || (code == 0x09 && !hasOffsets) || (code == 0x0C && nodeCount > 0
 					&& nodeCount <= Long.MAX_VALUE / 8L && dataSeg.byteSize() == nodeCount * 8L)) { // INT64 / TS64
 				if ((denseId + 1L) * 8L <= dataSeg.byteSize()) {
-					return String.valueOf(dataSeg.get(leLong, denseId * 8L));
+					return String.valueOf(dataSeg.getLongAtIndexLE(denseId));
 				}
 			} else if (code == 0x14) { // UINT64
 				if ((denseId + 1L) * 8L <= dataSeg.byteSize()) {
-					return Long.toUnsignedString(dataSeg.get(leLong, denseId * 8L));
+					return Long.toUnsignedString(dataSeg.getLongAtIndexLE(denseId));
 				}
 			} else if (code == 0x03 || (code == 0x0B && !hasOffsets)) { // INT32 / DATE32
 				if ((denseId + 1L) * 4L <= dataSeg.byteSize()) {
-					return String.valueOf(dataSeg.get(leInt, denseId * 4L));
+					return String.valueOf(dataSeg.getIntAtIndexLE(denseId));
 				}
 			} else if (code == 0x13) { // UINT32
 				if ((denseId + 1L) * 4L <= dataSeg.byteSize()) {
-					return Long.toString(Integer.toUnsignedLong(dataSeg.get(leInt, denseId * 4L)));
+					return Long.toString(Integer.toUnsignedLong(dataSeg.getIntAtIndexLE(denseId)));
 				}
 			} else if (code == 0x02) { // INT16
 				if ((denseId + 1L) * 2L <= dataSeg.byteSize()) {
-					return String.valueOf(dataSeg.get(leShort, denseId * 2L));
+					return String.valueOf(dataSeg.getShortAtIndexLE(denseId));
 				}
 			} else if (code == 0x12) { // UINT16
 				if ((denseId + 1L) * 2L <= dataSeg.byteSize()) {
-					return Integer.toString(Short.toUnsignedInt(dataSeg.get(leShort, denseId * 2L)));
+					return Integer.toString(Short.toUnsignedInt(dataSeg.getShortAtIndexLE(denseId)));
 				}
 			} else if (code == 0x01) { // INT8
 				if ((denseId + 1L) <= dataSeg.byteSize()) {
-					return String.valueOf(dataSeg.get(ValueLayout.JAVA_BYTE, denseId));
+					return String.valueOf(dataSeg.getByte(denseId));
 				}
 			} else if (code == 0x11) { // UINT8
 				if ((denseId + 1L) <= dataSeg.byteSize()) {
-					return Integer.toString(Byte.toUnsignedInt(dataSeg.get(ValueLayout.JAVA_BYTE, denseId)));
+					return Integer.toString(Byte.toUnsignedInt(dataSeg.getByte(denseId)));
 				}
 			} else if (code == 0x0C || (code == 0x0A && keyAttr.dimension() == 16)) { // UUID128 / FIXED_BYTES[16]
 				if ((denseId + 1L) * 16L <= dataSeg.byteSize()) {
-					ValueLayout.OfLong beLong = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
-					long mostSig = dataSeg.get(beLong, denseId * 16L);
-					long leastSig = dataSeg.get(beLong, denseId * 16L + 8L);
+					long mostSig = dataSeg.getLongBE(denseId * 16L);
+					long leastSig = dataSeg.getLongBE(denseId * 16L + 8L);
 					return new UUID(mostSig, leastSig).toString();
 				}
 			}
@@ -268,25 +296,533 @@ public final class BinarySnapshotLoader {
 		}
 
 		/**
-		 * Resolves dense node ID (0 .. N_d - 1) for the given external business key
-		 * string without materializing a heap reverse-index cache on the shared
-		 * snapshot.
+		 * Resolves dense node ID ({@code 0 .. N_d - 1}) for the given external business
+		 * key string without materializing a heap reverse-index cache or allocating
+		 * per-node Java {@link String}s:
+		 * <ol>
+		 * <li>O(1) off-heap Section 4 MPHF ({@code 0x04}) lookup when present;</li>
+		 * <li>O(log N) off-heap Section 4 Permutation ({@code 0x01}) binary search when
+		 * present;</li>
+		 * <li>Zero-String-allocation off-heap UTF-8/primitive comparison fallback when
+		 * no Section 4 key index is present.</li>
+		 * </ol>
 		 */
 		public long resolveDenseId(String key) {
-			if (key == null || keyAttrIndex < 0 || keyAttrIndex >= attributes.size()) {
-				return -1;
+			if (key == null) {
+				return -1L;
 			}
 			if (nodeCount < 0 || nodeCount > Integer.MAX_VALUE) {
 				ImpulseAssert.checkWellFormed(false,
 						() -> "Invalid domain nodeCount for reverse key lookup: " + nodeCount);
 				throw new IllegalArgumentException("Invalid domain nodeCount for reverse key lookup: " + nodeCount);
 			}
-			for (long i = 0; i < nodeCount; i++) {
-				if (key.equals(resolveKey(i))) {
-					return i;
+			// 1. O(1) off-heap Section 4 MPHF (0x04) lookup
+			OffHeapSlice mphfSeg = this.mphfIndexSegment;
+			if (mphfSeg != null && !mphfSeg.isNull() && mphfSeg.byteSize() >= 32L) {
+				long res = lookupMphf(mphfSeg, key);
+				if (res != Long.MIN_VALUE) {
+					return res;
+				}
+			}
+			if (keyAttrIndex < 0 || keyAttrIndex >= attributes.size() || nodeCount == 0L) {
+				return -1L;
+			}
+			LoadedAttribute keyAttr = attributes.get(keyAttrIndex);
+			OffHeapSlice dataSeg = getAttributeSegment(keyAttrIndex);
+			if (dataSeg == null || dataSeg.isNull()) {
+				return -1L;
+			}
+			OffHeapSlice valSeg = keyAttr.isNullable() ? getValiditySegment(keyAttrIndex) : OffHeapSlice.NULL;
+			OffHeapSlice offsSeg = getOffsetsSegment(keyAttrIndex);
+			byte code = (byte) (keyAttr.typeCode() & 0x7F);
+			boolean fullVarOffsets = offsSeg != null && !offsSeg.isNull()
+					&& offsSeg.byteSize() >= (nodeCount + 1L) * 4L;
+
+			// 2. O(log N) off-heap Section 4 Permutation (0x01) binary search
+			OffHeapSlice permSeg = this.permKeyIndexSegment;
+			if (permSeg != null && !permSeg.isNull() && permSeg.byteSize() >= nodeCount * 4L) {
+				long res = lookupPermutation(permSeg, key, keyAttr, code, dataSeg, valSeg, offsSeg, fullVarOffsets);
+				if (res != Long.MIN_VALUE) {
+					return res;
+				}
+			}
+
+			// 3. Zero-String-allocation off-heap direct scan fallback
+			return scanKeyColumnOffHeap(key, keyAttr, code, dataSeg, valSeg, offsSeg, fullVarOffsets);
+		}
+
+		/**
+		 * Queries a C-ABI Section 4 MPHF (0x04) payload off-heap in O(1) expected time.
+		 * Returns {@code >= 0} on hit, {@code -1L} on definitive miss, or
+		 * {@code Long.MIN_VALUE} if the payload is malformed / inapplicable.
+		 */
+		private static long lookupMphf(OffHeapSlice mphfSeg, String key) {
+			long bytes = mphfSeg.byteSize();
+			if (bytes < 32L) {
+				return Long.MIN_VALUE;
+			}
+			long keyCount = mphfSeg.getLongLE(0L);
+			long seed = mphfSeg.getLongLE(8L);
+			long strBytes = Integer.toUnsignedLong(mphfSeg.getIntLE(16L));
+			if (keyCount <= 0L || strBytes == 0L || strBytes > bytes - 32L) {
+				return Long.MIN_VALUE;
+			}
+			long tableOffset = 32L + strBytes;
+			if (Long.compareUnsigned(keyCount, (bytes - tableOffset) / 8L) > 0) {
+				return Long.MIN_VALUE;
+			}
+			if (mphfSeg.getByte(32L + strBytes - 1L) != 0) {
+				return Long.MIN_VALUE;
+			}
+			byte[] keyUtf8 = key.getBytes(StandardCharsets.UTF_8);
+			for (byte b : keyUtf8) {
+				if (b == 0) {
+					return -1L; // C-string MPHF cannot store embedded NUL
+				}
+			}
+			OffHeapSlice keySlice = OffHeapSlice.ofArray(keyUtf8);
+			long hash = 0xcbf29ce484222325L ^ seed;
+			for (byte b : keyUtf8) {
+				hash ^= (b & 0xFFL);
+				hash *= 0x100000001b3L;
+			}
+			long startSlot = Long.remainderUnsigned(hash, keyCount);
+			for (long step = 0L; step < keyCount; step++) {
+				long slot = startSlot + step;
+				if (Long.compareUnsigned(slot, keyCount) >= 0) {
+					slot -= keyCount;
+				}
+				long entryOff = tableOffset + slot * 8L;
+				long keyStrOff = Integer.toUnsignedLong(mphfSeg.getIntLE(entryOff));
+				if (keyStrOff == 0L) {
+					return -1L;
+				}
+				if (keyStrOff >= strBytes) {
+					return Long.MIN_VALUE;
+				}
+				long poolPos = 32L + keyStrOff;
+				if (keyStrOff + keyUtf8.length < strBytes && mphfSeg.getByte(poolPos + keyUtf8.length) == 0) {
+					if (keyUtf8.length == 0 || mphfSeg.mismatch(poolPos, poolPos + keyUtf8.length, keySlice, 0L,
+							keyUtf8.length) == -1L) {
+						return Integer.toUnsignedLong(mphfSeg.getIntLE(entryOff + 4L));
+					}
 				}
 			}
 			return -1L;
+		}
+
+		/**
+		 * Binary-searches a Section 4 Permutation (0x01) index off-heap in O(log N)
+		 * without allocating Java Strings per probe. Returns {@code >= 0} on hit,
+		 * {@code -1L} on definitive miss, or {@code Long.MIN_VALUE} if inapplicable.
+		 */
+		private long lookupPermutation(OffHeapSlice permSeg, String key, LoadedAttribute keyAttr, byte code,
+				OffHeapSlice dataSeg, OffHeapSlice valSeg, OffHeapSlice offsSeg, boolean fullVarOffsets) {
+			long bytes = permSeg.byteSize();
+			long permDataOff;
+			if (bytes >= 16L + nodeCount * 4L && permSeg.getLongLE(0L) == nodeCount && permSeg.getLongLE(8L) == 0L) {
+				permDataOff = 16L;
+			} else if (bytes >= nodeCount * 4L) {
+				permDataOff = 0L;
+			} else {
+				return Long.MIN_VALUE;
+			}
+			boolean isVarString = (code == 0x0B || code == 0x09) && fullVarOffsets;
+			boolean isI64 = code == 0x04 || code == 0x08 || (code == 0x09 && !fullVarOffsets) || (code == 0x0C
+					&& nodeCount > 0 && nodeCount <= Long.MAX_VALUE / 8L && dataSeg.byteSize() == nodeCount * 8L);
+			boolean isU64 = code == 0x14;
+			boolean isI32 = code == 0x03 || (code == 0x0B && !fullVarOffsets);
+			boolean isU32 = code == 0x13;
+			if (!isVarString && !isI64 && !isU64 && !isI32 && !isU32) {
+				return Long.MIN_VALUE;
+			}
+			byte[] keyUtf8 = null;
+			long targetLong = 0L;
+			int targetInt = 0;
+			if (isVarString) {
+				keyUtf8 = key.getBytes(StandardCharsets.UTF_8);
+			} else if (isI64) {
+				try {
+					targetLong = Long.parseLong(key);
+					if (!String.valueOf(targetLong).equals(key)) {
+						return -1L;
+					}
+				} catch (NumberFormatException ex) {
+					return -1L;
+				}
+			} else if (isU64) {
+				try {
+					if (code == 0x14) {
+						targetLong = Long.parseUnsignedLong(key);
+						if (!Long.toUnsignedString(targetLong).equals(key)) {
+							return -1L;
+						}
+					} else {
+						targetLong = Long.parseLong(key);
+						if (!String.valueOf(targetLong).equals(key)) {
+							return -1L;
+						}
+					}
+				} catch (NumberFormatException ex) {
+					return -1L;
+				}
+			} else if (isI32) {
+				try {
+					targetInt = Integer.parseInt(key);
+					if (!String.valueOf(targetInt).equals(key)) {
+						return -1L;
+					}
+				} catch (NumberFormatException ex) {
+					return -1L;
+				}
+			} else {
+				try {
+					long v = Long.parseLong(key);
+					if (v < 0L || v > 0xFFFF_FFFFL || !Long.toString(v).equals(key)) {
+						return -1L;
+					}
+					targetInt = (int) v;
+				} catch (NumberFormatException ex) {
+					return -1L;
+				}
+			}
+
+			long lo = 0L;
+			long hi = nodeCount;
+			while (lo < hi) {
+				long mid = lo + ((hi - lo) >>> 1);
+				long cand = Integer.toUnsignedLong(permSeg.getIntLE(permDataOff + mid * 4L));
+				if (cand >= nodeCount) {
+					return Long.MIN_VALUE;
+				}
+				if (!isKeyValid(keyAttr, valSeg, cand)) {
+					hi = mid; // NULLs sort last
+					continue;
+				}
+				int cmp;
+				if (isVarString) {
+					long s = Integer.toUnsignedLong(offsSeg.getIntAtIndexLE(cand));
+					long e = Integer.toUnsignedLong(offsSeg.getIntAtIndexLE(cand + 1L));
+					if (e < s || e > dataSeg.byteSize()) {
+						return Long.MIN_VALUE;
+					}
+					cmp = compareOffHeapBytes(dataSeg, s, e, keyUtf8);
+				} else if (isI64) {
+					if ((cand + 1L) * 8L > dataSeg.byteSize()) {
+						return Long.MIN_VALUE;
+					}
+					cmp = Long.compare(dataSeg.getLongAtIndexLE(cand), targetLong);
+				} else if (isU64) {
+					if ((cand + 1L) * 8L > dataSeg.byteSize()) {
+						return Long.MIN_VALUE;
+					}
+					cmp = Long.compareUnsigned(dataSeg.getLongAtIndexLE(cand), targetLong);
+				} else if (isI32) {
+					if ((cand + 1L) * 4L > dataSeg.byteSize()) {
+						return Long.MIN_VALUE;
+					}
+					cmp = Integer.compare(dataSeg.getIntAtIndexLE(cand), targetInt);
+				} else {
+					if ((cand + 1L) * 4L > dataSeg.byteSize()) {
+						return Long.MIN_VALUE;
+					}
+					cmp = Integer.compareUnsigned(dataSeg.getIntAtIndexLE(cand), targetInt);
+				}
+				if (cmp == 0) {
+					return cand;
+				} else if (cmp < 0) {
+					lo = mid + 1L;
+				} else {
+					hi = mid;
+				}
+			}
+			return -1L;
+		}
+
+		private static int compareOffHeapBytes(OffHeapSlice seg, long start, long end, byte[] target) {
+			long len = end - start;
+			long minLen = Math.min(len, target.length);
+			for (long i = 0L; i < minLen; i++) {
+				int a = Byte.toUnsignedInt(seg.getByte(start + i));
+				int b = Byte.toUnsignedInt(target[(int) i]);
+				if (a != b) {
+					return a - b;
+				}
+			}
+			return Long.compare(len, target.length);
+		}
+
+		private long scanKeyColumnOffHeap(String key, LoadedAttribute keyAttr, byte code, OffHeapSlice dataSeg,
+				OffHeapSlice valSeg, OffHeapSlice offsSeg, boolean fullVarOffsets) {
+			if ((code == 0x0B || code == 0x09) && fullVarOffsets) {
+				byte[] keyUtf8 = key.getBytes(StandardCharsets.UTF_8);
+				OffHeapSlice keySlice = OffHeapSlice.ofArray(keyUtf8);
+				long targetLen = keyUtf8.length;
+				long dataSize = dataSeg.byteSize();
+				for (long i = 0L; i < nodeCount; i++) {
+					if (!isKeyValid(keyAttr, valSeg, i)) {
+						continue;
+					}
+					long start = Integer.toUnsignedLong(offsSeg.getIntAtIndexLE(i));
+					long end = Integer.toUnsignedLong(offsSeg.getIntAtIndexLE(i + 1L));
+					if (end < start || end > dataSize || (end - start) > Integer.MAX_VALUE) {
+						final long badId = i;
+						ImpulseAssert.checkWellFormed(false, () -> "Corrupt VAR_STRING key offsets at denseId=" + badId
+								+ ": start=" + start + ", end=" + end + ", dataBytes=" + dataSize);
+						throw new IllegalArgumentException("Corrupt VAR_STRING key offsets at denseId=" + badId
+								+ ": start=" + start + ", end=" + end + ", dataBytes=" + dataSize);
+					}
+					if ((end - start) != targetLen) {
+						validateUtf8Slice(dataSeg, start, (int) (end - start));
+						continue;
+					}
+					if (targetLen == 0L || dataSeg.mismatch(start, end, keySlice, 0L, targetLen) == -1L) {
+						return i;
+					}
+					validateUtf8Slice(dataSeg, start, (int) (end - start));
+				}
+				return -1L;
+			}
+			boolean hasPartialOffsets = offsSeg != null && !offsSeg.isNull() && offsSeg.byteSize() >= 8L;
+			if ((code == 0x0B || code == 0x09) && hasPartialOffsets) {
+				byte[] keyUtf8 = key.getBytes(StandardCharsets.UTF_8);
+				OffHeapSlice keySlice = OffHeapSlice.ofArray(keyUtf8);
+				for (long i = 0L; i < nodeCount; i++) {
+					if (!isKeyValid(keyAttr, valSeg, i)) {
+						continue;
+					}
+					if (offsSeg.byteSize() >= (i + 2L) * 4L) {
+						long start = Integer.toUnsignedLong(offsSeg.getIntAtIndexLE(i));
+						long end = Integer.toUnsignedLong(offsSeg.getIntAtIndexLE(i + 1L));
+						if (end < start || end > dataSeg.byteSize() || (end - start) > Integer.MAX_VALUE) {
+							final long badId = i;
+							throw new IllegalArgumentException("Corrupt VAR_STRING key offsets at denseId=" + badId);
+						}
+						if ((end - start) == keyUtf8.length && (keyUtf8.length == 0
+								|| dataSeg.mismatch(start, end, keySlice, 0L, keyUtf8.length) == -1L)) {
+							return i;
+						}
+						validateUtf8Slice(dataSeg, start, (int) (end - start));
+					} else if (key.equals(resolveKey(i))) {
+						return i;
+					}
+				}
+				return -1L;
+			}
+			if (code == 0x04 || code == 0x08 || (code == 0x09 && !fullVarOffsets) || (code == 0x0C && nodeCount > 0
+					&& nodeCount <= Long.MAX_VALUE / 8L && dataSeg.byteSize() == nodeCount * 8L)) {
+				long target;
+				try {
+					target = Long.parseLong(key);
+				} catch (NumberFormatException ex) {
+					return -1L;
+				}
+				if (!String.valueOf(target).equals(key)) {
+					return -1L;
+				}
+				long limit = Math.min(nodeCount, dataSeg.byteSize() / 8L);
+				for (long i = 0L; i < limit; i++) {
+					if (isKeyValid(keyAttr, valSeg, i) && dataSeg.getLongAtIndexLE(i) == target) {
+						return i;
+					}
+				}
+				return -1L;
+			}
+			if (code == 0x14) {
+				long target;
+				try {
+					target = Long.parseUnsignedLong(key);
+				} catch (NumberFormatException ex) {
+					return -1L;
+				}
+				if (!Long.toUnsignedString(target).equals(key)) {
+					return -1L;
+				}
+				long limit = Math.min(nodeCount, dataSeg.byteSize() / 8L);
+				for (long i = 0L; i < limit; i++) {
+					if (isKeyValid(keyAttr, valSeg, i) && dataSeg.getLongAtIndexLE(i) == target) {
+						return i;
+					}
+				}
+				return -1L;
+			}
+			if (code == 0x03 || (code == 0x0B && !fullVarOffsets)) {
+				int target;
+				try {
+					target = Integer.parseInt(key);
+				} catch (NumberFormatException ex) {
+					return -1L;
+				}
+				if (!String.valueOf(target).equals(key)) {
+					return -1L;
+				}
+				long limit = Math.min(nodeCount, dataSeg.byteSize() / 4L);
+				for (long i = 0L; i < limit; i++) {
+					if (isKeyValid(keyAttr, valSeg, i) && dataSeg.getIntAtIndexLE(i) == target) {
+						return i;
+					}
+				}
+				return -1L;
+			}
+			if (code == 0x13) {
+				long target;
+				try {
+					target = Long.parseLong(key);
+				} catch (NumberFormatException ex) {
+					return -1L;
+				}
+				if (target < 0L || target > 0xFFFF_FFFFL || !Long.toString(target).equals(key)) {
+					return -1L;
+				}
+				int targetInt = (int) target;
+				long limit = Math.min(nodeCount, dataSeg.byteSize() / 4L);
+				for (long i = 0L; i < limit; i++) {
+					if (isKeyValid(keyAttr, valSeg, i) && dataSeg.getIntAtIndexLE(i) == targetInt) {
+						return i;
+					}
+				}
+				return -1L;
+			}
+			if (code == 0x02) {
+				short target;
+				try {
+					target = Short.parseShort(key);
+				} catch (NumberFormatException ex) {
+					return -1L;
+				}
+				if (!String.valueOf(target).equals(key)) {
+					return -1L;
+				}
+				long limit = Math.min(nodeCount, dataSeg.byteSize() / 2L);
+				for (long i = 0L; i < limit; i++) {
+					if (isKeyValid(keyAttr, valSeg, i) && dataSeg.getShortAtIndexLE(i) == target) {
+						return i;
+					}
+				}
+				return -1L;
+			}
+			if (code == 0x12) {
+				int target;
+				try {
+					target = Integer.parseInt(key);
+				} catch (NumberFormatException ex) {
+					return -1L;
+				}
+				if (target < 0 || target > 0xFFFF || !Integer.toString(target).equals(key)) {
+					return -1L;
+				}
+				short targetShort = (short) target;
+				long limit = Math.min(nodeCount, dataSeg.byteSize() / 2L);
+				for (long i = 0L; i < limit; i++) {
+					if (isKeyValid(keyAttr, valSeg, i) && dataSeg.getShortAtIndexLE(i) == targetShort) {
+						return i;
+					}
+				}
+				return -1L;
+			}
+			if (code == 0x01) {
+				byte target;
+				try {
+					target = Byte.parseByte(key);
+				} catch (NumberFormatException ex) {
+					return -1L;
+				}
+				if (!String.valueOf(target).equals(key)) {
+					return -1L;
+				}
+				long limit = Math.min(nodeCount, dataSeg.byteSize());
+				for (long i = 0L; i < limit; i++) {
+					if (isKeyValid(keyAttr, valSeg, i) && dataSeg.getByte(i) == target) {
+						return i;
+					}
+				}
+				return -1L;
+			}
+			if (code == 0x11) {
+				int target;
+				try {
+					target = Integer.parseInt(key);
+				} catch (NumberFormatException ex) {
+					return -1L;
+				}
+				if (target < 0 || target > 0xFF || !Integer.toString(target).equals(key)) {
+					return -1L;
+				}
+				byte targetByte = (byte) target;
+				long limit = Math.min(nodeCount, dataSeg.byteSize());
+				for (long i = 0L; i < limit; i++) {
+					if (isKeyValid(keyAttr, valSeg, i) && dataSeg.getByte(i) == targetByte) {
+						return i;
+					}
+				}
+				return -1L;
+			}
+			if (code == 0x0C || (code == 0x0A && keyAttr.dimension() == 16)) {
+				UUID target;
+				try {
+					target = UUID.fromString(key);
+				} catch (IllegalArgumentException ex) {
+					return -1L;
+				}
+				if (!target.toString().equals(key)) {
+					return -1L;
+				}
+				long hi = target.getMostSignificantBits();
+				long lo = target.getLeastSignificantBits();
+				long limit = Math.min(nodeCount, dataSeg.byteSize() / 16L);
+				for (long i = 0L; i < limit; i++) {
+					if (isKeyValid(keyAttr, valSeg, i) && dataSeg.getLongBE(i * 16L) == hi
+							&& dataSeg.getLongBE(i * 16L + 8L) == lo) {
+						return i;
+					}
+				}
+				return -1L;
+			}
+			return -1L;
+		}
+
+		private static void validateUtf8Slice(OffHeapSlice seg, long start, int len) {
+			int i = 0;
+			while (i < len) {
+				int b0 = seg.getByte(start + i) & 0xFF;
+				if (b0 < 0x80) {
+					i++;
+				} else if ((b0 & 0xE0) == 0xC0) {
+					if (b0 < 0xC2 || i + 1 >= len) {
+						throw new IllegalArgumentException("Corrupt UTF-8 in VAR_STRING key payload");
+					}
+					int b1 = seg.getByte(start + i + 1) & 0xFF;
+					if ((b1 & 0xC0) != 0x80) {
+						throw new IllegalArgumentException("Corrupt UTF-8 in VAR_STRING key payload");
+					}
+					i += 2;
+				} else if ((b0 & 0xF0) == 0xE0) {
+					if (i + 2 >= len) {
+						throw new IllegalArgumentException("Corrupt UTF-8 in VAR_STRING key payload");
+					}
+					int b1 = seg.getByte(start + i + 1) & 0xFF;
+					int b2 = seg.getByte(start + i + 2) & 0xFF;
+					if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b0 == 0xE0 && b1 < 0xA0)
+							|| (b0 == 0xED && b1 >= 0xA0)) {
+						throw new IllegalArgumentException("Corrupt UTF-8 in VAR_STRING key payload");
+					}
+					i += 3;
+				} else if ((b0 & 0xF8) == 0xF0) {
+					if (b0 > 0xF4 || i + 3 >= len) {
+						throw new IllegalArgumentException("Corrupt UTF-8 in VAR_STRING key payload");
+					}
+					int b1 = seg.getByte(start + i + 1) & 0xFF;
+					int b2 = seg.getByte(start + i + 2) & 0xFF;
+					int b3 = seg.getByte(start + i + 3) & 0xFF;
+					if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 || (b0 == 0xF0 && b1 < 0x90)
+							|| (b0 == 0xF4 && b1 > 0x8F)) {
+						throw new IllegalArgumentException("Corrupt UTF-8 in VAR_STRING key payload");
+					}
+					i += 4;
+				} else {
+					throw new IllegalArgumentException("Corrupt UTF-8 in VAR_STRING key payload");
+				}
+			}
 		}
 	}
 
@@ -455,16 +991,16 @@ public final class BinarySnapshotLoader {
 		private final long dataOffset;
 		private final long dataBytes;
 		private final long payloadFeatureMask;
-		private final MemorySegment dataSegment;
+		private final OffHeapSlice dataSegment;
 
 		public LoadedIndex(int indexId, int domainId, int relationId, int attributeIndex, byte indexType, String name,
 				long dataOffset, long dataBytes, long payloadFeatureMask) {
 			this(indexId, domainId, relationId, attributeIndex, indexType, name, dataOffset, dataBytes,
-					payloadFeatureMask, MemorySegment.NULL);
+					payloadFeatureMask, OffHeapSlice.NULL);
 		}
 
 		public LoadedIndex(int indexId, int domainId, int relationId, int attributeIndex, byte indexType, String name,
-				long dataOffset, long dataBytes, long payloadFeatureMask, MemorySegment dataSegment) {
+				long dataOffset, long dataBytes, long payloadFeatureMask, OffHeapSlice dataSegment) {
 			this.indexId = indexId;
 			this.domainId = domainId;
 			this.relationId = relationId;
@@ -474,7 +1010,7 @@ public final class BinarySnapshotLoader {
 			this.dataOffset = dataOffset;
 			this.dataBytes = dataBytes;
 			this.payloadFeatureMask = payloadFeatureMask;
-			this.dataSegment = dataSegment != null ? dataSegment : MemorySegment.NULL;
+			this.dataSegment = dataSegment != null ? dataSegment : OffHeapSlice.NULL;
 		}
 
 		public int indexId() {
@@ -509,7 +1045,7 @@ public final class BinarySnapshotLoader {
 		public long payloadFeatureMask() {
 			return payloadFeatureMask;
 		}
-		public MemorySegment dataSegment() {
+		public OffHeapSlice dataSegment() {
 			return dataSegment;
 		}
 	}
@@ -695,46 +1231,96 @@ public final class BinarySnapshotLoader {
 		return filePath;
 	}
 
-	public static LoadedSnapshot loadFromManifest(Path manifestPath, Arena arena) throws IOException {
+	public static LoadedSnapshot loadFromManifest(Path manifestPath, OffHeapArena arena) throws IOException {
+		Objects.requireNonNull(manifestPath, "manifestPath must not be null");
+		Objects.requireNonNull(arena, "arena must not be null");
 		org.impulsegraph.api.schema.GraphManifest manifest = ManifestYamlParser.parse(manifestPath);
-		Path basePath = manifestPath.toAbsolutePath().normalize().getParent();
+		Path realManifestPath = manifestPath.toRealPath();
+		Path basePath = realManifestPath.getParent();
 		if (basePath == null) {
-			basePath = Path.of("").toAbsolutePath().normalize();
+			basePath = Path.of("").toRealPath();
 		}
 
 		Map<String, LoadedSnapshot> tablespaceSnapshots = new LinkedHashMap<>();
+		Map<String, Map<Integer, Integer>> tsDomainRemaps = new LinkedHashMap<>();
+		Map<String, Map<Integer, Integer>> tsRelRemaps = new LinkedHashMap<>();
 		Map<String, org.impulsegraph.storage.csr.RelationSnapshot> combinedRelations = new LinkedHashMap<>();
 		Map<Integer, LoadedDomain> combinedDomainsById = new LinkedHashMap<>();
 		Map<String, LoadedDomain> combinedDomainsByName = new LinkedHashMap<>();
 		Map<Integer, LoadedRelation> combinedRelationsById = new LinkedHashMap<>();
 		Map<String, String> combinedMetadata = new LinkedHashMap<>();
+		List<LoadedIndex> combinedIndices = new ArrayList<>();
 		short maxVersion = 9;
+		int nextDomainId = 0;
 
 		for (Map.Entry<String, org.impulsegraph.api.schema.GraphManifest.TablespaceDef> entry : manifest.tablespaces()
 				.entrySet()) {
 			String tsName = entry.getKey();
-			Path tsPath = basePath.resolve(entry.getValue().file()).normalize();
-			if (!tsPath.startsWith(basePath)) {
-				throw new SecurityException(
-						"Manifest tablespace path escapes manifest directory: " + entry.getValue().file());
+			String tsFile = entry.getValue().file();
+			Path lexicalTsPath = basePath.resolve(tsFile).normalize();
+			if (!lexicalTsPath.startsWith(basePath)) {
+				throw new SecurityException("Manifest tablespace path escapes manifest directory: " + tsFile);
 			}
-			boolean forceReadOnly = "read-only".equalsIgnoreCase(entry.getValue().mode());
-			LoadedSnapshot ls = loadSnapshot(tsPath, arena, false, forceReadOnly);
+			Path realTsPath = lexicalTsPath.toRealPath();
+			if (!realTsPath.startsWith(basePath)) {
+				throw new SecurityException("Manifest tablespace symlink escapes manifest directory: " + tsFile);
+			}
+			LoadedSnapshot ls = loadSnapshot(realTsPath, arena, false);
 			tablespaceSnapshots.put(tsName, ls);
 			if (ls.version() > maxVersion) {
 				maxVersion = ls.version();
 			}
-			combinedDomainsById.putAll(ls.domainsById());
-			combinedDomainsByName.putAll(ls.domainsByName());
-			combinedRelationsById.putAll(ls.relationsById());
+
+			Map<Integer, Integer> domRemap = new LinkedHashMap<>();
+			for (LoadedDomain d : ls.domainsById().values()) {
+				LoadedDomain existing = combinedDomainsByName.get(d.name());
+				if (existing != null) {
+					if (existing.nodeCount() > 0L && d.nodeCount() > 0L && existing.nodeCount() != d.nodeCount()) {
+						throw new IllegalArgumentException("Conflicting nodeCount for domain '" + d.name()
+								+ "' across tablespaces: " + existing.nodeCount() + " vs " + d.nodeCount());
+					}
+					int unifiedId = existing.domainId();
+					if (existing.attributes().isEmpty() && !d.attributes().isEmpty()) {
+						LoadedDomain upgraded = d.withDomainId(unifiedId);
+						combinedDomainsById.put(unifiedId, upgraded);
+						combinedDomainsByName.put(d.name(), upgraded);
+					}
+					domRemap.put(d.domainId(), unifiedId);
+				} else {
+					int unifiedId = d.domainId();
+					if (combinedDomainsById.containsKey(unifiedId)) {
+						while (combinedDomainsById.containsKey(nextDomainId)) {
+							nextDomainId++;
+						}
+						unifiedId = nextDomainId++;
+					}
+					LoadedDomain remapped = (unifiedId == d.domainId()) ? d : d.withDomainId(unifiedId);
+					combinedDomainsById.put(unifiedId, remapped);
+					combinedDomainsByName.put(remapped.name(), remapped);
+					domRemap.put(d.domainId(), unifiedId);
+				}
+			}
+			tsDomainRemaps.put(tsName, domRemap);
+			tsRelRemaps.put(tsName, new LinkedHashMap<>());
+
 			if (ls instanceof DefaultLoadedSnapshot dls && dls.metadata != null) {
 				combinedMetadata.putAll(dls.metadata);
 			}
 		}
 
+		// Refresh domain ID metadata keys to reflect unified domain IDs
+		for (LoadedDomain dom : combinedDomainsById.values()) {
+			combinedMetadata.put("domain." + dom.name() + ".id", String.valueOf(dom.domainId()));
+			combinedMetadata.put("domain." + dom.domainId() + ".name", dom.name());
+		}
+
+		int nextRelId = 0;
 		for (Map.Entry<String, org.impulsegraph.api.schema.GraphManifest.RelationDef> relEntry : manifest.relations()
 				.entrySet()) {
 			String logicalName = relEntry.getKey();
+			if (combinedRelations.containsKey(logicalName)) {
+				throw new IllegalArgumentException("Duplicate manifest relation name: '" + logicalName + "'");
+			}
 			String tsName = relEntry.getValue().tablespace();
 			LoadedSnapshot tsSnap = tablespaceSnapshots.get(tsName);
 			if (tsSnap == null) {
@@ -746,56 +1332,104 @@ public final class BinarySnapshotLoader {
 				throw new IllegalArgumentException(
 						"Manifest relation '" + logicalName + "' not found in tablespace '" + tsName + "'");
 			}
+			int origRelId = concreteRs.getRelationId();
+			int unifiedRelId = (origRelId >= 0 && !combinedRelationsById.containsKey(origRelId)) ? origRelId : -1;
+			if (unifiedRelId < 0) {
+				while (combinedRelationsById.containsKey(nextRelId)) {
+					nextRelId++;
+				}
+				unifiedRelId = nextRelId++;
+			}
+			Map<Integer, Integer> domRemap = tsDomainRemaps.getOrDefault(tsName, Map.of());
+			int unifiedSrc = domRemap.getOrDefault(concreteRs.getSrcDomainId(), concreteRs.getSrcDomainId());
+			int unifiedTgt = domRemap.getOrDefault(concreteRs.getTgtDomainId(), concreteRs.getTgtDomainId());
+			concreteRs.setCatalogMetadata(unifiedRelId, unifiedSrc, unifiedTgt, concreteRs.getEncodingId(),
+					concreteRs.getSectionFeatures(), concreteRs.getComponentIds());
 			combinedRelations.put(logicalName, concreteRs);
+
+			if (origRelId >= 0) {
+				tsRelRemaps.get(tsName).put(origRelId, unifiedRelId);
+			}
+			LoadedRelation origLoadedRel = (origRelId >= 0) ? tsSnap.getRelation(origRelId) : null;
+			if (origLoadedRel != null) {
+				combinedRelationsById.put(unifiedRelId,
+						new LoadedRelation(unifiedRelId, unifiedSrc, unifiedTgt, origLoadedRel.encodingId(),
+								origLoadedRel.nodeIdWidth(), origLoadedRel.edgeIndexWidth(), origLoadedRel.nodeCount(),
+								origLoadedRel.edgeCount(), origLoadedRel.csrRowOffOffset(),
+								origLoadedRel.csrRowOffBytes(), origLoadedRel.csrColIdxOffset(),
+								origLoadedRel.csrColIdxBytes(), origLoadedRel.attributes()));
+			} else {
+				combinedRelationsById.put(unifiedRelId,
+						new LoadedRelation(unifiedRelId, unifiedSrc, unifiedTgt, concreteRs.getEncodingId(),
+								concreteRs.getNodeIdWidth(), concreteRs.getEdgeIndexWidth(),
+								concreteRs.getNodeCountLong(), concreteRs.getEdgeCount(), 0L, 0L, 0L, 0L,
+								concreteRs.getLoadedAttributes()));
+			}
+		}
+
+		// Preserve and remap all secondary indices across tablespaces
+		for (Map.Entry<String, LoadedSnapshot> tsEntry : tablespaceSnapshots.entrySet()) {
+			String tsName = tsEntry.getKey();
+			LoadedSnapshot ls = tsEntry.getValue();
+			Map<Integer, Integer> domRemap = tsDomainRemaps.getOrDefault(tsName, Map.of());
+			Map<Integer, Integer> relRemap = tsRelRemaps.getOrDefault(tsName, Map.of());
+			for (LoadedIndex idx : ls.indices()) {
+				int unifiedDom = domRemap.getOrDefault(idx.domainId(), idx.domainId());
+				int unifiedRel = (idx.relationId() == 0xFFFF)
+						? 0xFFFF
+						: relRemap.getOrDefault(idx.relationId(), idx.relationId());
+				LoadedIndex remappedIdx = new LoadedIndex(combinedIndices.size(), unifiedDom, unifiedRel,
+						idx.attributeIndex(), idx.indexType(), idx.name(), idx.dataOffset(), idx.dataBytes(),
+						idx.payloadFeatureMask(), idx.dataSegment());
+				combinedIndices.add(remappedIdx);
+				if (unifiedRel == 0xFFFF) {
+					LoadedDomain targetDom = combinedDomainsById.get(unifiedDom);
+					if (targetDom != null) {
+						targetDom.attachKeyIndex(remappedIdx);
+					}
+				}
+			}
 		}
 
 		GraphSnapshot unifiedGraph = new GraphSnapshot(arena, combinedRelations, combinedMetadata, Map.of(),
-				combinedDomainsByName);
+				combinedDomainsByName, combinedDomainsById.values(), combinedIndices, null, OffHeapSlice.NULL);
 
 		return new DefaultLoadedSnapshot(SNAPSHOT_MAGIC, maxVersion, unifiedGraph, combinedDomainsById,
-				combinedDomainsByName, combinedRelationsById, combinedMetadata);
-	}
-	public static LoadedSnapshot loadSnapshot(Path filePath, Arena arena) throws IOException {
-		return loadSnapshot(filePath, arena, false, false);
+				combinedDomainsByName, combinedRelationsById, combinedMetadata, combinedIndices);
 	}
 
-	public static LoadedSnapshot loadSnapshot(Path filePath, Arena arena, boolean verifyChecksum) throws IOException {
-		return loadSnapshot(filePath, arena, verifyChecksum, false);
+	public static LoadedSnapshot loadSnapshot(Path filePath, OffHeapArena arena) throws IOException {
+		return loadSnapshot(filePath, arena, false);
 	}
 
-	public static LoadedSnapshot loadSnapshot(Path filePath, Arena arena, boolean verifyChecksum, boolean forceReadOnly)
+	public static LoadedSnapshot loadSnapshot(Path filePath, OffHeapArena arena, boolean verifyChecksum)
 			throws IOException {
 		Objects.requireNonNull(filePath, "filePath must not be null");
 		Objects.requireNonNull(arena, "arena must not be null");
 		Path targetPath = resolveSnapshotPath(filePath);
 		try (FileChannel channel = FileChannel.open(targetPath, StandardOpenOption.READ)) {
 			long size = channel.size();
-			MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, size, arena);
-			return loadSnapshot(segment, arena, verifyChecksum, forceReadOnly);
+			OffHeapSlice segment = arena.mapReadOnly(channel, 0L, size);
+			return loadSnapshot(segment, arena, verifyChecksum);
 		}
 	}
 
-	public static LoadedSnapshot loadSnapshot(byte[] data, Arena arena) {
-		return loadSnapshot(data, arena, false, false);
+	public static LoadedSnapshot loadSnapshot(byte[] data, OffHeapArena arena) {
+		return loadSnapshot(data, arena, false);
 	}
 
-	public static LoadedSnapshot loadSnapshot(byte[] data, Arena arena, boolean verifyChecksum) {
-		return loadSnapshot(data, arena, verifyChecksum, false);
-	}
-
-	public static LoadedSnapshot loadSnapshot(byte[] data, Arena arena, boolean verifyChecksum, boolean forceReadOnly) {
+	public static LoadedSnapshot loadSnapshot(byte[] data, OffHeapArena arena, boolean verifyChecksum) {
 		Objects.requireNonNull(data, "snapshot data must not be null");
 		Objects.requireNonNull(arena, "arena must not be null");
-		MemorySegment segment = MemorySegment.ofArray(data);
-		return loadSnapshot(segment, arena, verifyChecksum, forceReadOnly);
+		OffHeapSlice segment = OffHeapSlice.ofArray(data);
+		return loadSnapshot(segment, arena, verifyChecksum);
 	}
 
-	public static LoadedSnapshot loadSnapshot(MemorySegment segment, Arena arena, boolean verifyChecksum) {
-		return loadSnapshot(segment, arena, verifyChecksum, false);
+	public static LoadedSnapshot loadSnapshot(OffHeapSlice segment, OffHeapArena arena) {
+		return loadSnapshot(segment, arena, false);
 	}
 
-	public static LoadedSnapshot loadSnapshot(MemorySegment segment, Arena arena, boolean verifyChecksum,
-			boolean forceReadOnly) {
+	public static LoadedSnapshot loadSnapshot(OffHeapSlice segment, OffHeapArena arena, boolean verifyChecksum) {
 		Objects.requireNonNull(segment, "snapshot segment must not be null");
 		Objects.requireNonNull(arena, "arena must not be null");
 
@@ -808,7 +1442,7 @@ public final class BinarySnapshotLoader {
 		}
 
 		long headerWindowLen = Math.min(segSize, 4096L);
-		ByteBuffer buf = segment.asSlice(0, headerWindowLen).asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer buf = segment.asByteBuffer(0L, headerWindowLen);
 
 		int magic = buf.getInt(0);
 		if (magic != SNAPSHOT_MAGIC) {
@@ -920,7 +1554,7 @@ public final class BinarySnapshotLoader {
 		}
 
 		long dirWindowLen = Math.min(maxDirBytes, 64 * 1024 * 1024L);
-		ByteBuffer dirBuf = segment.asSlice(dirOffset, dirWindowLen).asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer dirBuf = segment.asByteBuffer(dirOffset, dirWindowLen);
 
 		Map<Integer, LoadedDomain> domainsById = new LinkedHashMap<>();
 		Map<String, LoadedDomain> domainsByName = new LinkedHashMap<>();
@@ -1013,9 +1647,9 @@ public final class BinarySnapshotLoader {
 					String domName = getString.apply(nameOff, "dom_" + domId);
 
 					List<LoadedAttribute> domAttributes = new ArrayList<>(attrCount);
-					List<MemorySegment> domAttrSegs = new ArrayList<>(attrCount);
-					List<MemorySegment> domValSegs = new ArrayList<>(attrCount);
-					List<MemorySegment> domOffsSegs = new ArrayList<>(attrCount);
+					List<OffHeapSlice> domAttrSegs = new ArrayList<>(attrCount);
+					List<OffHeapSlice> domValSegs = new ArrayList<>(attrCount);
+					List<OffHeapSlice> domOffsSegs = new ArrayList<>(attrCount);
 
 					for (int a = 0; a < attrCount; a++) {
 						final int attrEntryIdx = a;
@@ -1083,9 +1717,7 @@ public final class BinarySnapshotLoader {
 											+ nodeCount);
 						}
 
-						MemorySegment offsSeg = (offsOff > 0)
-								? segment.asSlice(offsOff, offsBytes)
-								: MemorySegment.NULL;
+						OffHeapSlice offsSeg = (offsOff > 0) ? segment.slice(offsOff, offsBytes) : OffHeapSlice.NULL;
 						validateAttributePayload("Domain " + domId + " attribute " + attrEntryIdx, typeCode, dimension,
 								attrPrecision, attrScale, nodeCount, dataOff, dataBytes, offsOff, offsBytes, offsSeg,
 								true);
@@ -1094,12 +1726,11 @@ public final class BinarySnapshotLoader {
 						domAttributes.add(new LoadedAttribute(attrName, typeCode, dimension, attrPrecision, attrScale,
 								validityOff, validityBytes, dataOff, dataBytes, offsOff, offsBytes));
 
-						domAttrSegs.add((dataOff > 0 && dataBytes > 0)
-								? segment.asSlice(dataOff, dataBytes)
-								: MemorySegment.NULL);
+						domAttrSegs.add(
+								(dataOff > 0 && dataBytes > 0) ? segment.slice(dataOff, dataBytes) : OffHeapSlice.NULL);
 						domValSegs.add((isNullable && validityOff > 0 && validityBytes > 0)
-								? segment.asSlice(validityOff, validityBytes)
-								: MemorySegment.NULL);
+								? segment.slice(validityOff, validityBytes)
+								: OffHeapSlice.NULL);
 						domOffsSegs.add(offsSeg);
 					}
 
@@ -1215,37 +1846,37 @@ public final class BinarySnapshotLoader {
 					throw new IllegalArgumentException("Duplicate relation ID in catalog: " + relId);
 				}
 				int encUnsigned = Byte.toUnsignedInt(encodingId);
-				if (encUnsigned != 0 && encUnsigned != 6) {
+				if (encUnsigned != 0 && encUnsigned != 2 && encUnsigned != 6 && encUnsigned != 7) {
 					ImpulseAssert.checkWellFormed(false,
 							() -> "Unsupported encodingId " + encUnsigned + " for relation " + relId);
 					throw new IllegalArgumentException(
 							"Unsupported encodingId " + encUnsigned + " for relation " + relId);
 				}
-				if (isV011) {
+				if (isV010Plus) {
 					if (rawNodeIdWidth != 2 && rawNodeIdWidth != 4 && rawNodeIdWidth != 8) {
-						ImpulseAssert.checkWellFormed(false,
-								() -> "Invalid nodeIdWidth " + rawNodeIdWidth + " for v0.11 relation " + relId);
-						throw new IllegalArgumentException(
-								"Invalid nodeIdWidth " + rawNodeIdWidth + " for v0.11 relation " + relId);
-					}
-					if (rawEdgeIndexWidth != 4 && rawEdgeIndexWidth != 8) {
-						ImpulseAssert.checkWellFormed(false,
-								() -> "Invalid edgeIndexWidth " + rawEdgeIndexWidth + " for v0.11 relation " + relId);
-						throw new IllegalArgumentException(
-								"Invalid edgeIndexWidth " + rawEdgeIndexWidth + " for v0.11 relation " + relId);
-					}
-				} else {
-					if (rawNodeIdWidth != 0 && rawNodeIdWidth != 2 && rawNodeIdWidth != 4 && rawNodeIdWidth != 8) {
 						ImpulseAssert.checkWellFormed(false,
 								() -> "Invalid nodeIdWidth " + rawNodeIdWidth + " for relation " + relId);
 						throw new IllegalArgumentException(
 								"Invalid nodeIdWidth " + rawNodeIdWidth + " for relation " + relId);
 					}
-					if (rawEdgeIndexWidth != 0 && rawEdgeIndexWidth != 4 && rawEdgeIndexWidth != 8) {
+					if (rawEdgeIndexWidth != 4 && rawEdgeIndexWidth != 8) {
 						ImpulseAssert.checkWellFormed(false,
 								() -> "Invalid edgeIndexWidth " + rawEdgeIndexWidth + " for relation " + relId);
 						throw new IllegalArgumentException(
 								"Invalid edgeIndexWidth " + rawEdgeIndexWidth + " for relation " + relId);
+					}
+				} else {
+					if (rawNodeIdWidth != 0 && rawNodeIdWidth != 2 && rawNodeIdWidth != 4 && rawNodeIdWidth != 8) {
+						ImpulseAssert.checkWellFormed(false,
+								() -> "Invalid nodeIdWidth " + rawNodeIdWidth + " for v0.9 relation " + relId);
+						throw new IllegalArgumentException(
+								"Invalid nodeIdWidth " + rawNodeIdWidth + " for v0.9 relation " + relId);
+					}
+					if (rawEdgeIndexWidth != 0 && rawEdgeIndexWidth != 4 && rawEdgeIndexWidth != 8) {
+						ImpulseAssert.checkWellFormed(false,
+								() -> "Invalid edgeIndexWidth " + rawEdgeIndexWidth + " for v0.9 relation " + relId);
+						throw new IllegalArgumentException(
+								"Invalid edgeIndexWidth " + rawEdgeIndexWidth + " for v0.9 relation " + relId);
 					}
 				}
 				byte nodeIdWidth = (rawNodeIdWidth == 0) ? (byte) 4 : rawNodeIdWidth;
@@ -1292,8 +1923,13 @@ public final class BinarySnapshotLoader {
 						: nodeIdWidth;
 				if ((srcDom != null && srcDom.nodeCount() > Integer.MAX_VALUE)
 						|| (tgtDom != null && tgtDom.nodeCount() > Integer.MAX_VALUE)) {
-					if (nodeIdWidth != 8 || edgeIndexWidth != 8 || edgeCount > 0 || csrRowOffOffset > 0
-							|| csrColIdxOffset > 0 || cscRowOffOffset > 0 || cscColIdxOffset > 0) {
+					boolean srcWidthBad = srcDom != null && srcDom.nodeCount() > Integer.MAX_VALUE
+							&& srcNodeIdWidth != 8;
+					boolean tgtWidthBad = tgtDom != null && tgtDom.nodeCount() > Integer.MAX_VALUE
+							&& tgtNodeIdWidth != 8;
+					if (srcWidthBad || tgtWidthBad || edgeIndexWidth != 8 || edgeCount > 0 || csrRowOffOffset > 0
+							|| csrColIdxOffset > 0 || cscRowOffOffset > 0 || cscColIdxOffset > 0 || cooSrcOffset > 0
+							|| cooTgtOffset > 0) {
 						ImpulseAssert.checkWellFormed(false,
 								() -> "Domain nodeCount exceeds Integer.MAX_VALUE on materialized relation " + relId);
 						throw new IllegalArgumentException(
@@ -1301,7 +1937,7 @@ public final class BinarySnapshotLoader {
 					}
 				}
 
-				boolean isVirtualRel = (secFeatures & 0x04L) != 0L;
+				boolean isVirtualRel = isV010Plus && ((secFeatures & 0x04L) != 0L);
 				int[] virtualComponentIds = new int[0];
 				boolean virtualOverflowInCsrCol = false;
 				if (isVirtualRel) {
@@ -1327,9 +1963,7 @@ public final class BinarySnapshotLoader {
 						int nComp = (compCnt > 0) ? compCnt : maxSlots;
 						virtualComponentIds = new int[nComp];
 						for (int k = 0; k < nComp; k++) {
-							virtualComponentIds[k] = Short.toUnsignedInt(
-									segment.get(ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN),
-											csrColIdxOffset + k * 2L));
+							virtualComponentIds[k] = Short.toUnsignedInt(segment.getShortLE(csrColIdxOffset + k * 2L));
 						}
 					} else if (compCnt > 10 || (firstTag == 0xFFFF && compCnt > 0)) {
 						ImpulseAssert.checkWellFormed(false, () -> "Virtual relation " + relId
@@ -1401,7 +2035,7 @@ public final class BinarySnapshotLoader {
 						validateSectionBounds("Attribute data", dataOff, dataBytes, segSize);
 					}
 
-					MemorySegment offsSeg = (offsOff > 0) ? segment.asSlice(offsOff, offsBytes) : MemorySegment.NULL;
+					OffHeapSlice offsSeg = (offsOff > 0) ? segment.slice(offsOff, offsBytes) : OffHeapSlice.NULL;
 					validateAttributePayload("Relation " + relId + " attribute " + attrEntryIdx, typeCode, dimension,
 							attrPrecision, attrScale, expectedRows, dataOff, dataBytes, offsOff, offsBytes, offsSeg,
 							isV010Plus);
@@ -1419,23 +2053,22 @@ public final class BinarySnapshotLoader {
 					relName = relName + "#" + relId;
 				}
 
-				MemorySegment offsetsSeg = (csrRowOffOffset > 0 && csrRowOffBytes > 0)
-						? segment.asSlice(csrRowOffOffset, csrRowOffBytes)
-						: MemorySegment.NULL;
-				MemorySegment targetsSeg = (!virtualOverflowInCsrCol && csrColIdxOffset > 0 && csrColIdxBytes > 0)
-						? segment.asSlice(csrColIdxOffset, csrColIdxBytes)
-						: MemorySegment.NULL;
+				OffHeapSlice offsetsSeg = (csrRowOffOffset > 0 && csrRowOffBytes > 0)
+						? segment.slice(csrRowOffOffset, csrRowOffBytes)
+						: OffHeapSlice.NULL;
+				OffHeapSlice targetsSeg = (!virtualOverflowInCsrCol && csrColIdxOffset > 0 && csrColIdxBytes > 0)
+						? segment.slice(csrColIdxOffset, csrColIdxBytes)
+						: OffHeapSlice.NULL;
 
-				MemorySegment cscOffsetsSeg = (cscRowOffOffset > 0 && cscRowOffBytes > 0)
-						? segment.asSlice(cscRowOffOffset, cscRowOffBytes)
-						: MemorySegment.NULL;
-				MemorySegment cscTargetsSeg = (cscColIdxOffset > 0 && cscColIdxBytes > 0)
-						? segment.asSlice(cscColIdxOffset, cscColIdxBytes)
-						: MemorySegment.NULL;
-				MemorySegment cscEdgeIdsSeg = MemorySegment.NULL;
+				OffHeapSlice cscOffsetsSeg = (cscRowOffOffset > 0 && cscRowOffBytes > 0)
+						? segment.slice(cscRowOffOffset, cscRowOffBytes)
+						: OffHeapSlice.NULL;
+				OffHeapSlice cscTargetsSeg = (cscColIdxOffset > 0 && cscColIdxBytes > 0)
+						? segment.slice(cscColIdxOffset, cscColIdxBytes)
+						: OffHeapSlice.NULL;
+				OffHeapSlice cscEdgeIdsSeg = OffHeapSlice.NULL;
 				if (isV011 && (((secFeatures & 0x400L) != 0L) || cscEdgeIdOffset != 0L)) {
-					if (isVirtualRel
-							|| (MemorySegment.NULL.equals(cscOffsetsSeg) && MemorySegment.NULL.equals(cscTargetsSeg))) {
+					if (isVirtualRel || (cscOffsetsSeg.isNull() && cscTargetsSeg.isNull())) {
 						ImpulseAssert.checkWellFormed(false,
 								() -> "CSC edge_ids present without CSC topology for relation " + relId);
 						throw new IllegalArgumentException(
@@ -1450,7 +2083,7 @@ public final class BinarySnapshotLoader {
 									+ " with edgeCount=" + edgeCount);
 						}
 						validateSectionBounds("CSC edge_ids", cscEdgeIdOffset, reqCscEidBytes, segSize);
-						cscEdgeIdsSeg = segment.asSlice(cscEdgeIdOffset, reqCscEidBytes);
+						cscEdgeIdsSeg = segment.slice(cscEdgeIdOffset, reqCscEidBytes);
 						if (ImpulseAssert.isAuditEnabled()) {
 							for (long p = 0; p < edgeCount; p++) {
 								long eid = readUnsignedAt(cscEdgeIdsSeg, p, edgeIndexWidth);
@@ -1484,17 +2117,16 @@ public final class BinarySnapshotLoader {
 
 				boolean hasCoo = isV011 && (((secFeatures & 0x100L) != 0L) || cooSrcOffset > 0 || cooSrcBytes > 0
 						|| cooTgtOffset > 0 || cooTgtBytes > 0 || cooEdgeIdOffset > 0 || cooEdgeIdBytes > 0);
-				if (isV011 && !isVirtualRel && edgeCount > 0 && MemorySegment.NULL.equals(offsetsSeg)
-						&& MemorySegment.NULL.equals(targetsSeg) && MemorySegment.NULL.equals(cscOffsetsSeg)
-						&& MemorySegment.NULL.equals(cscTargetsSeg) && !hasCoo) {
+				if (isV011 && !isVirtualRel && edgeCount > 0 && offsetsSeg.isNull() && targetsSeg.isNull()
+						&& cscOffsetsSeg.isNull() && cscTargetsSeg.isNull() && !hasCoo) {
 					ImpulseAssert.checkWellFormed(false,
 							() -> "v0.11 relation " + relId + " with edgeCount > 0 has neither CSR, CSC, nor COO");
 					throw new IllegalArgumentException(
 							"v0.11 relation " + relId + " with edgeCount > 0 has neither CSR, CSC, nor COO");
 				}
-				MemorySegment cooSrcSeg = MemorySegment.NULL;
-				MemorySegment cooTgtSeg = MemorySegment.NULL;
-				MemorySegment cooEdgeIdsSeg = MemorySegment.NULL;
+				OffHeapSlice cooSrcSeg = OffHeapSlice.NULL;
+				OffHeapSlice cooTgtSeg = OffHeapSlice.NULL;
+				OffHeapSlice cooEdgeIdsSeg = OffHeapSlice.NULL;
 				if (hasCoo) {
 					int cooOrdUnsigned = Byte.toUnsignedInt(cooOrder);
 					if (cooOrdUnsigned > 4) {
@@ -1515,12 +2147,12 @@ public final class BinarySnapshotLoader {
 							throw new IllegalArgumentException("COO edgeId buffer undersized for relation " + relId);
 						}
 						if (edgeCount > 0) {
-							cooEdgeIdsSeg = segment.asSlice(cooEdgeIdOffset, cooEdgeIdBytes);
+							cooEdgeIdsSeg = segment.slice(cooEdgeIdOffset, cooEdgeIdBytes);
 						}
 					}
 					if (edgeCount > 0) {
-						cooSrcSeg = segment.asSlice(cooSrcOffset, cooSrcBytes);
-						cooTgtSeg = segment.asSlice(cooTgtOffset, cooTgtBytes);
+						cooSrcSeg = segment.slice(cooSrcOffset, cooSrcBytes);
+						cooTgtSeg = segment.slice(cooTgtOffset, cooTgtBytes);
 						boolean isGlobalUnifiedCoo = (totalDomainNodes > 0 && nodeCount == totalDomainNodes);
 						long srcBound = isGlobalUnifiedCoo
 								? totalDomainNodes
@@ -1552,49 +2184,51 @@ public final class BinarySnapshotLoader {
 				long tgtDomainNodeCount = (tgtDom != null) ? tgtDom.nodeCount() : 0L;
 				boolean isGlobalUnified = (totalDomainNodes > 0 && nodeCount == totalDomainNodes);
 				long effectiveTgtBound = isGlobalUnified ? totalDomainNodes : tgtDomainNodeCount;
-				auditRelationIntegrity(relId, encodingId, secFeatures, nodeCount, edgeCount, effectiveTgtBound,
+				auditRelationIntegrity(relId, encodingId, isVirtualRel, nodeCount, edgeCount, effectiveTgtBound,
 						srcNodeIdWidth, tgtNodeIdWidth, edgeIndexWidth, offsetsSeg, targetsSeg, cscOffsetsSeg,
 						cscTargetsSeg);
 
-				List<MemorySegment> attrSegments = new ArrayList<>(attributes.size());
-				List<MemorySegment> validitySegments = new ArrayList<>(attributes.size());
-				List<MemorySegment> attrOffsetsSegments = new ArrayList<>(attributes.size());
+				List<OffHeapSlice> attrSegments = new ArrayList<>(attributes.size());
+				List<OffHeapSlice> validitySegments = new ArrayList<>(attributes.size());
+				List<OffHeapSlice> attrOffsetsSegments = new ArrayList<>(attributes.size());
 				for (LoadedAttribute attr : attributes) {
 					if (attr.dataOffset() > 0 && attr.dataBytes() > 0) {
-						attrSegments.add(segment.asSlice(attr.dataOffset(), attr.dataBytes()));
+						attrSegments.add(segment.slice(attr.dataOffset(), attr.dataBytes()));
 					} else {
-						attrSegments.add(MemorySegment.NULL);
+						attrSegments.add(OffHeapSlice.NULL);
 					}
 					if (attr.isNullable() && attr.validityOffset() > 0 && attr.validityBytes() > 0) {
-						validitySegments.add(segment.asSlice(attr.validityOffset(), attr.validityBytes()));
+						validitySegments.add(segment.slice(attr.validityOffset(), attr.validityBytes()));
 					} else {
-						validitySegments.add(MemorySegment.NULL);
+						validitySegments.add(OffHeapSlice.NULL);
 					}
 					if (attr.offsetsOffset() > 0 && attr.offsetsBytes() > 0) {
-						attrOffsetsSegments.add(segment.asSlice(attr.offsetsOffset(), attr.offsetsBytes()));
+						attrOffsetsSegments.add(segment.slice(attr.offsetsOffset(), attr.offsetsBytes()));
 					} else {
-						attrOffsetsSegments.add(MemorySegment.NULL);
+						attrOffsetsSegments.add(OffHeapSlice.NULL);
 					}
 				}
 
-				int relNodeCountInt = isUnmaterialized64Bit
-						? (int) Math.min(nodeCount, (long) Integer.MAX_VALUE)
-						: Math.toIntExact(nodeCount);
-				RelationSnapshot relSnap = new RelationSnapshot(arena, relNodeCountInt, Math.toIntExact(edgeCount),
+				RelationSnapshot relSnap = new RelationSnapshot(arena, nodeCount, Math.toIntExact(edgeCount),
 						offsetsSeg, targetsSeg, cscOffsetsSeg, cscTargetsSeg, attrSegments, validitySegments,
 						srcNodeIdWidth, tgtNodeIdWidth, edgeIndexWidth);
 				relSnap.setCatalogMetadata(relId, srcDomId, tgtDomId, encodingId, secFeatures, virtualComponentIds);
-				if (!MemorySegment.NULL.equals(cscEdgeIdsSeg)) {
+				if (!cscEdgeIdsSeg.isNull()) {
 					relSnap.setCscEdgeIdsSegment(cscEdgeIdsSeg);
 				}
 				if (hasCoo) {
 					relSnap.setCooSegments(cooSrcSeg, cooTgtSeg, cooEdgeIdsSeg, cooOrder);
 				}
 				relSnap.setLoadedAttributes(attributes, attrOffsetsSegments);
-				long effectiveTgtNodeCount = (tgtDomainNodeCount > 0) ? tgtDomainNodeCount : nodeCount;
-				if (effectiveTgtNodeCount > 0) {
-					relSnap.setTargetNodeCount((int) Math.min(effectiveTgtNodeCount, (long) Integer.MAX_VALUE));
+				long effectiveTgtNodeCount;
+				if (tgtDomainNodeCount > 0L) {
+					effectiveTgtNodeCount = tgtDomainNodeCount;
+				} else if (tgtDom != null && edgeCount == 0L) {
+					effectiveTgtNodeCount = 0L;
+				} else {
+					effectiveTgtNodeCount = nodeCount;
 				}
+				relSnap.setTargetNodeCount(effectiveTgtNodeCount);
 				java.util.List<String> names = new java.util.ArrayList<>(attributes.size());
 				java.util.List<Byte> typeCodes = new java.util.ArrayList<>(attributes.size());
 				for (LoadedAttribute attr : attributes) {
@@ -1707,16 +2341,24 @@ public final class BinarySnapshotLoader {
 					}
 
 					validateSectionBounds("Index data", dataOff, dataBytes, segSize);
-					MemorySegment idxSeg = dataBytes > 0 ? segment.asSlice(dataOff, dataBytes) : MemorySegment.NULL;
+					OffHeapSlice idxSeg = dataBytes > 0 ? segment.slice(dataOff, dataBytes) : OffHeapSlice.NULL;
 					String idxName = getString.apply(idxNameOff, "idx_" + idxId);
-					loadedIndices.add(new LoadedIndex(idxId, domId, relId, attrIdx, idxType, idxName, dataOff,
-							dataBytes, featureMask, idxSeg));
+					LoadedIndex loadedIdx = new LoadedIndex(idxId, domId, relId, attrIdx, idxType, idxName, dataOff,
+							dataBytes, featureMask, idxSeg);
+					loadedIndices.add(loadedIdx);
+					if (relId == 0xFFFF) {
+						LoadedDomain targetDom = domainsById.get(domId);
+						if (targetDom != null) {
+							targetDom.attachKeyIndex(loadedIdx);
+						}
+					}
 				}
 			}
 
-			Map<String, String> metadata = parseMetadataFooter(segment, segSize);
+			ParsedFooter parsedFooter = parseMetadataFooter(segment, segSize);
+			Map<String, String> metadata = parsedFooter.metadata();
 			if (verifyChecksum) {
-				verifySnapshotPayloadChecksum(segment, segSize, metadata);
+				verifySnapshotPayloadChecksum(segment, segSize, parsedFooter);
 			}
 			for (LoadedDomain dom : domainsById.values()) {
 				metadata.put("domain." + dom.name() + ".id", String.valueOf(dom.domainId()));
@@ -1778,8 +2420,8 @@ public final class BinarySnapshotLoader {
 
 				String domName = "dom_" + domId;
 				if (nameLen > 0 && nameOff > 0) {
-					MemorySegment nameSeg = segment.asSlice(nameOff, nameLen);
-					domName = decodeStrictUtf8(nameSeg.asByteBuffer(), "legacy domain name at offset " + nameOff);
+					domName = decodeStrictUtf8(segment.asByteBuffer(nameOff, nameLen),
+							"legacy domain name at offset " + nameOff);
 				}
 
 				LoadedDomain domain = new LoadedDomain(domId, domName, keyType, dNodeCount);
@@ -1850,17 +2492,16 @@ public final class BinarySnapshotLoader {
 						+ (srcDom != null ? srcDom.name().toLowerCase() : "dom_" + srcDomId) + "To"
 						+ (tgtDom != null ? capitalize(tgtDom.name()) : "Dom_" + tgtDomId);
 
-				MemorySegment offsetsSeg = (csrRowOffOffset > 0 && csrRowOffBytes > 0)
-						? segment.asSlice(csrRowOffOffset, csrRowOffBytes)
-						: MemorySegment.NULL;
-				MemorySegment targetsSeg = (csrColIdxOffset > 0 && csrColIdxBytes > 0)
-						? segment.asSlice(csrColIdxOffset, csrColIdxBytes)
-						: MemorySegment.NULL;
+				OffHeapSlice offsetsSeg = (csrRowOffOffset > 0 && csrRowOffBytes > 0)
+						? segment.slice(csrRowOffOffset, csrRowOffBytes)
+						: OffHeapSlice.NULL;
+				OffHeapSlice targetsSeg = (csrColIdxOffset > 0 && csrColIdxBytes > 0)
+						? segment.slice(csrColIdxOffset, csrColIdxBytes)
+						: OffHeapSlice.NULL;
 
 				long tgtDomainNodeCount = (tgtDom != null) ? tgtDom.nodeCount() : 0L;
-				auditRelationIntegrity(relId, encodingId, reqFeat | compatFeat, nodeCount, edgeCount,
-						tgtDomainNodeCount, (byte) 4, (byte) 4, (byte) 4, offsetsSeg, targetsSeg, MemorySegment.NULL,
-						MemorySegment.NULL);
+				auditRelationIntegrity(relId, encodingId, false, nodeCount, edgeCount, tgtDomainNodeCount, (byte) 4,
+						(byte) 4, (byte) 4, offsetsSeg, targetsSeg, OffHeapSlice.NULL, OffHeapSlice.NULL);
 
 				RelationSnapshot relSnap = new RelationSnapshot(arena, Math.toIntExact(nodeCount),
 						Math.toIntExact(edgeCount), offsetsSeg, targetsSeg);
@@ -1873,9 +2514,14 @@ public final class BinarySnapshotLoader {
 				relationsById.put(relId, rel);
 			}
 
-			Map<String, String> metadata = parseMetadataFooter(segment, segSize);
+			ParsedFooter parsedFooter = parseMetadataFooter(segment, segSize);
+			Map<String, String> metadata = parsedFooter.metadata();
 			if (verifyChecksum) {
-				verifySnapshotPayloadChecksum(segment, segSize, metadata);
+				if (parsedFooter.hasFooter()) {
+					verifySnapshotPayloadChecksum(segment, segSize, parsedFooter);
+				} else {
+					verifyLegacyHeaderChecksum(segment, segSize, dataOffset);
+				}
 			}
 			for (LoadedDomain dom : domainsById.values()) {
 				metadata.put("domain." + dom.name() + ".id", String.valueOf(dom.domainId()));
@@ -1933,7 +2579,7 @@ public final class BinarySnapshotLoader {
 	}
 
 	private static void validateAttributePayload(String context, byte rawTypeCode, int dimension, int precision,
-			int scale, long rowCount, long dataOff, long dataBytes, long offsOff, long offsBytes, MemorySegment offsSeg,
+			int scale, long rowCount, long dataOff, long dataBytes, long offsOff, long offsBytes, OffHeapSlice offsSeg,
 			boolean isV010) {
 		byte baseCode = (byte) (rawTypeCode & 0x7F);
 		if (baseCode == 0x15) {
@@ -1970,20 +2616,19 @@ public final class BinarySnapshotLoader {
 			if (rowCount > 0 || offsOff > 0 || offsBytes > 0) {
 				long reqOffsBytes = checkedMultiply(checkedAdd(rowCount, 1L, context + " rowCount+1"), 4L,
 						context + " offsets bytes");
-				if (offsOff <= 0 || MemorySegment.NULL.equals(offsSeg) || offsBytes < reqOffsBytes
+				if (offsOff <= 0 || offsSeg == null || offsSeg.isNull() || offsBytes < reqOffsBytes
 						|| offsSeg.byteSize() < reqOffsBytes) {
 					ImpulseAssert.checkWellFormed(false, () -> context + " variable-length offsets undersized: actual="
 							+ offsBytes + ", expected>=" + reqOffsBytes);
 					throw new IllegalArgumentException(context + " variable-length offsets undersized: actual="
 							+ offsBytes + ", expected>=" + reqOffsBytes);
 				}
-				ValueLayout.OfInt leInt = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-				long firstOff = Integer.toUnsignedLong(offsSeg.get(leInt, 0L));
+				long firstOff = Integer.toUnsignedLong(offsSeg.getIntAtIndexLE(0L));
 				if (firstOff != 0L) {
 					ImpulseAssert.checkWellFormed(false, () -> context + " offsets[0] != 0: " + firstOff);
 					throw new IllegalArgumentException(context + " offsets[0] != 0: " + firstOff);
 				}
-				long lastOff = Integer.toUnsignedLong(offsSeg.get(leInt, rowCount * 4L));
+				long lastOff = Integer.toUnsignedLong(offsSeg.getIntAtIndexLE(rowCount));
 				if (lastOff > dataBytes || (lastOff > 0 && dataOff <= 0)) {
 					ImpulseAssert.checkWellFormed(false, () -> context + " offsets[rowCount] (" + lastOff
 							+ ") exceeds dataBytes (" + dataBytes + ")");
@@ -1993,7 +2638,7 @@ public final class BinarySnapshotLoader {
 				if (ImpulseAssert.isAuditEnabled()) {
 					long prev = firstOff;
 					for (long r = 1; r <= rowCount; r++) {
-						long curr = Integer.toUnsignedLong(offsSeg.get(leInt, r * 4L));
+						long curr = Integer.toUnsignedLong(offsSeg.getIntAtIndexLE(r));
 						if (curr < prev || curr > dataBytes) {
 							long badR = r;
 							long badPrev = prev;
@@ -2118,16 +2763,18 @@ public final class BinarySnapshotLoader {
 		return totalLeaves;
 	}
 
-	private static Map<String, String> parseMetadataFooter(MemorySegment segment, long segSize) {
+	private record ParsedFooter(Map<String, String> metadata, boolean hasFooter, long footerStart,
+			byte[] legacySha256) {
+	}
+
+	private static ParsedFooter parseMetadataFooter(OffHeapSlice segment, long segSize) {
 		Map<String, String> meta = new HashMap<>();
 		if (segSize < 16)
-			return meta;
+			return new ParsedFooter(meta, false, segSize, null);
 
 		long trailerPos = segSize - 16;
-		ValueLayout.OfLong leLong = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-		ValueLayout.OfInt leInt = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-		long footerLen = segment.get(leLong, trailerPos);
-		int magic = segment.get(leInt, trailerPos + 12);
+		long footerLen = segment.getLongLE(trailerPos);
+		int magic = segment.getIntLE(trailerPos + 12);
 
 		if (magic == SNAPSHOT_MAGIC) {
 			ImpulseAssert.testcase(footerLen == 20L);
@@ -2140,7 +2787,7 @@ public final class BinarySnapshotLoader {
 			long metaStart = segSize - footerLen;
 			long metaBytes = footerLen - 16;
 
-			ByteBuffer buf = segment.asSlice(metaStart, metaBytes).asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
+			ByteBuffer buf = segment.asByteBuffer(metaStart, metaBytes);
 			if (buf.remaining() < 4) {
 				ImpulseAssert.checkWellFormed(false, () -> "Truncated metadata footer entry count");
 				throw new IllegalArgumentException("Truncated metadata footer entry count");
@@ -2186,8 +2833,24 @@ public final class BinarySnapshotLoader {
 
 				meta.put(key, val);
 			}
+			byte[] legacySha256 = null;
+			if (buf.remaining() >= 32) {
+				byte[] candidate = new byte[32];
+				buf.get(candidate);
+				boolean anyNonZero = false;
+				for (byte b : candidate) {
+					if (b != 0) {
+						anyNonZero = true;
+						break;
+					}
+				}
+				if (anyNonZero) {
+					legacySha256 = candidate;
+				}
+			}
+			return new ParsedFooter(meta, true, metaStart, legacySha256);
 		}
-		return meta;
+		return new ParsedFooter(meta, false, segSize, null);
 	}
 
 	private static void align128(ByteBuffer buf) {
@@ -2250,7 +2913,7 @@ public final class BinarySnapshotLoader {
 
 	private static void validateSectionBounds(String sectionName, long offset, long lengthBytes, long segSize) {
 		if (offset < 0 || lengthBytes < 0 || (offset == 0 && lengthBytes > 0)
-				|| (offset > 0 && (offset > segSize || lengthBytes > segSize - offset))) {
+				|| (offset > 0 && (offset < 4096L || offset > segSize || lengthBytes > segSize - offset))) {
 			ImpulseAssert.checkWellFormed(false, () -> sectionName + " section out of bounds: offset=" + offset
 					+ ", bytes=" + lengthBytes + ", segSize=" + segSize);
 			throw new IllegalArgumentException(sectionName + " section out of bounds: offset=" + offset + ", bytes="
@@ -2262,31 +2925,48 @@ public final class BinarySnapshotLoader {
 		}
 	}
 
-	private static void auditRelationIntegrity(int relId, byte encodingId, long secFeatures, long nodeCount,
+	private static void auditRelationIntegrity(int relId, byte encodingId, boolean isVirtualRel, long nodeCount,
 			long edgeCount, long tgtDomainNodeCount, byte srcNodeIdWidth, byte tgtNodeIdWidth, byte edgeIndexWidth,
-			MemorySegment offsetsSeg, MemorySegment targetsSeg, MemorySegment cscOffsetsSeg,
-			MemorySegment cscTargetsSeg) {
-		if ((secFeatures & 0x04L) != 0L) {
+			OffHeapSlice offsetsSeg, OffHeapSlice targetsSeg, OffHeapSlice cscOffsetsSeg, OffHeapSlice cscTargetsSeg) {
+		if (isVirtualRel) {
 			return;
 		}
-		int offWidth = (edgeIndexWidth == 8) ? 8 : (edgeIndexWidth == 2 ? 2 : 4);
-		int srcWidth = (srcNodeIdWidth == 8) ? 8 : (srcNodeIdWidth == 2 ? 2 : 4);
-		int tgtWidth = (tgtNodeIdWidth == 8) ? 8 : (tgtNodeIdWidth == 2 ? 2 : 4);
+		if (edgeIndexWidth != 4 && edgeIndexWidth != 8) {
+			ImpulseAssert.checkWellFormed(false,
+					() -> "Invalid edgeIndexWidth (must be 4 or 8) for relation " + relId + ": " + edgeIndexWidth);
+			throw new IllegalArgumentException(
+					"Invalid edgeIndexWidth (must be 4 or 8) for relation " + relId + ": " + edgeIndexWidth);
+		}
+		if (srcNodeIdWidth != 2 && srcNodeIdWidth != 4 && srcNodeIdWidth != 8) {
+			ImpulseAssert.checkWellFormed(false,
+					() -> "Invalid srcNodeIdWidth (must be 2, 4, or 8) for relation " + relId + ": " + srcNodeIdWidth);
+			throw new IllegalArgumentException(
+					"Invalid srcNodeIdWidth (must be 2, 4, or 8) for relation " + relId + ": " + srcNodeIdWidth);
+		}
+		if (tgtNodeIdWidth != 2 && tgtNodeIdWidth != 4 && tgtNodeIdWidth != 8) {
+			ImpulseAssert.checkWellFormed(false,
+					() -> "Invalid tgtNodeIdWidth (must be 2, 4, or 8) for relation " + relId + ": " + tgtNodeIdWidth);
+			throw new IllegalArgumentException(
+					"Invalid tgtNodeIdWidth (must be 2, 4, or 8) for relation " + relId + ": " + tgtNodeIdWidth);
+		}
+		int offWidth = edgeIndexWidth;
+		int srcWidth = srcNodeIdWidth;
+		int tgtWidth = tgtNodeIdWidth;
 		long sentinel = (tgtWidth == 2) ? 0xFFFFL : (tgtWidth == 8 ? -1L : 0xFFFFFFFFL);
 		long srcSentinel = (srcWidth == 2) ? 0xFFFFL : (srcWidth == 8 ? -1L : 0xFFFFFFFFL);
-		boolean flatForward = MemorySegment.NULL.equals(offsetsSeg) && !MemorySegment.NULL.equals(targetsSeg);
-		boolean flatReverse = MemorySegment.NULL.equals(cscOffsetsSeg) && !MemorySegment.NULL.equals(cscTargetsSeg);
+		boolean flatForward = offsetsSeg.isNull() && !targetsSeg.isNull();
+		boolean flatReverse = cscOffsetsSeg.isNull() && !cscTargetsSeg.isNull();
 
 		long reqOffsetsBytes = checkedMultiply(checkedAdd(nodeCount, 1L, "CSR nodeCount+1"), offWidth,
 				"CSR reqOffsetsBytes");
-		long cooSrcBytes = checkedMultiply(edgeCount, tgtWidth, "COO srcBytes");
-		boolean isRawCoo = (Byte.toUnsignedInt(encodingId) == 6) && !MemorySegment.NULL.equals(offsetsSeg)
+		long cooSrcBytes = checkedMultiply(edgeCount, srcWidth, "COO srcBytes");
+		boolean isRawCoo = (Byte.toUnsignedInt(encodingId) == 6) && !offsetsSeg.isNull()
 				&& offsetsSeg.byteSize() == cooSrcBytes && offsetsSeg.byteSize() != reqOffsetsBytes;
 
 		if (isRawCoo) {
 			if (ImpulseAssert.isAuditEnabled()) {
 				for (long e = 0; e < edgeCount; e++) {
-					long src = readUnsignedAt(offsetsSeg, e, tgtWidth);
+					long src = readUnsignedAt(offsetsSeg, e, srcWidth);
 					if (nodeCount > 0 && Long.compareUnsigned(src, nodeCount) >= 0) {
 						long badE = e;
 						ImpulseAssert.checkWellFormed(false, () -> "COO source dense ID out of bounds at e=" + badE
@@ -2296,7 +2976,7 @@ public final class BinarySnapshotLoader {
 					}
 				}
 			}
-		} else if (!MemorySegment.NULL.equals(offsetsSeg)) {
+		} else if (!offsetsSeg.isNull()) {
 			if (offsetsSeg.byteSize() < reqOffsetsBytes) {
 				ImpulseAssert.checkWellFormed(false, () -> "CSR row_offsets segment undersized for relation " + relId
 						+ ": actual=" + offsetsSeg.byteSize() + ", expected=" + reqOffsetsBytes);
@@ -2333,7 +3013,7 @@ public final class BinarySnapshotLoader {
 			}
 		}
 
-		if (!MemorySegment.NULL.equals(offsetsSeg) && edgeCount > 0 && MemorySegment.NULL.equals(targetsSeg)) {
+		if (!offsetsSeg.isNull() && edgeCount > 0 && targetsSeg.isNull()) {
 			ImpulseAssert.checkWellFormed(false,
 					() -> "CSR col_idx targets segment missing for relation " + relId + " with edgeCount=" + edgeCount);
 			throw new IllegalArgumentException(
@@ -2342,7 +3022,7 @@ public final class BinarySnapshotLoader {
 
 		long flatFwdSlots = flatForward ? nodeCount : edgeCount;
 		long reqTargetsBytes = checkedMultiply(flatFwdSlots, tgtWidth, "CSR reqTargetsBytes");
-		if (!MemorySegment.NULL.equals(targetsSeg)) {
+		if (!targetsSeg.isNull()) {
 			if (targetsSeg.byteSize() < reqTargetsBytes) {
 				ImpulseAssert.checkWellFormed(false, () -> "CSR col_idx targets segment undersized for relation "
 						+ relId + ": actual=" + targetsSeg.byteSize() + ", expected=" + reqTargetsBytes);
@@ -2368,9 +3048,9 @@ public final class BinarySnapshotLoader {
 			}
 		}
 
-		if (!MemorySegment.NULL.equals(cscOffsetsSeg)) {
+		if (!cscOffsetsSeg.isNull()) {
 			long segmentNodes = Math.max(0L, (cscOffsetsSeg.byteSize() / (long) offWidth) - 1L);
-			long effectiveTgt = (tgtDomainNodeCount > 0) ? tgtDomainNodeCount : segmentNodes;
+			long effectiveTgt = (tgtDomainNodeCount > 0) ? tgtDomainNodeCount : ((edgeCount == 0L) ? 0L : segmentNodes);
 			long reqCscOffsetsBytes = checkedMultiply(checkedAdd(effectiveTgt, 1L, "CSC effectiveTgt+1"), offWidth,
 					"CSC reqCscOffsetsBytes");
 			if (cscOffsetsSeg.byteSize() < reqCscOffsetsBytes) {
@@ -2379,7 +3059,7 @@ public final class BinarySnapshotLoader {
 				throw new IllegalArgumentException("CSC row_offsets segment undersized for relation " + relId
 						+ ": actual=" + cscOffsetsSeg.byteSize() + ", expected=" + reqCscOffsetsBytes);
 			}
-			if (edgeCount > 0 && MemorySegment.NULL.equals(cscTargetsSeg)) {
+			if (edgeCount > 0 && cscTargetsSeg.isNull()) {
 				ImpulseAssert.checkWellFormed(false, () -> "CSC col_idx targets segment missing for relation " + relId
 						+ " with edgeCount=" + edgeCount);
 				throw new IllegalArgumentException(
@@ -2410,9 +3090,13 @@ public final class BinarySnapshotLoader {
 			}
 		}
 
-		long flatRevSlots = flatReverse ? tgtDomainNodeCount : edgeCount;
+		long flatRevSlots = flatReverse
+				? ((tgtDomainNodeCount > 0)
+						? tgtDomainNodeCount
+						: ((edgeCount == 0L) ? 0L : cscTargetsSeg.byteSize() / srcWidth))
+				: edgeCount;
 		long reqCscTargetsBytes = checkedMultiply(flatRevSlots, srcWidth, "CSC reqCscTargetsBytes");
-		if (!MemorySegment.NULL.equals(cscTargetsSeg)) {
+		if (!cscTargetsSeg.isNull()) {
 			if (cscTargetsSeg.byteSize() < reqCscTargetsBytes) {
 				ImpulseAssert.checkWellFormed(false, () -> "CSC targets segment undersized for relation " + relId
 						+ ": actual=" + cscTargetsSeg.byteSize() + ", expected=" + reqCscTargetsBytes);
@@ -2437,60 +3121,87 @@ public final class BinarySnapshotLoader {
 		}
 	}
 
-	private static long readUnsignedAt(MemorySegment seg, long index, int widthBytes) {
-		return switch (widthBytes) {
-			case 2 -> Short.toUnsignedLong(
-					seg.get(ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), index * 2L));
-			case 8 -> seg.get(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), index * 8L);
-			default -> Integer.toUnsignedLong(
-					seg.get(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), index * 4L));
-		};
+	private static long readUnsignedAt(OffHeapSlice seg, long index, int widthBytes) {
+		return seg.readUnsignedWidthLE(index, widthBytes);
 	}
 
-	private static void verifySnapshotPayloadChecksum(MemorySegment segment, long segSize,
-			Map<String, String> metadata) {
+	private static void verifyLegacyHeaderChecksum(OffHeapSlice segment, long segSize, long dataOffset) {
+		if (segSize < 62L || dataOffset > segSize) {
+			ImpulseAssert.checkWellFormed(false, () -> "Legacy snapshot too small for header SHA-256 verification");
+			throw new IllegalStateException("Legacy snapshot too small for header SHA-256 verification");
+		}
+		byte[] expected = segment.toByteArray(30L, 32);
+		byte[] actual = computeSha256Range(segment, dataOffset, segSize);
+		if (!java.security.MessageDigest.isEqual(expected, actual)) {
+			ImpulseAssert.checkWellFormed(false, () -> "Legacy snapshot SHA-256 checksum mismatch");
+			throw new IllegalStateException("Legacy snapshot SHA-256 checksum mismatch");
+		}
+	}
+
+	private static void verifySnapshotPayloadChecksum(OffHeapSlice segment, long segSize, ParsedFooter footer) {
+		if (footer == null || !footer.hasFooter()) {
+			ImpulseAssert.checkWellFormed(false,
+					() -> "Snapshot SHA-256 verification failed: missing footer block and payload digest");
+			throw new IllegalArgumentException(
+					"Snapshot SHA-256 verification failed: missing footer block and payload digest");
+		}
+		Map<String, String> metadata = footer.metadata();
 		String expectedHex = metadata.get("impulse.sha256");
 		if (expectedHex == null) {
 			expectedHex = metadata.get("sha256");
 		}
-		if (expectedHex == null || expectedHex.isEmpty()) {
-			return;
-		}
-		long payloadEnd = segSize;
-		if (segSize >= 16) {
-			long trailerPos = segSize - 16;
-			int magic = segment.get(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), trailerPos + 12);
-			if (magic == SNAPSHOT_MAGIC) {
-				long footerLen = segment.get(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN),
-						trailerPos);
-				if (footerLen >= 20L && footerLen <= segSize) {
-					payloadEnd = segSize - footerLen;
-				}
+		byte[] expectedDigest = null;
+		if (expectedHex != null) {
+			String trimmed = expectedHex.trim();
+			if (trimmed.length() != 64) {
+				ImpulseAssert.checkWellFormed(false,
+						() -> "Snapshot SHA-256 metadata digest malformed (expected 64 hex chars, got "
+								+ trimmed.length() + ")");
+				throw new IllegalArgumentException(
+						"Snapshot SHA-256 metadata digest malformed (expected 64 hex chars, got " + trimmed.length()
+								+ ")");
 			}
+			try {
+				expectedDigest = java.util.HexFormat.of().parseHex(trimmed);
+			} catch (IllegalArgumentException ex) {
+				ImpulseAssert.checkWellFormed(false,
+						() -> "Snapshot SHA-256 metadata digest contains invalid hex: " + ex.getMessage());
+				throw new IllegalArgumentException(
+						"Snapshot SHA-256 metadata digest contains invalid hex: " + ex.getMessage(), ex);
+			}
+		} else if (footer.legacySha256() != null) {
+			expectedDigest = footer.legacySha256();
+		} else {
+			ImpulseAssert.checkWellFormed(false,
+					() -> "Snapshot SHA-256 verification failed: no 'impulse.sha256' metadata key or legacy 32-byte digest present in footer");
+			throw new IllegalArgumentException(
+					"Snapshot SHA-256 verification failed: no 'impulse.sha256' metadata key or legacy 32-byte digest present in footer");
 		}
+
+		long payloadEnd = footer.footerStart();
+		byte[] actualDigest = computeSha256Range(segment, 0L, payloadEnd);
+		if (!java.security.MessageDigest.isEqual(expectedDigest, actualDigest)) {
+			String exp = java.util.HexFormat.of().formatHex(expectedDigest);
+			String actual = java.util.HexFormat.of().formatHex(actualDigest);
+			ImpulseAssert.checkWellFormed(false,
+					() -> "Snapshot SHA-256 checksum mismatch: expected=" + exp + ", actual=" + actual);
+			throw new IllegalArgumentException(
+					"Snapshot SHA-256 checksum mismatch: expected=" + exp + ", actual=" + actual);
+		}
+	}
+
+	private static byte[] computeSha256Range(OffHeapSlice segment, long startOffset, long endOffset) {
 		try {
 			java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
 			byte[] chunk = new byte[65536];
-			long off = 0L;
-			while (off < payloadEnd) {
-				int len = (int) Math.min(chunk.length, payloadEnd - off);
-				MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, off, chunk, 0, len);
+			long off = startOffset;
+			while (off < endOffset) {
+				int len = (int) Math.min(chunk.length, endOffset - off);
+				segment.copyToByteArray(off, chunk, 0, len);
 				md.update(chunk, 0, len);
 				off += len;
 			}
-			byte[] digest = md.digest();
-			StringBuilder hex = new StringBuilder(digest.length * 2);
-			for (byte b : digest) {
-				hex.append(String.format("%02x", b & 0xFF));
-			}
-			if (!hex.toString().equalsIgnoreCase(expectedHex.trim())) {
-				String actual = hex.toString();
-				String exp = expectedHex.trim();
-				ImpulseAssert.checkWellFormed(false,
-						() -> "Snapshot SHA-256 checksum mismatch: expected=" + exp + ", actual=" + actual);
-				throw new IllegalArgumentException(
-						"Snapshot SHA-256 checksum mismatch: expected=" + exp + ", actual=" + actual);
-			}
+			return md.digest();
 		} catch (java.security.NoSuchAlgorithmException e) {
 			throw new IllegalStateException("SHA-256 MessageDigest unavailable", e);
 		}

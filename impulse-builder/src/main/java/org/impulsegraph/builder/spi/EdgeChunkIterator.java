@@ -1,6 +1,6 @@
 package org.impulsegraph.builder.spi;
 
-import java.lang.foreign.MemorySegment;
+import org.impulsegraph.api.memory.OffHeapSlice;
 
 /**
  * Zero-allocation chunk iterator for streaming graph edges.
@@ -13,19 +13,20 @@ public interface EdgeChunkIterator extends AutoCloseable {
 	boolean hasNext();
 
 	/**
-	 * Populates the provided parallel off-heap memory segments with edge pairs.
+	 * Populates the provided parallel off-heap memory slices with little-endian
+	 * edge pairs.
 	 *
 	 * @param srcIds
-	 *            segment receiving source node IDs formatted to the source domain's
-	 *            primitive width
+	 *            slice receiving source node IDs formatted to the source domain's
+	 *            primitive width (little-endian)
 	 * @param tgtIds
-	 *            segment receiving target node IDs formatted to the target domain's
-	 *            primitive width
+	 *            slice receiving target node IDs formatted to the target domain's
+	 *            primitive width (little-endian)
 	 * @param limit
 	 *            maximum number of edges to populate
 	 * @return count of edges actually populated
 	 */
-	int nextChunk(MemorySegment srcIds, MemorySegment tgtIds, int limit);
+	int nextChunk(OffHeapSlice srcIds, OffHeapSlice tgtIds, int limit);
 
 	@Override
 	default void close() throws Exception {

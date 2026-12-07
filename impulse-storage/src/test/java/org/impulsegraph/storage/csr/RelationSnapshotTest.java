@@ -1,6 +1,6 @@
 package org.impulsegraph.storage.csr;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -12,7 +12,7 @@ class RelationSnapshotTest {
 	@Test
 	@DisplayName("Verify off-heap FFM segment allocation, degrees, and targets")
 	void testRelationSnapshotOffHeapSegment() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			int[] rowOffsets = new int[]{0, 2, 5}; // Node 0 has 2 edges, Node 1 has 3 edges
 			int[] colTargets = new int[]{10, 11, 20, 21, 22};
 

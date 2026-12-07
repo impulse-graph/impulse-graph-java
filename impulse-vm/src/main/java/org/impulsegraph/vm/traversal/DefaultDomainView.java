@@ -12,7 +12,8 @@ import org.impulsegraph.compiler.ast.ScmVectorAnnSearch;
 import org.impulsegraph.vm.CompiledQuery;
 import org.impulsegraph.vm.DefaultImpulseQueryEvaluator;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -101,7 +102,7 @@ public class DefaultDomainView implements DomainView {
 
 	@Override
 	public Traversal<ImpulseBitSet> all() {
-		ImpulseBitSet bs = new OffHeapBitSet(Arena.ofAuto(), (int) Math.max(1, nodeCount));
+		ImpulseBitSet bs = OffHeapBitSet.heapBacked((int) Math.max(1L, nodeCount));
 		for (int i = 0; i < nodeCount; i++) {
 			bs.set(i);
 		}
@@ -114,24 +115,24 @@ public class DefaultDomainView implements DomainView {
 	}
 
 	@Override
-	public List<java.lang.foreign.MemorySegment> attributeSegments() {
+	public List<OffHeapSlice> attributeSegments() {
 		return snapshot.getDomainAttributeSegments(domainName);
 	}
 
 	@Override
-	public java.lang.foreign.MemorySegment attributeSegment(String attributeName) {
+	public OffHeapSlice attributeSegment(String attributeName) {
 		return snapshot.getDomainAttributeSegment(domainName, attributeName);
 	}
 
 	@Override
-	public java.lang.foreign.MemorySegment attributeSegment(int attributeIndex) {
+	public OffHeapSlice attributeSegment(int attributeIndex) {
 		if (snapshot instanceof org.impulsegraph.storage.csr.GraphSnapshot gs) {
 			org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain dom = gs.getDomain(domainName);
 			if (dom != null) {
 				return dom.getAttributeSegment(attributeIndex);
 			}
 		}
-		return java.lang.foreign.MemorySegment.NULL;
+		return OffHeapSlice.NULL;
 	}
 
 	@Override
@@ -299,7 +300,7 @@ public class DefaultDomainView implements DomainView {
 		}
 		ScmProgram prog = new ScmProgram(
 				List.of(ScmVectorAnnSearch.fromInlineVector(qList, topK, 0, false), ScmCollect.vector()));
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			CompiledQuery cq = DefaultImpulseQueryEvaluator.compileAst(prog, snapshot, arena);
 			Object res = cq.execute(snapshot, 0L, arena);
 			if (res instanceof int[] arr) {

@@ -4,6 +4,8 @@ import net.jqwik.api.ForAll;
 import net.jqwik.api.Property;
 import net.jqwik.api.constraints.Negative;
 import net.jqwik.api.constraints.Positive;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.builder.api.*;
 import org.impulsegraph.builder.spi.AttributeChunkIterator;
 import org.impulsegraph.builder.spi.AttributeDataSource;
@@ -14,11 +16,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 
@@ -126,7 +123,7 @@ class SnapshotBuilderNegativeAndEdgeCasesTest {
 						return false;
 					}
 					@Override
-					public int nextChunk(MemorySegment destination, int limit) {
+					public int nextChunk(OffHeapSlice destination, int limit) {
 						return 0;
 					}
 				};
@@ -204,7 +201,7 @@ class SnapshotBuilderNegativeAndEdgeCasesTest {
 		assertThat(snapshotBytes).isNotNull();
 		assertThat(snapshotBytes.length).isGreaterThan(4096);
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotBytes, arena);
 			RelationSnapshot relSnap = loaded.graph().getRelationSnapshot("LINK");
 			assertThat(relSnap).isNotNull();
@@ -234,7 +231,7 @@ class SnapshotBuilderNegativeAndEdgeCasesTest {
 		assertThat(emptyBytes).isNotNull();
 		assertThat(emptyBytes.length).isGreaterThanOrEqualTo(4096);
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(emptyBytes, arena);
 			assertThat(loaded.domainsById()).isEmpty();
 			assertThat(loaded.graph().getRelationSnapshot("NON_EXISTENT")).isNull();
@@ -249,7 +246,7 @@ class SnapshotBuilderNegativeAndEdgeCasesTest {
 				.addRelation("ZERO_REL", emptyRel).toByteArray();
 
 		assertThat(zeroGraphBytes).isNotNull();
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(zeroGraphBytes, arena);
 			assertThat(loaded.domainsById()).hasSize(1);
 			RelationSnapshot relSnap = loaded.graph().getRelationSnapshot("ZERO_REL");
@@ -267,7 +264,7 @@ class SnapshotBuilderNegativeAndEdgeCasesTest {
 		byte[] noEdgesBytes = SnapshotBuilder.create().addDomain("Dom10", dom10).addRelation("NO_EDGES", relNoEdges)
 				.toByteArray();
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(noEdgesBytes, arena);
 			RelationSnapshot relSnap = loaded.graph().getRelationSnapshot("NO_EDGES");
 			assertThat(relSnap).isNotNull();
@@ -294,7 +291,7 @@ class SnapshotBuilderNegativeAndEdgeCasesTest {
 		byte[] snapshotBytes = SnapshotBuilder.create().addDomain("Node", domain).addRelation("LINK", rel)
 				.toByteArray();
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotBytes, arena);
 			RelationSnapshot relSnap = loaded.graph().getRelationSnapshot("LINK");
 			assertThat(relSnap).isNotNull();
@@ -346,7 +343,7 @@ class SnapshotBuilderNegativeAndEdgeCasesTest {
 				.addRelation("BLOCKED", blockedRel) // Additional distinct relation
 				.toByteArray();
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotBytes, arena);
 			assertThat(loaded.domainsById()).hasSize(1);
 			assertThat(loaded.domainsById().get(0).name()).isEqualTo("User");
@@ -382,7 +379,7 @@ class SnapshotBuilderNegativeAndEdgeCasesTest {
 		assertThat(snapshotBytes).isNotNull();
 		assertThat(snapshotBytes.length).isGreaterThan(4096);
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotBytes, arena);
 			assertThat(loaded.domainsById()).hasSize(1);
 			RelationSnapshot relSnap = loaded.graph().getRelationSnapshot("HUGE_REL");

@@ -9,7 +9,7 @@ import org.impulsegraph.compiler.ast.ScmCollect;
 import org.impulsegraph.compiler.ast.ScmProgram;
 import org.impulsegraph.compiler.emitter.ImpOpsBytecodeEmitter;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.lang.ref.WeakReference;
 import java.util.Collections;
 import java.util.Map;
@@ -155,7 +155,7 @@ public final class ImpulseCompiledQuery {
 		return bindingState.get().memoryPlan();
 	}
 
-	public Object execute(ImpulseGraphSnapshot snapshot, Object input, Arena executionArena) {
+	public Object execute(ImpulseGraphSnapshot snapshot, Object input, OffHeapArena executionArena) {
 		BindingState state = bindingState.get();
 		if (snapshot != null && snapshot != state.snapshot()) {
 			state = rebindAndGet(snapshot);
@@ -233,16 +233,15 @@ public final class ImpulseCompiledQuery {
 		return new long[0];
 	}
 
-	private static OffHeapBitSet allocBitSet(int bitCount, Arena executionArena) {
+	private static OffHeapBitSet allocBitSet(int bitCount, OffHeapArena executionArena) {
 		int cap = Math.max(1, bitCount);
 		if (executionArena != null) {
 			return new OffHeapBitSet(executionArena, cap);
 		}
-		int words = (cap + 63) >>> 6;
-		return new OffHeapBitSet(OffHeapSlice.ofArray(new long[words]), cap);
+		return OffHeapBitSet.heapBacked(cap);
 	}
 
-	private Object materializeOutput(ImpulseWorkspace ws, BindingState state, Arena executionArena) {
+	private Object materializeOutput(ImpulseWorkspace ws, BindingState state, OffHeapArena executionArena) {
 		ImpulseVector out = ws.getOutput(0);
 		if (out == null) {
 			// Fallback when program had no explicit OP_COLLECT (e.g. MultiLane collect)
@@ -286,7 +285,8 @@ public final class ImpulseCompiledQuery {
 				int words = (out.length + 63) >>> 6;
 				if (out.boolDataBits != null) {
 					for (int w = 0; w < words; w++) {
-						long word = out.boolDataBits[w];
+						long word = out.boolDataBits[w]
+								& (out.validBits != null && w < out.validBits.length ? out.validBits[w] : -1L);
 						while (word != 0L) {
 							int bit = Long.numberOfTrailingZeros(word);
 							int node = (w << 6) + bit;
@@ -338,7 +338,7 @@ public final class ImpulseCompiledQuery {
 		return new VmLaneFrontier(VmLaneFrontier.selectLaneWidth(ac), ac, activeMask, n, lanes, null);
 	}
 
-	private static OffHeapBitSet frontierToBitSet(ImpulseFrontier f, Arena executionArena) {
+	private static OffHeapBitSet frontierToBitSet(ImpulseFrontier f, OffHeapArena executionArena) {
 		int cap = Math.max(1, f.domainCard);
 		OffHeapBitSet bs = allocBitSet(cap, executionArena);
 		for (int u : f.toSortedArray()) {

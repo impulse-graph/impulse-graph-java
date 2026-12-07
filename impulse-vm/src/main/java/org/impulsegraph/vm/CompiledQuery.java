@@ -3,7 +3,7 @@ package org.impulsegraph.vm;
 import org.impulsegraph.api.ImpulseGraphSnapshot;
 import org.impulsegraph.compiler.ast.ImpScmNode;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.util.Objects;
 
 /**
@@ -39,7 +39,7 @@ public final class CompiledQuery {
 		vmDelegate.rebind(newSnapshot);
 	}
 
-	public Object execute(ImpulseGraphSnapshot snapshot, Object input, Arena executionArena) {
+	public Object execute(ImpulseGraphSnapshot snapshot, Object input, OffHeapArena executionArena) {
 		return vmDelegate.execute(snapshot, input, executionArena);
 	}
 

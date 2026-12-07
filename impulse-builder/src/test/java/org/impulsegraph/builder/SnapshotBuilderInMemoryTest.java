@@ -1,12 +1,12 @@
 package org.impulsegraph.builder;
 
+import org.impulsegraph.api.memory.OffHeapArena;
 import org.impulsegraph.builder.api.*;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.impulsegraph.storage.csr.GraphSnapshot;
 import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -37,7 +37,7 @@ class SnapshotBuilderInMemoryTest {
 		assertTrue(snapshotBytes.length > 4096, "Snapshot must be larger than 4KB Page 0");
 
 		// Load snapshot back via BinarySnapshotLoader
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotBytes, arena);
 
 			assertNotNull(loaded);

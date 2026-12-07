@@ -4,7 +4,7 @@ import org.impulsegraph.api.ImpulseGraphSnapshot;
 import org.impulsegraph.compiler.emitter.ProgramBuilder;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Locale;
@@ -54,7 +54,7 @@ public final class VmBenchRunner {
 		int warmup = args.length > 2 ? Integer.parseInt(args[2]) : 50;
 		int iters = args.length > 3 ? Integer.parseInt(args[3]) : 100;
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(Path.of(path), arena);
 			ImpulseGraphSnapshot snap = loaded.graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);

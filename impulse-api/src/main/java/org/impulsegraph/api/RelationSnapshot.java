@@ -1,10 +1,9 @@
 package org.impulsegraph.api;
 
-import java.lang.foreign.MemorySegment;
 import java.util.List;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.api.meta.AttributeMeta;
-import java.util.Map;
 
 /**
  * Read-only interface for a relation's physical memory layout.
@@ -19,34 +18,34 @@ public interface RelationSnapshot {
 	byte CMP_NEQ = 0x06;
 
 	long getEdgeCount();
-	MemorySegment getRowOffsetsSegment();
-	MemorySegment getColumnTargetsSegment();
-	MemorySegment getCscColumnTargetsSegment();
-	MemorySegment getCscRowOffsetsSegment();
-	default MemorySegment getCscEdgeIdsSegment() {
-		return MemorySegment.NULL;
+	OffHeapSlice getRowOffsetsSegment();
+	OffHeapSlice getColumnTargetsSegment();
+	OffHeapSlice getCscColumnTargetsSegment();
+	OffHeapSlice getCscRowOffsetsSegment();
+	default OffHeapSlice getCscEdgeIdsSegment() {
+		return OffHeapSlice.NULL;
 	}
 	boolean hasCsc();
 	boolean hasCsr();
 	default boolean hasCoo() {
 		return false;
 	}
-	default MemorySegment getCooSrcSegment() {
-		return MemorySegment.NULL;
+	default OffHeapSlice getCooSrcSegment() {
+		return OffHeapSlice.NULL;
 	}
-	default MemorySegment getCooTgtSegment() {
-		return MemorySegment.NULL;
+	default OffHeapSlice getCooTgtSegment() {
+		return OffHeapSlice.NULL;
 	}
-	default MemorySegment getCooEdgeIdsSegment() {
-		return MemorySegment.NULL;
+	default OffHeapSlice getCooEdgeIdsSegment() {
+		return OffHeapSlice.NULL;
 	}
 	default byte getCooOrder() {
 		return 0;
 	}
 	int getNodeCount();
 	default int getCscNodeCount() {
-		MemorySegment cscOff = getCscRowOffsetsSegment();
-		if (cscOff != null && !cscOff.equals(MemorySegment.NULL) && cscOff.byteSize() >= 4) {
+		OffHeapSlice cscOff = getCscRowOffsetsSegment();
+		if (cscOff != null && !cscOff.isNull() && cscOff.byteSize() >= 4) {
 			int width = getEdgeIndexWidth() > 0 ? getEdgeIndexWidth() : 4;
 			return (int) (cscOff.byteSize() / width - 1);
 		}
@@ -94,14 +93,13 @@ public interface RelationSnapshot {
 	}
 	void copyTargetsSimd(int nodeId, ImpulseBitSet frontier);
 	void copyInTargetsSimd(int nodeId, ImpulseBitSet frontier);
-	void copyTargetsSimdFilteredFloat(int nodeId, MemorySegment attrSegment, float threshold, byte cmpOp,
+	void copyTargetsSimdFilteredFloat(int nodeId, OffHeapSlice attrSegment, float threshold, byte cmpOp,
 			ImpulseBitSet outBs);
-	java.util.List<MemorySegment> getAttributeSegments();
-	void setCscSegments(MemorySegment rowOffsets, MemorySegment colTargets);
+	java.util.List<OffHeapSlice> getAttributeSegments();
 	org.impulsegraph.api.stats.RelationStatistics getStatistics();
-	long readEdgeIndex(MemorySegment segment, long nodeId);
-	int readNodeId(MemorySegment segment, long index);
-	int readSrcNodeId(MemorySegment segment, long index);
+	long readEdgeIndex(OffHeapSlice segment, long nodeId);
+	int readNodeId(OffHeapSlice segment, long index);
+	int readSrcNodeId(OffHeapSlice segment, long index);
 	byte getSrcNodeIdWidth();
 	byte getNodeIdWidth();
 	byte getEdgeIndexWidth();

@@ -1,6 +1,6 @@
 package org.impulsegraph.storage.csr;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -15,7 +15,7 @@ class DefaultSnapshotBuilderTest {
 	@Test
 	@DisplayName("Write GraphSnapshot to binary file via DefaultSnapshotBuilder and reload")
 	void testBuildSnapshotAndReload(@TempDir Path tempDir) throws Exception {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			RelationSnapshot userToGroup = new RelationSnapshot(arena, 2, 2, new int[]{0, 1, 2}, new int[]{10, 11});
 			GraphSnapshot graph = new GraphSnapshot(arena, Map.of("userToGroup", userToGroup));
 

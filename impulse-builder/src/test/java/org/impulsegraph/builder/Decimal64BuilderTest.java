@@ -1,5 +1,7 @@
 package org.impulsegraph.builder;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.builder.api.*;
 import org.impulsegraph.builder.spi.AttributeChunkIterator;
 import org.impulsegraph.builder.spi.AttributeDataSource;
@@ -8,11 +10,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -53,10 +50,12 @@ class Decimal64BuilderTest {
 	void testStreamingWriterDecimal64Roundtrip(@TempDir Path tempDir) throws Exception {
 		long[] prices = {1999L, 4500L, -100L, 0L};
 		long[] discounts = {50L, 0L, 250L, 1000L};
+		boolean[] discountValid = {true, false, true, true};
 
 		DomainDefinition itemDomain = DomainDefinition.builder(4L).idWidth(PrimitiveWidth.UINT32)
-				.addAttribute("price", decimal64Source(10, 2, Nullability.NON_NULL, prices))
-				.addAttribute("discount", decimal64Source(10, 2, Nullability.NULLABLE, discounts)).build();
+				.addAttribute("price", decimal64Source(10, 2, Nullability.NON_NULL, prices, null))
+				.addAttribute("discount", decimal64Source(10, 2, Nullability.NULLABLE, discounts, discountValid))
+				.build();
 
 		RelationDefinition related = RelationDefinition.builder("Item", "Item")
 				.addTopology(Topology.CSR, CompressionScheme.RAW)
@@ -66,8 +65,8 @@ class Decimal64BuilderTest {
 		SnapshotBuilder.create().withVersion((short) 11).withStagingDirectory(tempDir.resolve("stage"))
 				.addDomain("Item", itemDomain).addRelation("RELATED", related).writeTo(out);
 
-		try (Arena arena = Arena.ofConfined()) {
-			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(out, arena);
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(out, arena, true);
 			BinarySnapshotLoader.LoadedDomain dom = loaded.getDomain("Item");
 			assertThat(dom).isNotNull();
 
@@ -86,18 +85,20 @@ class Decimal64BuilderTest {
 			assertThat(discAttr.validityOffset() & 127L).isZero();
 			assertThat(discAttr.dataOffset() & 127L).isZero();
 
-			ValueLayout.OfLong leLong = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-			MemorySegment priceSeg = dom.getAttributeSegment("price");
-			MemorySegment discSeg = dom.getAttributeSegment("discount");
+			OffHeapSlice priceSeg = dom.getAttributeSegment("price");
+			OffHeapSlice discSeg = dom.getAttributeSegment("discount");
+			OffHeapSlice discVal = dom.getValiditySegment("discount");
 			for (int i = 0; i < prices.length; i++) {
-				assertThat(priceSeg.get(leLong, i * 8L)).isEqualTo(prices[i]);
-				assertThat(discSeg.get(leLong, i * 8L)).isEqualTo(discounts[i]);
+				assertThat(priceSeg.getLongAtIndexLE(i)).isEqualTo(prices[i]);
+				assertThat(discSeg.getLongAtIndexLE(i)).isEqualTo(discounts[i]);
+				boolean isValid = ((discVal.getByte(i / 8) >>> (i % 8)) & 1) != 0;
+				assertThat(isValid).isEqualTo(discountValid[i]);
 			}
 		}
 	}
 
-	private static AttributeDataSource decimal64Source(int precision, int scale, Nullability nullability,
-			long[] values) {
+	private static AttributeDataSource decimal64Source(int precision, int scale, Nullability nullability, long[] values,
+			boolean[] valid) {
 		DataType dt = DataType.decimal64(precision, scale);
 		return new AttributeDataSource() {
 			@Override
@@ -121,11 +122,22 @@ class Decimal64BuilderTest {
 					}
 
 					@Override
-					public int nextChunk(MemorySegment destination, int limit) {
-						ValueLayout.OfLong leLong = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+					public int nextChunk(OffHeapSlice destination, int limit) {
 						int count = 0;
 						while (idx < values.length && count < limit) {
-							destination.set(leLong, (long) count * 8L, values[idx++]);
+							destination.setLongAtIndexLE(count, values[idx++]);
+							count++;
+						}
+						return count;
+					}
+
+					@Override
+					public int nextChunk(OffHeapSlice destination, boolean[] validityBits, int limit) {
+						int count = 0;
+						while (idx < values.length && count < limit) {
+							validityBits[count] = valid[idx];
+							destination.setLongAtIndexLE(count, values[idx]);
+							idx++;
 							count++;
 						}
 						return count;

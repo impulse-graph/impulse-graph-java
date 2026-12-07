@@ -20,7 +20,7 @@ import org.impulsegraph.compiler.ast.ScmWalk;
 import org.impulsegraph.vm.CompiledQuery;
 import org.impulsegraph.vm.DefaultImpulseQueryEvaluator;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.util.*;
 import java.util.function.Function;
 
@@ -280,7 +280,7 @@ public class DefaultTraversal<T> implements Traversal<T> {
 		redSteps.add(new ScmList(List.of(new ScmSymbol("cel-domain-reduce"), ScmLiteral.ofStr(kind),
 				ScmLiteral.ofStr(currentDomain), ScmLiteral.ofStr(attrOrExpr))));
 		ScmProgram prog = new ScmProgram(redSteps);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			CompiledQuery cq = DefaultImpulseQueryEvaluator.compileAst(prog, snapshot, arena);
 			return cq.execute(snapshot, seedInput, arena);
 		}
@@ -345,7 +345,7 @@ public class DefaultTraversal<T> implements Traversal<T> {
 			rerankSteps.add(new ScmVectorRerankDot(lastRerankVector, 0, currentDomain + "\0" + resolvedRerankAttr,
 					lastRerankMetric));
 			ScmProgram prog = new ScmProgram(rerankSteps);
-			try (Arena arena = Arena.ofConfined()) {
+			try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 				CompiledQuery cq = DefaultImpulseQueryEvaluator.compileAst(prog, snapshot, arena);
 				Object raw = cq.execute(snapshot, seedInput, arena);
 				if (raw instanceof float[] scores) {

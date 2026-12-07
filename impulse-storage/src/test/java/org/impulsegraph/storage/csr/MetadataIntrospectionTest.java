@@ -7,7 +7,8 @@ import org.impulsegraph.api.meta.IndexMeta;
 import org.impulsegraph.api.meta.SnapshotHeader;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -41,18 +42,18 @@ class MetadataIntrospectionTest {
 			tierBuf.putLong(1L).putLong(2L).putLong(3L).putLong(4L);
 
 			byte[] snapshotBytes;
-			try (Arena buildArena = Arena.ofConfined()) {
-				java.lang.foreign.MemorySegment rowOff = buildArena.allocate(5L * 4L, 4L);
+			try (OffHeapArena buildArena = OffHeapArena.ofConfined()) {
+				OffHeapSlice rowOff = buildArena.allocate(5L * 4L, 4L);
 				int[] ro = {0, 1, 2, 2, 2};
 				for (int i = 0; i < ro.length; i++) {
-					rowOff.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT, i, ro[i]);
+					rowOff.setIntAtIndexLE(i, ro[i]);
 				}
-				java.lang.foreign.MemorySegment colTgt = buildArena.allocate(2L * 4L, 4L);
-				colTgt.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT, 0, 1);
-				colTgt.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT, 1, 2);
-				java.lang.foreign.MemorySegment edgeWeight = buildArena.allocate(2L * 4L, 4L);
-				edgeWeight.setAtIndex(java.lang.foreign.ValueLayout.JAVA_FLOAT, 0, 1.5f);
-				edgeWeight.setAtIndex(java.lang.foreign.ValueLayout.JAVA_FLOAT, 1, 2.5f);
+				OffHeapSlice colTgt = buildArena.allocate(2L * 4L, 4L);
+				colTgt.setIntAtIndexLE(0, 1);
+				colTgt.setIntAtIndexLE(1, 2);
+				OffHeapSlice edgeWeight = buildArena.allocate(2L * 4L, 4L);
+				edgeWeight.setFloatAtIndexLE(0, 1.5f);
+				edgeWeight.setFloatAtIndexLE(1, 2.5f);
 				RelationSnapshot rel = new RelationSnapshot(buildArena, 4, 2, rowOff, colTgt, List.of(edgeWeight));
 				rel.setAttributeNames(List.of("weight"));
 				rel.setAttributeTypeCodes(List.of((byte) 0x06));
@@ -75,7 +76,7 @@ class MetadataIntrospectionTest {
 			String expectedSha256 = HexFormat.of()
 					.formatHex(MessageDigest.getInstance("SHA-256").digest(snapshotBytes));
 
-			try (Arena loadArena = Arena.ofConfined()) {
+			try (OffHeapArena loadArena = OffHeapArena.ofConfined()) {
 				BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(tmp, loadArena);
 				ImpulseGraphSnapshot snap = loaded.graph();
 
@@ -196,7 +197,7 @@ class MetadataIntrospectionTest {
 
 			// Closed-snapshot SHA-256 must fail cleanly if uncached
 			ImpulseGraphSnapshot closedSnap;
-			try (Arena closedArena = Arena.ofConfined()) {
+			try (OffHeapArena closedArena = OffHeapArena.ofConfined()) {
 				closedSnap = BinarySnapshotLoader.loadSnapshot(tmp, closedArena).graph();
 			}
 			assertThrows(IllegalStateException.class, closedSnap::getSha256Checksum);
@@ -207,7 +208,7 @@ class MetadataIntrospectionTest {
 
 	@Test
 	void testInMemorySnapshotDefaultsAndVirtualRelationMetadata() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			RelationSnapshot rel = new RelationSnapshot(arena, 2, 1, new int[]{0, 1, 1}, new int[]{1});
 			rel.setCatalogMetadata(7, 1, 2, (byte) 1, 0x04L, new int[]{3, 4});
 			rel.setLoadedAttributes(List.of(
@@ -242,7 +243,7 @@ class MetadataIntrospectionTest {
 		Path tmp = Files.createTempFile("java-multidomain-order", ".imps");
 		try {
 			byte[] snapshotBytes;
-			try (Arena buildArena = Arena.ofConfined()) {
+			try (OffHeapArena buildArena = OffHeapArena.ofConfined()) {
 				RelationSnapshot rel = new RelationSnapshot(buildArena, 2, 1, new int[]{0, 1, 1}, new int[]{1});
 				GraphSnapshot buildGraph = new GraphSnapshot(buildArena, Map.of("edge", rel));
 				snapshotBytes = new DefaultSnapshotBuilder().withVersion((short) 11)
@@ -252,7 +253,7 @@ class MetadataIntrospectionTest {
 								0x494D5053, (short) 11, buildGraph, Map.of(), Map.of(), Map.of(), Map.of()));
 			}
 			Files.write(tmp, snapshotBytes);
-			try (Arena loadArena = Arena.ofConfined()) {
+			try (OffHeapArena loadArena = OffHeapArena.ofConfined()) {
 				ImpulseGraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(tmp, loadArena).graph();
 				List<DomainMeta> doms = snap.getDomains();
 				assertEquals(4, doms.size());

@@ -1,6 +1,7 @@
 package org.impulsegraph.api.spi;
 
 import org.impulsegraph.api.ImpulseGraphSnapshot;
+import org.impulsegraph.api.memory.OffHeapArena;
 import org.impulsegraph.api.statement.ImpulseStatement;
 import org.impulsegraph.api.traversal.DomainView;
 
@@ -38,15 +39,15 @@ public interface ImpulseEngineProvider {
 	ImpulseStatement createStatement(ImpulseGraphSnapshot snapshot, String query);
 
 	/**
-	 * Loads a graph snapshot from a file path using the specified arena.
+	 * Loads a graph snapshot from a file path using the specified off-heap arena.
 	 *
 	 * @param path
 	 *            the file path
 	 * @param arena
-	 *            the FFM arena for memory allocation
+	 *            the off-heap arena for memory allocation
 	 * @return the loaded snapshot
 	 */
-	default ImpulseGraphSnapshot loadSnapshot(java.nio.file.Path path, java.lang.foreign.Arena arena) {
+	default ImpulseGraphSnapshot loadSnapshot(java.nio.file.Path path, OffHeapArena arena) {
 		throw new UnsupportedOperationException("Not implemented by this engine provider");
 	}
 

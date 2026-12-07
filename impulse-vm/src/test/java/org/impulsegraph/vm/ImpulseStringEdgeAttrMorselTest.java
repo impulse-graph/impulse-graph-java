@@ -7,10 +7,8 @@ import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-import java.nio.ByteOrder;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -32,30 +30,30 @@ class ImpulseStringEdgeAttrMorselTest {
 	@Test
 	@DisplayName("WALK_MORSEL + GATHER_EDGE_ATTR.vec reads UTF-8 string edge attribute via ImpulseSnapshotAdapter without NPE")
 	void testWalkMorselGatherStringEdgeAttrViaAdapter() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			// 3 nodes, 2 edges: 0 -> 1 ("direct"), 0 -> 2 ("proxy")
-			MemorySegment roff = arena.allocate(4L * 4L, 8);
+			OffHeapSlice roff = arena.allocate(4L * 4L, 8L);
 			int[] ro = {0, 2, 2, 2};
 			for (int i = 0; i < ro.length; i++) {
-				roff.set(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), i * 4L, ro[i]);
+				roff.setIntAtIndexLE(i, ro[i]);
 			}
-			MemorySegment ctgt = arena.allocate(2L * 4L, 8);
+			OffHeapSlice ctgt = arena.allocate(2L * 4L, 8L);
 			int[] ct = {1, 2};
 			for (int i = 0; i < ct.length; i++) {
-				ctgt.set(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), i * 4L, ct[i]);
+				ctgt.setIntAtIndexLE(i, ct[i]);
 			}
 
 			byte[] strBytes = "directproxy".getBytes(StandardCharsets.UTF_8);
-			MemorySegment strData = arena.allocate(strBytes.length, 8);
-			MemorySegment.copy(strBytes, 0, strData, ValueLayout.JAVA_BYTE, 0, strBytes.length);
+			OffHeapSlice strData = arena.allocate(strBytes.length, 8L);
+			strData.copyFromByteArray(strBytes, 0, 0L, strBytes.length);
 
-			MemorySegment strOff = arena.allocate(3L * 4L, 8);
+			OffHeapSlice strOff = arena.allocate(3L * 4L, 8L);
 			int[] offs = {0, 6, 11};
 			for (int i = 0; i < offs.length; i++) {
-				strOff.set(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), i * 4L, offs[i]);
+				strOff.setIntAtIndexLE(i, offs[i]);
 			}
 
-			RelationSnapshot rel = new RelationSnapshot(arena, 3, 2, roff, ctgt, MemorySegment.NULL, MemorySegment.NULL,
+			RelationSnapshot rel = new RelationSnapshot(arena, 3, 2, roff, ctgt, OffHeapSlice.NULL, OffHeapSlice.NULL,
 					List.of(strData), List.of(), (byte) 4, (byte) 4, (byte) 4);
 			rel.setAttributeNames(List.of("label"));
 			rel.setAttributeTypeCodes(List.of((byte) 11)); // UTF-8 STRING

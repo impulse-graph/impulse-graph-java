@@ -1,7 +1,7 @@
 package org.impulsegraph.api.traversal;
 
-import java.lang.foreign.MemorySegment;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
+import org.impulsegraph.api.memory.OffHeapSlice;
 
 /**
  * Domain Anchor Context representing a specific entity domain (e.g. User,
@@ -107,27 +107,27 @@ public interface DomainView {
 	}
 
 	/**
-	 * Returns the list of off-heap {@link MemorySegment}s for all attributes in
-	 * this domain.
+	 * Returns the list of off-heap {@link OffHeapSlice}s for all attributes in this
+	 * domain.
 	 */
-	default java.util.List<MemorySegment> attributeSegments() {
+	default java.util.List<OffHeapSlice> attributeSegments() {
 		return java.util.List.of();
 	}
 
 	/**
-	 * Returns the off-heap {@link MemorySegment} for the named attribute in this
+	 * Returns the off-heap {@link OffHeapSlice} for the named attribute in this
 	 * domain.
 	 */
-	default MemorySegment attributeSegment(String attributeName) {
-		return MemorySegment.NULL;
+	default OffHeapSlice attributeSegment(String attributeName) {
+		return OffHeapSlice.NULL;
 	}
 
 	/**
-	 * Returns the off-heap {@link MemorySegment} for the attribute at index in this
+	 * Returns the off-heap {@link OffHeapSlice} for the attribute at index in this
 	 * domain.
 	 */
-	default MemorySegment attributeSegment(int attributeIndex) {
-		return MemorySegment.NULL;
+	default OffHeapSlice attributeSegment(int attributeIndex) {
+		return OffHeapSlice.NULL;
 	}
 
 	/**

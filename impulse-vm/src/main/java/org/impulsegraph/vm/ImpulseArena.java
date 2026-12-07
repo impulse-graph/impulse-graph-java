@@ -76,11 +76,15 @@ public final class ImpulseArena {
 				Arrays.fill(stringPool[i], null);
 			}
 		}
+		for (int i = 0; i < double2DPos; i++) {
+			if (double2DPool[i] != null) {
+				Arrays.fill(double2DPool[i], null);
+			}
+		}
 		for (int i = 0; i < vecPos; i++) {
 			ImpulseVector v = vecPool[i];
 			if (v != null) {
-				v.strData = null;
-				v.embData = null;
+				v.reset();
 			}
 		}
 		longPos = 0;

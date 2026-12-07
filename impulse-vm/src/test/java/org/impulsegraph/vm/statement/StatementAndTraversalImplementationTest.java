@@ -24,7 +24,8 @@ import org.impulsegraph.vm.traversal.DefaultTraversal;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
@@ -37,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DisplayName("Statement and Traversal Implementation Tests")
 public class StatementAndTraversalImplementationTest {
 
-	private static ImpulseGraphSnapshot createMockGraph(Arena arena, Map<String, int[][]> edges,
+	private static ImpulseGraphSnapshot createMockGraph(OffHeapArena arena, Map<String, int[][]> edges,
 			Map<String, String> metadata) {
 		Map<String, RelationSnapshot> relMap = new HashMap<>();
 		for (Map.Entry<String, int[][]> entry : edges.entrySet()) {
@@ -66,20 +67,20 @@ public class StatementAndTraversalImplementationTest {
 					}
 				}
 			}
-			java.lang.foreign.MemorySegment roSeg = allocInts(arena, offsets);
-			java.lang.foreign.MemorySegment ctSeg = allocInts(arena, targets);
-			java.lang.foreign.MemorySegment cscRoSeg = allocInts(arena, cscOff);
-			java.lang.foreign.MemorySegment cscCtSeg = allocInts(arena, cscSrc);
+			OffHeapSlice roSeg = allocInts(arena, offsets);
+			OffHeapSlice ctSeg = allocInts(arena, targets);
+			OffHeapSlice cscRoSeg = allocInts(arena, cscOff);
+			OffHeapSlice cscCtSeg = allocInts(arena, cscSrc);
 			RelationSnapshot rel = new RelationSnapshot(arena, nodeCount, edgeCount, roSeg, ctSeg, cscRoSeg, cscCtSeg);
 			relMap.put(entry.getKey(), rel);
 		}
 		return new GraphSnapshot(arena, relMap, metadata != null ? metadata : Map.of());
 	}
 
-	private static java.lang.foreign.MemorySegment allocInts(Arena arena, int[] arr) {
-		java.lang.foreign.MemorySegment seg = arena.allocate(Math.max(4L, (long) arr.length * Integer.BYTES));
+	private static OffHeapSlice allocInts(OffHeapArena arena, int[] arr) {
+		OffHeapSlice seg = arena.allocate(Math.max(4L, (long) arr.length * Integer.BYTES), 4L);
 		for (int i = 0; i < arr.length; i++) {
-			seg.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, i, arr[i]);
+			seg.setIntAtIndexLE(i, arr[i]);
 		}
 		return seg;
 	}
@@ -91,7 +92,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("BitSetRowReader correctly iterates over set bits and exposes column values")
 	public void testBitSetRowReaderWithData() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseBitSet bs = new OffHeapBitSet(arena, 100);
 			bs.set(5);
 			bs.set(12);
@@ -135,7 +136,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("BitSetRowReader handles null domainName defaulting to 'node'")
 	public void testBitSetRowReaderDefaultDomain() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseBitSet bs = new OffHeapBitSet(arena, 10);
 			bs.set(1);
 			BitSetRowReader reader = new BitSetRowReader(bs, null);
@@ -160,7 +161,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("ImpulseStatementImpl validates non-null constructor arguments")
 	public void testStatementConstructorNullChecks() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot snap = new MockImpulseGraphSnapshot(Map.of());
 			assertThatThrownBy(() -> new ImpulseStatementImpl(null, "FROM User"))
 					.isInstanceOf(NullPointerException.class).hasMessageContaining("snapshot must not be null");
@@ -173,7 +174,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("ImpulseStatementImpl supports fluent bindings of all supported types and clearBindings")
 	public void testStatementBindingsAndClear() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot snap = new MockImpulseGraphSnapshot(Map.of());
 			ImpulseStatementImpl stmt = new ImpulseStatementImpl(snap, "FROM User WHERE id = $id");
 
@@ -195,7 +196,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("ImpulseStatementImpl executes queries with simple arrow pipelines and returns RowReader, BitSet, count, scalar")
 	public void testStatementExecutionAndArrowParsing() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			// user 0 -> 1, 2 via 'knows'
 			// user 1 -> 3 via 'likes'
 			Map<String, int[][]> edges = Map.of("knows", new int[][]{{0, 2, 2, 2, 2}, {1, 2}}, "likes",
@@ -243,7 +244,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("ImpulseStatementImpl primary input resolution covers arrays, bitsets, positional bindings, and defaults")
 	public void testStatementPrimaryInputResolution() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			Map<String, int[][]> edges = Map.of("knows", new int[][]{{0, 1, 2, 2}, {1, 2}});
 			ImpulseGraphSnapshot snap = createMockGraph(arena, edges, Map.of());
 
@@ -281,7 +282,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("ImpulseStatementImpl throws IllegalStateException when operated after close()")
 	public void testStatementClosedTraps() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot snap = new MockImpulseGraphSnapshot(Map.of());
 			ImpulseStatementImpl stmt = new ImpulseStatementImpl(snap, "FROM User");
 			stmt.close();
@@ -307,7 +308,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("DefaultDomainView getOrCreate caches instances per snapshot and domainName")
 	public void testDomainViewGetOrCreateCaching() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot snap = new MockImpulseGraphSnapshot(Map.of());
 			DomainView dv1 = DefaultDomainView.getOrCreate(snap, "User", 0, 100L);
 			DomainView dv2 = DefaultDomainView.getOrCreate(snap, "User", 0, 100L);
@@ -321,7 +322,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("DefaultDomainView constructor validates arguments and exposes getters")
 	public void testDomainViewConstructorAndGetters() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot snap = new MockImpulseGraphSnapshot(Map.of());
 
 			assertThatThrownBy(() -> new DefaultDomainView(null, "User", 1, 100L))
@@ -340,7 +341,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("DefaultDomainView all() returns traversal with all nodes populated")
 	public void testDomainViewAll() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot snap = new MockImpulseGraphSnapshot(Map.of());
 			DefaultDomainView dv = new DefaultDomainView(snap, "Node", 0, 5L);
 
@@ -352,7 +353,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("DefaultDomainView from() factory methods create traversals")
 	public void testDomainViewFromMethods() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot snap = new MockImpulseGraphSnapshot(Map.of());
 			DefaultDomainView dv = new DefaultDomainView(snap, "User", 0, 100L);
 
@@ -368,7 +369,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("DefaultDomainView toDenseId handles null, metadata, numbers, prefixes, and invalid keys")
 	public void testDomainViewToDenseId() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			Map<String, String> metadata = Map.of("domain.User.key.super", "15", "domain.User.key.out_of_bounds",
 					"9999", "domain.User.key.nan", "not_a_number");
 			ImpulseGraphSnapshot snap = createMockGraph(arena, Map.of(), metadata);
@@ -400,7 +401,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("DefaultDomainView toKey handles metadata and default domain formatting")
 	public void testDomainViewToKey() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			Map<String, String> metadata = Map.of("domain.User.id.10", "custom_super_user");
 			ImpulseGraphSnapshot snap = createMockGraph(arena, Map.of(), metadata);
 			DefaultDomainView dv = new DefaultDomainView(snap, "User", 0, 100L);
@@ -417,7 +418,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("DefaultTraversal pipeline methods, loops, and materializations")
 	public void testDefaultTraversalPipeline() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			// 0 -> 1 -> 2
 			Map<String, int[][]> edges = Map.of("knows", new int[][]{{0, 1, 2, 2}, {1, 2}});
 			ImpulseGraphSnapshot snap = createMockGraph(arena, edges, Map.of());
@@ -461,7 +462,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("DefaultTraversal constructor validates arguments and handles defaults")
 	public void testDefaultTraversalNullChecksAndEmpty() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot snap = new MockImpulseGraphSnapshot(Map.of());
 
 			assertThatThrownBy(() -> new DefaultTraversal<>(null, "User", 0L)).isInstanceOf(NullPointerException.class)
@@ -486,7 +487,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("DefaultImpulseEngineProvider creates domain views, statements, and handles loadSnapshot")
 	public void testDefaultImpulseEngineProvider() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			DefaultImpulseEngineProvider provider = new DefaultImpulseEngineProvider();
 			ImpulseGraphSnapshot snap = new MockImpulseGraphSnapshot(Map.of());
 
@@ -510,7 +511,7 @@ public class StatementAndTraversalImplementationTest {
 	@Test
 	@DisplayName("DefaultImpulseQueryEvaluator validates arguments, caches queries, and disassembles")
 	public void testDefaultImpulseQueryEvaluator() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			DefaultImpulseQueryEvaluator evaluator = DefaultImpulseQueryEvaluator.getInstance();
 			assertThat(evaluator).isNotNull();
 			assertThat(DefaultImpulseQueryEvaluator.getInstance()).isSameAs(evaluator);
@@ -554,7 +555,7 @@ public class StatementAndTraversalImplementationTest {
 	@Property
 	@DisplayName("Property-based test: DefaultDomainView toDenseId and toKey round-trip across valid IDs")
 	void propertyDomainViewRoundTrip(@ForAll @IntRange(min = 0, max = 500) int id) {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot snap = new MockImpulseGraphSnapshot(Map.of());
 			DefaultDomainView dv = new DefaultDomainView(snap, "User", 0, 1000L);
 

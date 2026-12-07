@@ -9,10 +9,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-import java.nio.ByteOrder;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -39,26 +37,26 @@ class CscEdgeIdSnapshotTest {
 		// e=2: 1 -> 2 (w=3.0)
 		// e=3: 2 -> 3 (w=7.0)
 		// CSC order has non-identity csc_edge_id permutation: [0, 2, 1, 3]
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			int[] rowOff = {0, 2, 3, 4, 4};
 			int[] colTgt = {2, 3, 2, 3};
 			double[] weights = {10.0, 100.0, 3.0, 7.0};
 
-			MemorySegment roSeg = arena.allocate(rowOff.length * 4L, 8);
+			OffHeapSlice roSeg = arena.allocate(rowOff.length * 4L, 8L);
 			for (int i = 0; i < rowOff.length; i++) {
-				roSeg.set(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), i * 4L, rowOff[i]);
+				roSeg.setIntAtIndexLE(i, rowOff[i]);
 			}
-			MemorySegment ctSeg = arena.allocate(colTgt.length * 4L, 8);
+			OffHeapSlice ctSeg = arena.allocate(colTgt.length * 4L, 8L);
 			for (int i = 0; i < colTgt.length; i++) {
-				ctSeg.set(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), i * 4L, colTgt[i]);
+				ctSeg.setIntAtIndexLE(i, colTgt[i]);
 			}
-			MemorySegment wSeg = arena.allocate(weights.length * 8L, 8);
+			OffHeapSlice wSeg = arena.allocate(weights.length * 8L, 8L);
 			for (int i = 0; i < weights.length; i++) {
-				wSeg.set(ValueLayout.JAVA_DOUBLE_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), i * 8L, weights[i]);
+				wSeg.setDoubleAtIndexLE(i, weights[i]);
 			}
 
-			RelationSnapshot rel = new RelationSnapshot(arena, 4, 4, roSeg, ctSeg, MemorySegment.NULL,
-					MemorySegment.NULL, List.of(wSeg), List.of(), (byte) 4, (byte) 4, (byte) 4);
+			RelationSnapshot rel = new RelationSnapshot(arena, 4, 4, roSeg, ctSeg, OffHeapSlice.NULL, OffHeapSlice.NULL,
+					List.of(wSeg), List.of(), (byte) 4, (byte) 4, (byte) 4);
 			rel.setAttributeNames(List.of("weight"));
 			rel.setAttributeTypeCodes(List.of((byte) 7)); // FLOAT64
 
@@ -77,7 +75,7 @@ class CscEdgeIdSnapshotTest {
 	void testV11CscEdgeIdRoundTrip(@TempDir Path tempDir) throws Exception {
 		Path file = writeWeightedGraphSnapshot(tempDir.resolve("v11_csc_eid.imps"), (short) 11);
 
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(file, arena);
 			assertEquals((short) 11, loaded.version());
 
@@ -136,7 +134,7 @@ class CscEdgeIdSnapshotTest {
 	void testLegacyWithoutCscEdgeIdsFailsFast(@TempDir Path tempDir) throws Exception {
 		Path file = writeWeightedGraphSnapshot(tempDir.resolve("v10_no_csc_eid.imps"), (short) 10);
 
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(file, arena);
 			assertEquals((short) 10, loaded.version());
 

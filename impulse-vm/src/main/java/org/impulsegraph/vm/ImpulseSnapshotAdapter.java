@@ -1,14 +1,13 @@
 package org.impulsegraph.vm;
 
-import org.impulsegraph.api.ImpulseGraphSnapshot;
-import org.impulsegraph.api.RelationSnapshot;
-import org.impulsegraph.storage.csr.BinarySnapshotLoader;
-import org.impulsegraph.storage.csr.GraphSnapshot;
-
-import java.lang.foreign.MemorySegment;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.impulsegraph.api.ImpulseGraphSnapshot;
+import org.impulsegraph.api.RelationSnapshot;
+import org.impulsegraph.api.memory.OffHeapSlice;
+import org.impulsegraph.storage.csr.BinarySnapshotLoader;
+import org.impulsegraph.storage.csr.GraphSnapshot;
 
 /**
  * Zero-copy mmap-and-go adapter from {@link ImpulseGraphSnapshot}
@@ -20,7 +19,7 @@ import java.util.Map;
  * <li>Runs in {@code O(#domains + #relations + #attributes)} time and
  * heap.</li>
  * <li>Validates all domain cardinalities, relation IDs, integer widths, and
- * off-heap {@link MemorySegment} byte bounds upfront.</li>
+ * off-heap {@link OffHeapSlice} byte bounds upfront.</li>
  * <li>NEVER copies CSR, CSC, attribute payload bytes, or key catalogs onto the
  * Java heap.</li>
  * <li>NEVER synthesizes missing CSC/COO/CST or fabricates missing
@@ -73,24 +72,25 @@ public final class ImpulseSnapshotAdapter {
 				List<BinarySnapshotLoader.LoadedAttribute> attrs = ld.attributes();
 				for (int a = 0; a < attrs.size(); a++) {
 					BinarySnapshotLoader.LoadedAttribute attr = attrs.get(a);
-					MemorySegment dataSeg = ld.getAttributeSegment(a);
-					MemorySegment validSeg = (a < ld.validitySegments().size()) ? ld.validitySegments().get(a) : null;
-					MemorySegment offSeg = (a < ld.offsetsSegments().size()) ? ld.offsetsSegments().get(a) : null;
+					OffHeapSlice dataSeg = ld.getAttributeSegment(a);
+					OffHeapSlice validSeg = (a < ld.validitySegments().size()) ? ld.validitySegments().get(a) : null;
+					OffHeapSlice offSeg = (a < ld.offsetsSegments().size()) ? ld.offsetsSegments().get(a) : null;
 					int baseType = attr.typeCode() & 0x7F;
-					boolean hasData = dataSeg != null && !dataSeg.equals(MemorySegment.NULL);
-					boolean hasVarOffsets = (baseType == 10 || baseType == 11) && offSeg != null
-							&& !offSeg.equals(MemorySegment.NULL);
+					boolean hasData = dataSeg != null && !dataSeg.isNull();
+					boolean hasVarOffsets = (baseType == 10 || baseType == 11) && offSeg != null && !offSeg.isNull();
 					if (hasData || hasVarOffsets) {
-						MemorySegment effData = hasData ? dataSeg : MemorySegment.NULL;
+						OffHeapSlice effData = hasData ? dataSeg : OffHeapSlice.NULL;
 						validateAttrBounds(attr.typeCode(), (int) nodeCount, effData, offSeg,
 								domName + "." + attr.name());
+						boolean legacyEmb = (baseType == 9) && "emb".equalsIgnoreCase(attr.name());
 						offHeapNodeAttrs.put(ImpulseSnapshotView.domAttrKey(did, a),
 								new ImpulseSnapshotView.OffHeapAttrColumn(attr.typeCode(), (int) nodeCount,
-										attr.isNullable(), effData, validSeg, offSeg));
+										attr.isNullable(), effData, validSeg, offSeg, legacyEmb));
 					}
 				}
 
-				if (ld.keyAttrIndex() != 0xFFFF && nodeCount > 0) {
+				// HIGH-22: bind KeyResolver even for empty keyed domains (nodeCount == 0)
+				if (ld.keyAttrIndex() != 0xFFFF) {
 					final int n = (int) nodeCount;
 					offHeapKeyResolvers.put(did, new ImpulseSnapshotView.KeyResolver() {
 						@Override
@@ -116,8 +116,8 @@ public final class ImpulseSnapshotAdapter {
 				}
 				long key = ImpulseSnapshotView.domAttrKey(idx.domainId(), idx.attributeIndex());
 				indexes.putIfAbsent(key, idx.name());
-				MemorySegment seg = idx.dataSegment();
-				if (seg == null || seg.equals(MemorySegment.NULL) || seg.byteSize() == 0) {
+				OffHeapSlice seg = idx.dataSegment();
+				if (seg == null || seg.isNull() || seg.byteSize() == 0) {
 					continue;
 				}
 				long domCard = domCardMap.getOrDefault(idx.domainId(), 0L);
@@ -146,16 +146,12 @@ public final class ImpulseSnapshotAdapter {
 					continue;
 				int rid = rel.getRelationId();
 				if (rid < 0) {
-					// Synthetic domain-carrier entries (e.g. "__dom_*") in test GraphSnapshots are
-					// not relations
 					if (e.getKey().startsWith("__dom_"))
 						continue;
 					throw new IllegalArgumentException("Missing/negative relationId for relation " + e.getKey());
 				}
 				maxRelId = Math.max(maxRelId, rid);
 				relById.put(rid, rel);
-				// If snapshot had no Domain Table (legacy single-domain snapshot), populate
-				// from relation bounds
 				if (domCardMap.isEmpty()) {
 					maxDomId = Math.max(maxDomId, Math.max(rel.getSrcDomainId(), rel.getTgtDomainId()));
 				}
@@ -199,62 +195,70 @@ public final class ImpulseSnapshotAdapter {
 			RelationSnapshot rel = entry.getValue();
 			int nEdges = Math.toIntExact(rel.getEdgeCount());
 
-			MemorySegment roSeg = rel.hasCsr() ? rel.getRowOffsetsSegment() : null;
-			MemorySegment ctSeg = rel.hasCsr() ? rel.getColumnTargetsSegment() : null;
-			MemorySegment cscRoSeg = rel.hasCsc() ? rel.getCscRowOffsetsSegment() : null;
-			MemorySegment cscCtSeg = rel.hasCsc() ? rel.getCscColumnTargetsSegment() : null;
-			MemorySegment cscEdgeIdsSeg = rel.hasCsc() ? rel.getCscEdgeIdsSegment() : null;
-			MemorySegment cooSrcSeg = rel.hasCoo() ? rel.getCooSrcSegment() : null;
-			MemorySegment cooTgtSeg = rel.hasCoo() ? rel.getCooTgtSegment() : null;
-			MemorySegment cooEdgeIdsSeg = rel.hasCoo() ? rel.getCooEdgeIdsSegment() : null;
-			if (roSeg != null && roSeg.equals(MemorySegment.NULL))
+			OffHeapSlice roSeg = rel.hasCsr() ? rel.getRowOffsetsSegment() : null;
+			OffHeapSlice ctSeg = rel.hasCsr() ? rel.getColumnTargetsSegment() : null;
+			OffHeapSlice cscRoSeg = rel.hasCsc() ? rel.getCscRowOffsetsSegment() : null;
+			OffHeapSlice cscCtSeg = rel.hasCsc() ? rel.getCscColumnTargetsSegment() : null;
+			OffHeapSlice cscEdgeIdsSeg = rel.hasCsc() ? rel.getCscEdgeIdsSegment() : null;
+			OffHeapSlice cooSrcSeg = rel.hasCoo() ? rel.getCooSrcSegment() : null;
+			OffHeapSlice cooTgtSeg = rel.hasCoo() ? rel.getCooTgtSegment() : null;
+			OffHeapSlice cooEdgeIdsSeg = rel.hasCoo() ? rel.getCooEdgeIdsSegment() : null;
+			if (roSeg != null && roSeg.isNull())
 				roSeg = null;
-			if (ctSeg != null && ctSeg.equals(MemorySegment.NULL))
+			if (ctSeg != null && ctSeg.isNull())
 				ctSeg = null;
-			if (cscRoSeg != null && cscRoSeg.equals(MemorySegment.NULL))
+			if (cscRoSeg != null && cscRoSeg.isNull())
 				cscRoSeg = null;
-			if (cscCtSeg != null && cscCtSeg.equals(MemorySegment.NULL))
+			if (cscCtSeg != null && cscCtSeg.isNull())
 				cscCtSeg = null;
-			if (cscEdgeIdsSeg != null && cscEdgeIdsSeg.equals(MemorySegment.NULL))
+			if (cscEdgeIdsSeg != null && cscEdgeIdsSeg.isNull())
 				cscEdgeIdsSeg = null;
-			if (cooSrcSeg != null && cooSrcSeg.equals(MemorySegment.NULL))
+			if (cooSrcSeg != null && cooSrcSeg.isNull())
 				cooSrcSeg = null;
-			if (cooTgtSeg != null && cooTgtSeg.equals(MemorySegment.NULL))
+			if (cooTgtSeg != null && cooTgtSeg.isNull())
 				cooTgtSeg = null;
-			if (cooEdgeIdsSeg != null && cooEdgeIdsSeg.equals(MemorySegment.NULL))
+			if (cooEdgeIdsSeg != null && cooEdgeIdsSeg.isNull())
 				cooEdgeIdsSeg = null;
 
 			byte nodeIdWidth = rel.getNodeIdWidth();
 			byte srcNodeIdWidth = rel.getSrcNodeIdWidth();
 			byte edgeIdxWidth = rel.getEdgeIndexWidth();
-			if (nodeIdWidth == 0)
-				nodeIdWidth = 4;
-			if (srcNodeIdWidth == 0)
-				srcNodeIdWidth = nodeIdWidth;
-			if (edgeIdxWidth == 0)
-				edgeIdxWidth = 4;
+			if (nodeIdWidth != 2 && nodeIdWidth != 4 && nodeIdWidth != 8) {
+				throw new IllegalArgumentException("Invalid nodeIdWidth=" + nodeIdWidth + " for relId=" + rid);
+			}
+			if (srcNodeIdWidth != 2 && srcNodeIdWidth != 4 && srcNodeIdWidth != 8) {
+				throw new IllegalArgumentException("Invalid srcNodeIdWidth=" + srcNodeIdWidth + " for relId=" + rid);
+			}
+			if (edgeIdxWidth != 4 && edgeIdxWidth != 8) {
+				throw new IllegalArgumentException("Invalid edgeIdxWidth=" + edgeIdxWidth + " for relId=" + rid);
+			}
 
 			Map<Integer, ImpulseSnapshotView.OffHeapAttrColumn> offHeapEdgeAttrs = new HashMap<>();
-			List<MemorySegment> attrSegs = rel.getAttributeSegments();
+			List<OffHeapSlice> attrSegs = rel.getAttributeSegments();
 			if (attrSegs != null) {
 				for (int a = 0; a < attrSegs.size(); a++) {
-					MemorySegment seg = attrSegs.get(a);
-					if (seg == null || seg.equals(MemorySegment.NULL) || seg.byteSize() == 0)
-						continue;
+					OffHeapSlice seg = attrSegs.get(a);
+					OffHeapSlice edgeValidSeg = (rel instanceof org.impulsegraph.storage.csr.RelationSnapshot crs
+							&& a < crs.getValiditySegments().size()) ? crs.getValiditySegments().get(a) : null;
+					OffHeapSlice edgeOffsetsSeg = (rel instanceof org.impulsegraph.storage.csr.RelationSnapshot crs
+							&& a < crs.getOffsetsSegments().size()) ? crs.getOffsetsSegments().get(a) : null;
 					byte actualType = (rel instanceof org.impulsegraph.storage.csr.RelationSnapshot crs)
 							? crs.getAttributeTypeCode(a)
 							: (byte) 0;
-					byte inferredType = (actualType != 0)
-							? actualType
-							: ((nEdges > 0 && seg.byteSize() == (long) nEdges * 8L) ? (byte) 7 : (byte) 6);
-					MemorySegment edgeValidSeg = (rel instanceof org.impulsegraph.storage.csr.RelationSnapshot crs
-							&& a < crs.getValiditySegments().size()) ? crs.getValiditySegments().get(a) : null;
-					MemorySegment edgeOffsetsSeg = (rel instanceof org.impulsegraph.storage.csr.RelationSnapshot crs
-							&& a < crs.getOffsetsSegments().size()) ? crs.getOffsetsSegments().get(a) : null;
-					boolean edgeNullable = (inferredType & 0x80) != 0
-							|| (edgeValidSeg != null && !edgeValidSeg.equals(MemorySegment.NULL));
-					offHeapEdgeAttrs.put(a, new ImpulseSnapshotView.OffHeapAttrColumn(inferredType, nEdges,
-							edgeNullable, seg, edgeValidSeg, edgeOffsetsSeg));
+					boolean hasData = seg != null && !seg.isNull() && seg.byteSize() > 0;
+					boolean hasVarOff = ((actualType & 0x7F) == 10 || (actualType & 0x7F) == 11)
+							&& edgeOffsetsSeg != null && !edgeOffsetsSeg.isNull();
+					if (!hasData && !hasVarOff)
+						continue;
+					if (actualType == 0) {
+						throw new IllegalArgumentException(
+								"Missing/unset typeCode for edge attribute relId=" + rid + " attr=" + a);
+					}
+					OffHeapSlice effData = hasData ? seg : OffHeapSlice.NULL;
+					validateAttrBounds(actualType, nEdges, effData, edgeOffsetsSeg, "rel[" + rid + "].attr[" + a + "]");
+					boolean edgeNullable = (actualType & 0x80) != 0 || (edgeValidSeg != null && !edgeValidSeg.isNull());
+					offHeapEdgeAttrs.put(a, new ImpulseSnapshotView.OffHeapAttrColumn(actualType, nEdges, edgeNullable,
+							effData, edgeValidSeg, edgeOffsetsSeg, false));
 				}
 			}
 
@@ -278,8 +282,7 @@ public final class ImpulseSnapshotAdapter {
 		if (bytes < 16L) {
 			throw new IllegalArgumentException("Truncated Permutation index header for " + idx.name() + ": " + bytes);
 		}
-		long count = idx.dataSeg()
-				.get(java.lang.foreign.ValueLayout.JAVA_LONG_UNALIGNED.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN), 0L);
+		long count = idx.dataSeg().getLongLE(0L);
 		if (count < 0 || count > Integer.MAX_VALUE || 16L + count * 4L > bytes) {
 			throw new IllegalArgumentException(
 					"Truncated Permutation index payload for " + idx.name() + ": count=" + count + ", bytes=" + bytes);
@@ -307,11 +310,20 @@ public final class ImpulseSnapshotAdapter {
 		}
 	}
 
-	private static void validateAttrBounds(byte attrType, int count, MemorySegment dataSeg, MemorySegment offSeg,
+	private static void validateAttrBounds(byte attrType, int count, OffHeapSlice dataSeg, OffHeapSlice offSeg,
 			String label) {
 		if (count == 0)
 			return;
 		int baseType = attrType & 0x7F;
+		if (baseType == 12) {
+			long strideUnit = (long) count * 4L;
+			if (dataSeg == null || dataSeg.isNull() || dataSeg.byteSize() < strideUnit
+					|| (dataSeg.byteSize() % strideUnit) != 0L) {
+				throw new IllegalArgumentException("Invalid/truncated f32 embedding segment for " + label + ": bytes="
+						+ (dataSeg != null ? dataSeg.byteSize() : 0L) + ", count=" + count);
+			}
+			return;
+		}
 		long elemBytes = switch (baseType) {
 			case 1 -> 1L;
 			case 2, 5 -> 2L;
@@ -323,8 +335,7 @@ public final class ImpulseSnapshotAdapter {
 			throw new IllegalArgumentException("Truncated attribute segment for " + label + ": need "
 					+ ((long) count * elemBytes) + "B, got " + dataSeg.byteSize() + "B");
 		}
-		if (baseType == 11 && (offSeg == null || offSeg.equals(MemorySegment.NULL)
-				|| offSeg.byteSize() < ((long) count + 1L) * 4L)) {
+		if (baseType == 11 && (offSeg == null || offSeg.isNull() || offSeg.byteSize() < ((long) count + 1L) * 4L)) {
 			throw new IllegalArgumentException("Truncated UTF-8 offsets segment for " + label);
 		}
 	}

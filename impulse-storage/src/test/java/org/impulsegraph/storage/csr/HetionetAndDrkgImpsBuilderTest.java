@@ -7,9 +7,8 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -123,7 +122,7 @@ public class HetionetAndDrkgImpsBuilderTest {
 		}
 
 		// Build GraphSnapshot using Arena
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			Map<String, RelationSnapshot> relSnapshots = new LinkedHashMap<>();
 
 			for (Map.Entry<String, List<long[]>> entry : relationEdges.entrySet()) {
@@ -155,12 +154,13 @@ public class HetionetAndDrkgImpsBuilderTest {
 					colTargets[i] = (int) edges.get(i)[1];
 				}
 
-				RelationSnapshot relSnap = new RelationSnapshot(arena, totalNodes, edgeCount, rowOffsets, colTargets);
+				RelationSnapshot csrSnap = new RelationSnapshot(arena, totalNodes, edgeCount, rowOffsets, colTargets);
 
 				// Compute CSC segments
-				MemorySegment[] cscSegs = DefaultSnapshotBuilder.computeCscSegments(arena, totalNodes, edgeCount,
-						relSnap.getRowOffsetsSegment(), relSnap.getColumnTargetsSegment());
-				relSnap.setCscSegments(cscSegs[0], cscSegs[1]);
+				OffHeapSlice[] cscSegs = DefaultSnapshotBuilder.computeCscSegments(arena, totalNodes, edgeCount,
+						csrSnap.getRowOffsetsSegment(), csrSnap.getColumnTargetsSegment());
+				RelationSnapshot relSnap = new RelationSnapshot(arena, totalNodes, edgeCount,
+						csrSnap.getRowOffsetsSegment(), csrSnap.getColumnTargetsSegment(), cscSegs[0], cscSegs[1]);
 
 				relSnapshots.put(relName, relSnap);
 			}
@@ -301,7 +301,7 @@ public class HetionetAndDrkgImpsBuilderTest {
 		}
 
 		// Build GraphSnapshot using Arena
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			Map<String, RelationSnapshot> relSnapshots = new LinkedHashMap<>();
 
 			int processedRel = 0;
@@ -333,12 +333,13 @@ public class HetionetAndDrkgImpsBuilderTest {
 					colTargets[i] = (int) edges.get(i)[1];
 				}
 
-				RelationSnapshot relSnap = new RelationSnapshot(arena, totalNodes, edgeCount, rowOffsets, colTargets);
+				RelationSnapshot csrSnap = new RelationSnapshot(arena, totalNodes, edgeCount, rowOffsets, colTargets);
 
 				// Compute CSC segments
-				MemorySegment[] cscSegs = DefaultSnapshotBuilder.computeCscSegments(arena, totalNodes, edgeCount,
-						relSnap.getRowOffsetsSegment(), relSnap.getColumnTargetsSegment());
-				relSnap.setCscSegments(cscSegs[0], cscSegs[1]);
+				OffHeapSlice[] cscSegs = DefaultSnapshotBuilder.computeCscSegments(arena, totalNodes, edgeCount,
+						csrSnap.getRowOffsetsSegment(), csrSnap.getColumnTargetsSegment());
+				RelationSnapshot relSnap = new RelationSnapshot(arena, totalNodes, edgeCount,
+						csrSnap.getRowOffsetsSegment(), csrSnap.getColumnTargetsSegment(), cscSegs[0], cscSegs[1]);
 
 				relSnapshots.put(relName, relSnap);
 				processedRel++;

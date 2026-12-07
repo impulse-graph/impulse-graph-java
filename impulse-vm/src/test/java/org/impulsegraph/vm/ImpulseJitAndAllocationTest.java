@@ -105,12 +105,14 @@ class ImpulseJitAndAllocationTest {
 				enc(OP_SET_OP, 0, 0, 2, 0, 1, 0, 0), enc(OP_VEC_INIT, 0, 12, 0, 0, 0, 0, 0),
 				enc(OP_LOAD_CONST, 0, 2, 0, 0, 0, 0, Float.floatToRawIntBits(3.5f)), enc(OP_HALT, 0, 0, 0, 0, 0, 0, 0)};
 
-		MethodHandle mh = ImpulseMethodHandleCompiler.compile(prog, bind);
+		ImpulseMethodHandleCompiler.CompiledProgram compiled = ImpulseMethodHandleCompiler.compileValidated(prog, bind);
+		assertTrue(compiled.isValid());
 		ImpulseWorkspace ws = new ImpulseWorkspace(domCard);
 
 		// C2 warmup (50,000 iterations)
 		for (int i = 0; i < 50_000; i++) {
-			mh.invokeExact(ws);
+			ws.reset();
+			compiled.execute(ws, 10_000L);
 		}
 		assertEquals(3, ws.fRegs[2].cardinality());
 
@@ -124,7 +126,8 @@ class ImpulseJitAndAllocationTest {
 				rec.enable("jdk.ObjectAllocationOutsideTLAB");
 				rec.start();
 				for (int i = 0; i < 10_000; i++) {
-					mh.invokeExact(ws);
+					ws.reset();
+					compiled.execute(ws, 10_000L);
 				}
 				rec.stop();
 				rec.dump(jfrPath);

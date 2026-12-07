@@ -8,9 +8,8 @@ import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -23,9 +22,9 @@ public class StatementApiTest {
 	@Test
 	@DisplayName("Prepared Statement Parameter Binding and Execution")
 	public void testPreparedStatementExecution() {
-		try (Arena arena = Arena.ofShared()) {
-			MemorySegment offsets = TestSegmentHelper.allocateInts(arena, 0, 2, 4, 5, 5);
-			MemorySegment targets = TestSegmentHelper.allocateInts(arena, 1, 2, 2, 3, 3);
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
+			OffHeapSlice offsets = TestSegmentHelper.allocateInts(arena, 0, 2, 4, 5, 5);
+			OffHeapSlice targets = TestSegmentHelper.allocateInts(arena, 1, 2, 2, 3, 3);
 			RelationSnapshot rel = new RelationSnapshot(arena, 4, 5, offsets, targets);
 
 			ImpulseGraphSnapshot snap = new GraphSnapshot(arena, Map.of("knows", rel));

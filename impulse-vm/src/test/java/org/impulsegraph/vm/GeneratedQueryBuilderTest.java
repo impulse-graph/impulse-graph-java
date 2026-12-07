@@ -13,9 +13,8 @@ import org.impulsegraph.api.schema.TypedQueryBuilder;
 import org.impulsegraph.storage.csr.GraphSnapshot;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
 import org.impulsegraph.api.bitset.OffHeapBitSet;
 import java.util.List;
@@ -77,14 +76,14 @@ public class GeneratedQueryBuilderTest {
 
 	@Test
 	public void testStronglyTypedGeneratedQueryExecution() {
-		try (Arena arena = Arena.ofShared()) {
-			MemorySegment u2gOffsets = TestSegmentHelper.allocateInts(arena, 0, 1, 1);
-			MemorySegment u2gTargets = TestSegmentHelper.allocateInts(arena, 10);
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
+			OffHeapSlice u2gOffsets = TestSegmentHelper.allocateInts(arena, 0, 1, 1);
+			OffHeapSlice u2gTargets = TestSegmentHelper.allocateInts(arena, 10);
 			RelationSnapshot u2g = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 2, 1, u2gOffsets,
 					u2gTargets);
 
-			MemorySegment g2rOffsets = TestSegmentHelper.allocateInts(arena, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1);
-			MemorySegment g2rTargets = TestSegmentHelper.allocateInts(arena, 5);
+			OffHeapSlice g2rOffsets = TestSegmentHelper.allocateInts(arena, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1);
+			OffHeapSlice g2rTargets = TestSegmentHelper.allocateInts(arena, 5);
 			RelationSnapshot g2r = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 12, 1, g2rOffsets,
 					g2rTargets);
 
