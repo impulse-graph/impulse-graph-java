@@ -39,7 +39,6 @@ public final class BinarySnapshotLoader {
 		private final List<MemorySegment> attributeSegments;
 		private final List<MemorySegment> validitySegments;
 		private final List<MemorySegment> offsetsSegments;
-		private volatile Map<String, Long> reverseKeyIndex;
 
 		public LoadedDomain(int domainId, String name, byte keyType) {
 			this(domainId, name, keyType, (byte) 0, 0L, 0xFFFF, List.of(), List.of(), List.of(), List.of());
@@ -270,7 +269,8 @@ public final class BinarySnapshotLoader {
 
 		/**
 		 * Resolves dense node ID (0 .. N_d - 1) for the given external business key
-		 * string.
+		 * string without materializing a heap reverse-index cache on the shared
+		 * snapshot.
 		 */
 		public long resolveDenseId(String key) {
 			if (key == null || keyAttrIndex < 0 || keyAttrIndex >= attributes.size()) {
@@ -281,23 +281,12 @@ public final class BinarySnapshotLoader {
 						() -> "Invalid domain nodeCount for reverse key lookup: " + nodeCount);
 				throw new IllegalArgumentException("Invalid domain nodeCount for reverse key lookup: " + nodeCount);
 			}
-			Map<String, Long> map = reverseKeyIndex;
-			if (map == null) {
-				synchronized (this) {
-					map = reverseKeyIndex;
-					if (map == null) {
-						map = new HashMap<>();
-						for (long i = 0; i < nodeCount; i++) {
-							String k = resolveKey(i);
-							if (k != null) {
-								map.put(k, i);
-							}
-						}
-						reverseKeyIndex = map;
-					}
+			for (long i = 0; i < nodeCount; i++) {
+				if (key.equals(resolveKey(i))) {
+					return i;
 				}
 			}
-			return map.getOrDefault(key, -1L);
+			return -1L;
 		}
 	}
 
@@ -708,21 +697,39 @@ public final class BinarySnapshotLoader {
 
 	public static LoadedSnapshot loadFromManifest(Path manifestPath, Arena arena) throws IOException {
 		org.impulsegraph.api.schema.GraphManifest manifest = ManifestYamlParser.parse(manifestPath);
-		Path basePath = manifestPath.getParent();
-		if (basePath == null)
-			basePath = Path.of("");
+		Path basePath = manifestPath.toAbsolutePath().normalize().getParent();
+		if (basePath == null) {
+			basePath = Path.of("").toAbsolutePath().normalize();
+		}
 
-		Map<String, LoadedSnapshot> tablespaceSnapshots = new java.util.HashMap<>();
-		Map<String, org.impulsegraph.storage.csr.RelationSnapshot> combinedRelations = new java.util.HashMap<>();
-		Map<String, String> combinedMetadata = new java.util.HashMap<>();
+		Map<String, LoadedSnapshot> tablespaceSnapshots = new LinkedHashMap<>();
+		Map<String, org.impulsegraph.storage.csr.RelationSnapshot> combinedRelations = new LinkedHashMap<>();
+		Map<Integer, LoadedDomain> combinedDomainsById = new LinkedHashMap<>();
+		Map<String, LoadedDomain> combinedDomainsByName = new LinkedHashMap<>();
+		Map<Integer, LoadedRelation> combinedRelationsById = new LinkedHashMap<>();
+		Map<String, String> combinedMetadata = new LinkedHashMap<>();
+		short maxVersion = 9;
 
 		for (Map.Entry<String, org.impulsegraph.api.schema.GraphManifest.TablespaceDef> entry : manifest.tablespaces()
 				.entrySet()) {
 			String tsName = entry.getKey();
-			Path tsPath = basePath.resolve(entry.getValue().file());
+			Path tsPath = basePath.resolve(entry.getValue().file()).normalize();
+			if (!tsPath.startsWith(basePath)) {
+				throw new SecurityException(
+						"Manifest tablespace path escapes manifest directory: " + entry.getValue().file());
+			}
 			boolean forceReadOnly = "read-only".equalsIgnoreCase(entry.getValue().mode());
 			LoadedSnapshot ls = loadSnapshot(tsPath, arena, false, forceReadOnly);
 			tablespaceSnapshots.put(tsName, ls);
+			if (ls.version() > maxVersion) {
+				maxVersion = ls.version();
+			}
+			combinedDomainsById.putAll(ls.domainsById());
+			combinedDomainsByName.putAll(ls.domainsByName());
+			combinedRelationsById.putAll(ls.relationsById());
+			if (ls instanceof DefaultLoadedSnapshot dls && dls.metadata != null) {
+				combinedMetadata.putAll(dls.metadata);
+			}
 		}
 
 		for (Map.Entry<String, org.impulsegraph.api.schema.GraphManifest.RelationDef> relEntry : manifest.relations()
@@ -730,18 +737,23 @@ public final class BinarySnapshotLoader {
 			String logicalName = relEntry.getKey();
 			String tsName = relEntry.getValue().tablespace();
 			LoadedSnapshot tsSnap = tablespaceSnapshots.get(tsName);
-			if (tsSnap != null) {
-				org.impulsegraph.api.RelationSnapshot rs = tsSnap.graph().getRelationSnapshot(logicalName);
-				if (rs instanceof org.impulsegraph.storage.csr.RelationSnapshot) {
-					combinedRelations.put(logicalName, (org.impulsegraph.storage.csr.RelationSnapshot) rs);
-				}
+			if (tsSnap == null) {
+				throw new IllegalArgumentException(
+						"Manifest relation '" + logicalName + "' references unknown tablespace '" + tsName + "'");
 			}
+			org.impulsegraph.api.RelationSnapshot rs = tsSnap.graph().getRelationSnapshot(logicalName);
+			if (!(rs instanceof org.impulsegraph.storage.csr.RelationSnapshot concreteRs)) {
+				throw new IllegalArgumentException(
+						"Manifest relation '" + logicalName + "' not found in tablespace '" + tsName + "'");
+			}
+			combinedRelations.put(logicalName, concreteRs);
 		}
 
-		GraphSnapshot unifiedGraph = new GraphSnapshot(arena, combinedRelations, combinedMetadata);
+		GraphSnapshot unifiedGraph = new GraphSnapshot(arena, combinedRelations, combinedMetadata, Map.of(),
+				combinedDomainsByName);
 
-		return new DefaultLoadedSnapshot(SNAPSHOT_MAGIC, (short) 9, unifiedGraph, java.util.Map.of(),
-				java.util.Map.of(), java.util.Map.of(), combinedMetadata);
+		return new DefaultLoadedSnapshot(SNAPSHOT_MAGIC, maxVersion, unifiedGraph, combinedDomainsById,
+				combinedDomainsByName, combinedRelationsById, combinedMetadata);
 	}
 	public static LoadedSnapshot loadSnapshot(Path filePath, Arena arena) throws IOException {
 		return loadSnapshot(filePath, arena, false, false);
@@ -759,12 +771,6 @@ public final class BinarySnapshotLoader {
 		try (FileChannel channel = FileChannel.open(targetPath, StandardOpenOption.READ)) {
 			long size = channel.size();
 			MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, size, arena);
-
-			// Asynchronously prefetch the memory-mapped segment into physical RAM
-			// This invokes MADV_WILLNEED at the OS level, eliminating soft page fault
-			// latency.
-			segment.load();
-
 			return loadSnapshot(segment, arena, verifyChecksum, forceReadOnly);
 		}
 	}
@@ -842,7 +848,13 @@ public final class BinarySnapshotLoader {
 				throw new IllegalArgumentException("snapshot file size (" + segSize + " bytes) is smaller than header");
 			}
 			long requiredFeatures = buf.getLong(22);
-			if ((requiredFeatures & ~7L) != 0L) {
+			if ((requiredFeatures & 0x02L) != 0L) {
+				ImpulseAssert.checkWellFormed(false,
+						() -> "Unsupported required_features bit IMPULSE_GLOBAL_FEAT_CRYPTO_SIGNED (0x02)");
+				throw new IllegalArgumentException(
+						"Unsupported required_features bit IMPULSE_GLOBAL_FEAT_CRYPTO_SIGNED (0x02): signature verification not implemented");
+			}
+			if ((requiredFeatures & ~5L) != 0L) {
 				ImpulseAssert.checkWellFormed(false,
 						() -> "Unsupported required_features bitmask: 0x" + Long.toHexString(requiredFeatures));
 				throw new IllegalArgumentException(
@@ -1203,23 +1215,38 @@ public final class BinarySnapshotLoader {
 					throw new IllegalArgumentException("Duplicate relation ID in catalog: " + relId);
 				}
 				int encUnsigned = Byte.toUnsignedInt(encodingId);
-				if (encUnsigned > 7) {
+				if (encUnsigned != 0 && encUnsigned != 6) {
 					ImpulseAssert.checkWellFormed(false,
-							() -> "Invalid encodingId " + encUnsigned + " for relation " + relId);
-					throw new IllegalArgumentException("Invalid encodingId " + encUnsigned + " for relation " + relId);
-				}
-				if (rawNodeIdWidth != 0 && rawNodeIdWidth != 2 && rawNodeIdWidth != 4 && rawNodeIdWidth != 8) {
-					ImpulseAssert.checkWellFormed(false,
-							() -> "Invalid nodeIdWidth " + rawNodeIdWidth + " for relation " + relId);
+							() -> "Unsupported encodingId " + encUnsigned + " for relation " + relId);
 					throw new IllegalArgumentException(
-							"Invalid nodeIdWidth " + rawNodeIdWidth + " for relation " + relId);
+							"Unsupported encodingId " + encUnsigned + " for relation " + relId);
 				}
-				if (rawEdgeIndexWidth != 0 && rawEdgeIndexWidth != 2 && rawEdgeIndexWidth != 4
-						&& rawEdgeIndexWidth != 8) {
-					ImpulseAssert.checkWellFormed(false,
-							() -> "Invalid edgeIndexWidth " + rawEdgeIndexWidth + " for relation " + relId);
-					throw new IllegalArgumentException(
-							"Invalid edgeIndexWidth " + rawEdgeIndexWidth + " for relation " + relId);
+				if (isV011) {
+					if (rawNodeIdWidth != 2 && rawNodeIdWidth != 4 && rawNodeIdWidth != 8) {
+						ImpulseAssert.checkWellFormed(false,
+								() -> "Invalid nodeIdWidth " + rawNodeIdWidth + " for v0.11 relation " + relId);
+						throw new IllegalArgumentException(
+								"Invalid nodeIdWidth " + rawNodeIdWidth + " for v0.11 relation " + relId);
+					}
+					if (rawEdgeIndexWidth != 4 && rawEdgeIndexWidth != 8) {
+						ImpulseAssert.checkWellFormed(false,
+								() -> "Invalid edgeIndexWidth " + rawEdgeIndexWidth + " for v0.11 relation " + relId);
+						throw new IllegalArgumentException(
+								"Invalid edgeIndexWidth " + rawEdgeIndexWidth + " for v0.11 relation " + relId);
+					}
+				} else {
+					if (rawNodeIdWidth != 0 && rawNodeIdWidth != 2 && rawNodeIdWidth != 4 && rawNodeIdWidth != 8) {
+						ImpulseAssert.checkWellFormed(false,
+								() -> "Invalid nodeIdWidth " + rawNodeIdWidth + " for relation " + relId);
+						throw new IllegalArgumentException(
+								"Invalid nodeIdWidth " + rawNodeIdWidth + " for relation " + relId);
+					}
+					if (rawEdgeIndexWidth != 0 && rawEdgeIndexWidth != 4 && rawEdgeIndexWidth != 8) {
+						ImpulseAssert.checkWellFormed(false,
+								() -> "Invalid edgeIndexWidth " + rawEdgeIndexWidth + " for relation " + relId);
+						throw new IllegalArgumentException(
+								"Invalid edgeIndexWidth " + rawEdgeIndexWidth + " for relation " + relId);
+					}
 				}
 				byte nodeIdWidth = (rawNodeIdWidth == 0) ? (byte) 4 : rawNodeIdWidth;
 				byte edgeIndexWidth = (rawEdgeIndexWidth == 0) ? (byte) 4 : rawEdgeIndexWidth;
@@ -1232,7 +1259,11 @@ public final class BinarySnapshotLoader {
 							+ " references undeclared domain IDs: srcDomId=" + srcDomId + ", tgtDomId=" + tgtDomId);
 				}
 
-				if (nodeCount < 0 || nodeCount > Integer.MAX_VALUE || edgeCount < 0 || edgeCount > Integer.MAX_VALUE) {
+				boolean isUnmaterialized64Bit = (nodeCount > Integer.MAX_VALUE && edgeCount == 0 && nodeIdWidth == 8
+						&& edgeIndexWidth == 8 && csrRowOffOffset == 0 && csrColIdxOffset == 0 && cscRowOffOffset == 0
+						&& cscColIdxOffset == 0 && cooSrcOffset == 0 && cooTgtOffset == 0);
+				if (nodeCount < 0 || (nodeCount > Integer.MAX_VALUE && !isUnmaterialized64Bit) || edgeCount < 0
+						|| edgeCount > Integer.MAX_VALUE) {
 					ImpulseAssert.checkWellFormed(false,
 							() -> "Relation nodeCount or edgeCount out of [0, Integer.MAX_VALUE] for relation " + relId
 									+ ": nodeCount=" + nodeCount + ", edgeCount=" + edgeCount);
@@ -1403,7 +1434,8 @@ public final class BinarySnapshotLoader {
 						: MemorySegment.NULL;
 				MemorySegment cscEdgeIdsSeg = MemorySegment.NULL;
 				if (isV011 && (((secFeatures & 0x400L) != 0L) || cscEdgeIdOffset != 0L)) {
-					if (isVirtualRel || MemorySegment.NULL.equals(cscOffsetsSeg)) {
+					if (isVirtualRel
+							|| (MemorySegment.NULL.equals(cscOffsetsSeg) && MemorySegment.NULL.equals(cscTargetsSeg))) {
 						ImpulseAssert.checkWellFormed(false,
 								() -> "CSC edge_ids present without CSC topology for relation " + relId);
 						throw new IllegalArgumentException(
@@ -1500,15 +1532,17 @@ public final class BinarySnapshotLoader {
 							throw new IllegalArgumentException(
 									"COO relation " + relId + " has edgeCount=" + edgeCount + " with empty domain");
 						}
-						if (ImpulseAssert.isAuditEnabled() || edgeCount <= 100_000) {
+						if (ImpulseAssert.isAuditEnabled()) {
 							for (long e = 0; e < edgeCount; e++) {
 								long s = readUnsignedAt(cooSrcSeg, e, srcNodeIdWidth);
 								long t = readUnsignedAt(cooTgtSeg, e, tgtNodeIdWidth);
-								if (srcBound > 0 && s >= srcBound) {
-									throw new IllegalArgumentException("COO src ID out of bounds: " + s);
+								if (srcBound > 0 && Long.compareUnsigned(s, srcBound) >= 0) {
+									throw new IllegalArgumentException(
+											"COO src ID out of bounds: " + Long.toUnsignedString(s));
 								}
-								if (tgtBound > 0 && t >= tgtBound) {
-									throw new IllegalArgumentException("COO tgt ID out of bounds: " + t);
+								if (tgtBound > 0 && Long.compareUnsigned(t, tgtBound) >= 0) {
+									throw new IllegalArgumentException(
+											"COO tgt ID out of bounds: " + Long.toUnsignedString(t));
 								}
 							}
 						}
@@ -1543,9 +1577,12 @@ public final class BinarySnapshotLoader {
 					}
 				}
 
-				RelationSnapshot relSnap = new RelationSnapshot(arena, Math.toIntExact(nodeCount),
-						Math.toIntExact(edgeCount), offsetsSeg, targetsSeg, cscOffsetsSeg, cscTargetsSeg, attrSegments,
-						validitySegments, srcNodeIdWidth, tgtNodeIdWidth, edgeIndexWidth);
+				int relNodeCountInt = isUnmaterialized64Bit
+						? (int) Math.min(nodeCount, (long) Integer.MAX_VALUE)
+						: Math.toIntExact(nodeCount);
+				RelationSnapshot relSnap = new RelationSnapshot(arena, relNodeCountInt, Math.toIntExact(edgeCount),
+						offsetsSeg, targetsSeg, cscOffsetsSeg, cscTargetsSeg, attrSegments, validitySegments,
+						srcNodeIdWidth, tgtNodeIdWidth, edgeIndexWidth);
 				relSnap.setCatalogMetadata(relId, srcDomId, tgtDomId, encodingId, secFeatures, virtualComponentIds);
 				if (!MemorySegment.NULL.equals(cscEdgeIdsSeg)) {
 					relSnap.setCscEdgeIdsSegment(cscEdgeIdsSeg);
@@ -1678,6 +1715,9 @@ public final class BinarySnapshotLoader {
 			}
 
 			Map<String, String> metadata = parseMetadataFooter(segment, segSize);
+			if (verifyChecksum) {
+				verifySnapshotPayloadChecksum(segment, segSize, metadata);
+			}
 			for (LoadedDomain dom : domainsById.values()) {
 				metadata.put("domain." + dom.name() + ".id", String.valueOf(dom.domainId()));
 				metadata.put("domain." + dom.domainId() + ".name", dom.name());
@@ -1834,6 +1874,9 @@ public final class BinarySnapshotLoader {
 			}
 
 			Map<String, String> metadata = parseMetadataFooter(segment, segSize);
+			if (verifyChecksum) {
+				verifySnapshotPayloadChecksum(segment, segSize, metadata);
+			}
 			for (LoadedDomain dom : domainsById.values()) {
 				metadata.put("domain." + dom.name() + ".id", String.valueOf(dom.domainId()));
 				metadata.put("domain." + dom.domainId() + ".name", dom.name());
@@ -1947,7 +1990,7 @@ public final class BinarySnapshotLoader {
 					throw new IllegalArgumentException(
 							context + " offsets[rowCount] (" + lastOff + ") exceeds dataBytes (" + dataBytes + ")");
 				}
-				if (ImpulseAssert.isAuditEnabled() || rowCount <= 100_000) {
+				if (ImpulseAssert.isAuditEnabled()) {
 					long prev = firstOff;
 					for (long r = 1; r <= rowCount; r++) {
 						long curr = Integer.toUnsignedLong(offsSeg.get(leInt, r * 4L));
@@ -2241,15 +2284,15 @@ public final class BinarySnapshotLoader {
 				&& offsetsSeg.byteSize() == cooSrcBytes && offsetsSeg.byteSize() != reqOffsetsBytes;
 
 		if (isRawCoo) {
-			if (ImpulseAssert.isAuditEnabled() || edgeCount <= 100_000) {
+			if (ImpulseAssert.isAuditEnabled()) {
 				for (long e = 0; e < edgeCount; e++) {
 					long src = readUnsignedAt(offsetsSeg, e, tgtWidth);
-					if (src < 0 || (nodeCount > 0 && src >= nodeCount)) {
+					if (nodeCount > 0 && Long.compareUnsigned(src, nodeCount) >= 0) {
 						long badE = e;
 						ImpulseAssert.checkWellFormed(false, () -> "COO source dense ID out of bounds at e=" + badE
-								+ ": " + src + " (nodeCount=" + nodeCount + ")");
-						throw new IllegalArgumentException("COO source dense ID out of bounds at e=" + badE + ": " + src
-								+ " (nodeCount=" + nodeCount + ")");
+								+ ": " + Long.toUnsignedString(src) + " (nodeCount=" + nodeCount + ")");
+						throw new IllegalArgumentException("COO source dense ID out of bounds at e=" + badE + ": "
+								+ Long.toUnsignedString(src) + " (nodeCount=" + nodeCount + ")");
 					}
 				}
 			}
@@ -2273,11 +2316,11 @@ public final class BinarySnapshotLoader {
 				throw new IllegalArgumentException("CSR row_offsets[nodeCount] (" + lastOff + ") != edgeCount ("
 						+ edgeCount + ") for relation " + relId);
 			}
-			if (ImpulseAssert.isAuditEnabled() || nodeCount <= 100_000) {
+			if (ImpulseAssert.isAuditEnabled()) {
 				long prev = firstOff;
 				for (long u = 1; u <= nodeCount; u++) {
 					long curr = readUnsignedAt(offsetsSeg, u, offWidth);
-					if (curr < prev || curr > edgeCount) {
+					if (Long.compareUnsigned(curr, prev) < 0 || Long.compareUnsigned(curr, edgeCount) > 0) {
 						long badU = u;
 						long badPrev = prev;
 						ImpulseAssert.checkWellFormed(false, () -> "Non-monotonic CSR row_offsets at u=" + badU + " ("
@@ -2306,18 +2349,20 @@ public final class BinarySnapshotLoader {
 				throw new IllegalArgumentException("CSR col_idx targets segment undersized for relation " + relId
 						+ ": actual=" + targetsSeg.byteSize() + ", expected=" + reqTargetsBytes);
 			}
-			if (ImpulseAssert.isAuditEnabled() || flatFwdSlots <= 100_000) {
+			if (ImpulseAssert.isAuditEnabled()) {
 				for (long e = 0; e < flatFwdSlots; e++) {
 					long tgt = readUnsignedAt(targetsSeg, e, tgtWidth);
 					if (flatForward && tgt == sentinel) {
 						continue;
 					}
-					if (tgt < 0 || (tgtDomainNodeCount > 0 && tgt >= tgtDomainNodeCount)) {
+					if (tgtDomainNodeCount > 0 && Long.compareUnsigned(tgt, tgtDomainNodeCount) >= 0) {
 						long badE = e;
-						ImpulseAssert.checkWellFormed(false, () -> "CSR target dense ID out of bounds at e=" + badE
-								+ ": " + tgt + " (tgtDomainNodeCount=" + tgtDomainNodeCount + ")");
-						throw new IllegalArgumentException("CSR target dense ID out of bounds at e=" + badE + ": " + tgt
-								+ " (tgtDomainNodeCount=" + tgtDomainNodeCount + ")");
+						ImpulseAssert.checkWellFormed(false,
+								() -> "CSR target dense ID out of bounds at e=" + badE + ": "
+										+ Long.toUnsignedString(tgt) + " (tgtDomainNodeCount=" + tgtDomainNodeCount
+										+ ")");
+						throw new IllegalArgumentException("CSR target dense ID out of bounds at e=" + badE + ": "
+								+ Long.toUnsignedString(tgt) + " (tgtDomainNodeCount=" + tgtDomainNodeCount + ")");
 					}
 				}
 			}
@@ -2325,7 +2370,7 @@ public final class BinarySnapshotLoader {
 
 		if (!MemorySegment.NULL.equals(cscOffsetsSeg)) {
 			long segmentNodes = Math.max(0L, (cscOffsetsSeg.byteSize() / (long) offWidth) - 1L);
-			long effectiveTgt = (tgtDomainNodeCount > 0) ? Math.max(tgtDomainNodeCount, segmentNodes) : segmentNodes;
+			long effectiveTgt = (tgtDomainNodeCount > 0) ? tgtDomainNodeCount : segmentNodes;
 			long reqCscOffsetsBytes = checkedMultiply(checkedAdd(effectiveTgt, 1L, "CSC effectiveTgt+1"), offWidth,
 					"CSC reqCscOffsetsBytes");
 			if (cscOffsetsSeg.byteSize() < reqCscOffsetsBytes) {
@@ -2348,11 +2393,11 @@ public final class BinarySnapshotLoader {
 				throw new IllegalArgumentException("Invalid CSC row_offsets bounds for relation " + relId + ": first="
 						+ firstCsc + ", last=" + lastCsc + ", edgeCount=" + edgeCount);
 			}
-			if (ImpulseAssert.isAuditEnabled() || effectiveTgt <= 100_000) {
+			if (ImpulseAssert.isAuditEnabled()) {
 				long prev = firstCsc;
 				for (long v = 1; v <= effectiveTgt; v++) {
 					long curr = readUnsignedAt(cscOffsetsSeg, v, offWidth);
-					if (curr < prev || curr > edgeCount) {
+					if (Long.compareUnsigned(curr, prev) < 0 || Long.compareUnsigned(curr, edgeCount) > 0) {
 						long badV = v;
 						long badPrev = prev;
 						ImpulseAssert.checkWellFormed(false, () -> "Non-monotonic CSC row_offsets at v=" + badV + " ("
@@ -2374,18 +2419,18 @@ public final class BinarySnapshotLoader {
 				throw new IllegalArgumentException("CSC targets segment undersized for relation " + relId + ": actual="
 						+ cscTargetsSeg.byteSize() + ", expected=" + reqCscTargetsBytes);
 			}
-			if (ImpulseAssert.isAuditEnabled() || flatRevSlots <= 100_000) {
+			if (ImpulseAssert.isAuditEnabled()) {
 				for (long e = 0; e < flatRevSlots; e++) {
 					long src = readUnsignedAt(cscTargetsSeg, e, srcWidth);
 					if (flatReverse && src == srcSentinel) {
 						continue;
 					}
-					if (src < 0 || (nodeCount > 0 && src >= nodeCount)) {
+					if (nodeCount > 0 && Long.compareUnsigned(src, nodeCount) >= 0) {
 						long badE = e;
 						ImpulseAssert.checkWellFormed(false, () -> "CSC source dense ID out of bounds at e=" + badE
-								+ ": " + src + " (nodeCount=" + nodeCount + ")");
-						throw new IllegalArgumentException("CSC source dense ID out of bounds at e=" + badE + ": " + src
-								+ " (nodeCount=" + nodeCount + ")");
+								+ ": " + Long.toUnsignedString(src) + " (nodeCount=" + nodeCount + ")");
+						throw new IllegalArgumentException("CSC source dense ID out of bounds at e=" + badE + ": "
+								+ Long.toUnsignedString(src) + " (nodeCount=" + nodeCount + ")");
 					}
 				}
 			}
@@ -2400,6 +2445,55 @@ public final class BinarySnapshotLoader {
 			default -> Integer.toUnsignedLong(
 					seg.get(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), index * 4L));
 		};
+	}
+
+	private static void verifySnapshotPayloadChecksum(MemorySegment segment, long segSize,
+			Map<String, String> metadata) {
+		String expectedHex = metadata.get("impulse.sha256");
+		if (expectedHex == null) {
+			expectedHex = metadata.get("sha256");
+		}
+		if (expectedHex == null || expectedHex.isEmpty()) {
+			return;
+		}
+		long payloadEnd = segSize;
+		if (segSize >= 16) {
+			long trailerPos = segSize - 16;
+			int magic = segment.get(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), trailerPos + 12);
+			if (magic == SNAPSHOT_MAGIC) {
+				long footerLen = segment.get(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN),
+						trailerPos);
+				if (footerLen >= 20L && footerLen <= segSize) {
+					payloadEnd = segSize - footerLen;
+				}
+			}
+		}
+		try {
+			java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+			byte[] chunk = new byte[65536];
+			long off = 0L;
+			while (off < payloadEnd) {
+				int len = (int) Math.min(chunk.length, payloadEnd - off);
+				MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, off, chunk, 0, len);
+				md.update(chunk, 0, len);
+				off += len;
+			}
+			byte[] digest = md.digest();
+			StringBuilder hex = new StringBuilder(digest.length * 2);
+			for (byte b : digest) {
+				hex.append(String.format("%02x", b & 0xFF));
+			}
+			if (!hex.toString().equalsIgnoreCase(expectedHex.trim())) {
+				String actual = hex.toString();
+				String exp = expectedHex.trim();
+				ImpulseAssert.checkWellFormed(false,
+						() -> "Snapshot SHA-256 checksum mismatch: expected=" + exp + ", actual=" + actual);
+				throw new IllegalArgumentException(
+						"Snapshot SHA-256 checksum mismatch: expected=" + exp + ", actual=" + actual);
+			}
+		} catch (java.security.NoSuchAlgorithmException e) {
+			throw new IllegalStateException("SHA-256 MessageDigest unavailable", e);
+		}
 	}
 
 	private static String capitalize(String s) {

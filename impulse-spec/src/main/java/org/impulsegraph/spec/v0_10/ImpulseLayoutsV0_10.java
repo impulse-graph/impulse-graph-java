@@ -1,9 +1,5 @@
-// Generated from impulse-graph-spec v0.10.0 specification.
+// Pure constant layout specification for impulse-graph-spec v0.10.0 (zero FFM dependencies).
 package org.impulsegraph.spec.v0_10;
-
-import java.lang.foreign.MemoryLayout;
-import java.lang.foreign.ValueLayout;
-import java.lang.foreign.StructLayout;
 
 public final class ImpulseLayoutsV0_10 {
 	private ImpulseLayoutsV0_10() {
@@ -16,86 +12,60 @@ public final class ImpulseLayoutsV0_10 {
 	public static final short SPEC_VERSION_PACKED = 10;
 	public static final int HEADER_BASELINE_OFFSET = 4096;
 
-	// Section 1 Fixed 4KB Baseline Snapshot Header (Spec v0.10.0)
-	public static final StructLayout IMPULSE_SNAPSHOT_HEADER_V0_10_T_LAYOUT = MemoryLayout
-			.structLayout(ValueLayout.JAVA_INT_UNALIGNED.withName("magic"),
-					ValueLayout.JAVA_SHORT_UNALIGNED.withName("version"),
-					ValueLayout.JAVA_INT_UNALIGNED.withName("data_offset"),
-					ValueLayout.JAVA_SHORT_UNALIGNED.withName("domain_count"),
-					ValueLayout.JAVA_SHORT_UNALIGNED.withName("relation_count"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("timestamp_ms"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("required_features"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("footer_directory_offset"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("footer_directory_bytes"),
-					MemoryLayout.sequenceLayout(16, ValueLayout.JAVA_BYTE).withName("snapshot_uuid"),
-					ValueLayout.JAVA_SHORT_UNALIGNED.withName("header_checksum"),
-					ValueLayout.JAVA_SHORT_UNALIGNED.withName("index_count"),
-					MemoryLayout.sequenceLayout(4030, ValueLayout.JAVA_BYTE).withName("header_padding"))
-			.withName("impulse_snapshot_header_v0_10_t");
+	// Struct byte sizes
+	public static final int HEADER_BYTES = 4096;
+	public static final int DOMAIN_ENTRY_BYTES = 32;
+	public static final int RELATION_ENTRY_BYTES = 128;
+	public static final int ATTR_DESCRIPTOR_BYTES = 44;
+	public static final int INDEX_ENTRY_BYTES = 64;
+	public static final int FOOTER_TRAILER_BYTES = 16;
 
-	// Section 2.2 Domain Catalog Entry (32 Bytes)
-	public static final StructLayout IMPULSE_DOMAIN_CATALOG_ENTRY_V0_10_T_LAYOUT = MemoryLayout
-			.structLayout(ValueLayout.JAVA_SHORT_UNALIGNED.withName("domain_id"),
-					ValueLayout.JAVA_BYTE.withName("key_type"), ValueLayout.JAVA_BYTE.withName("reserved1"),
-					ValueLayout.JAVA_INT_UNALIGNED.withName("name_offset"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("node_count"),
-					ValueLayout.JAVA_SHORT_UNALIGNED.withName("attr_count"),
-					ValueLayout.JAVA_SHORT_UNALIGNED.withName("key_attr_index"),
-					MemoryLayout.sequenceLayout(12, ValueLayout.JAVA_BYTE).withName("reserved2"))
-			.withName("impulse_domain_catalog_entry_v0_10_t");
+	// Section 1 Fixed 4KB Baseline Snapshot Header (v0.10.0) offsets
+	public static final int HDR_OFF_MAGIC = 0;
+	public static final int HDR_OFF_VERSION = 4;
+	public static final int HDR_OFF_DATA_OFFSET = 6;
+	public static final int HDR_OFF_DOMAIN_COUNT = 10;
+	public static final int HDR_OFF_RELATION_COUNT = 12;
+	public static final int HDR_OFF_TIMESTAMP_MS = 14;
+	public static final int HDR_OFF_REQUIRED_FEATURES = 22;
+	public static final int HDR_OFF_FOOTER_DIR_OFFSET = 30;
+	public static final int HDR_OFF_FOOTER_DIR_BYTES = 38;
+	public static final int HDR_OFF_SNAPSHOT_UUID = 46;
+	public static final int HDR_OFF_HEADER_CHECKSUM = 62;
+	public static final int HDR_OFF_INDEX_COUNT = 64;
+	public static final int HDR_OFF_HEADER_PADDING = 66;
 
-	// Section 2.3 Relation Directory Entry (128 Bytes)
-	public static final StructLayout IMPULSE_RELATION_DIRECTORY_ENTRY_V0_10_T_LAYOUT = MemoryLayout
-			.structLayout(ValueLayout.JAVA_SHORT_UNALIGNED.withName("relation_id"),
-					ValueLayout.JAVA_SHORT_UNALIGNED.withName("src_domain_id"),
-					ValueLayout.JAVA_SHORT_UNALIGNED.withName("tgt_domain_id"),
-					ValueLayout.JAVA_BYTE.withName("encoding_id"), ValueLayout.JAVA_BYTE.withName("node_id_width"),
-					ValueLayout.JAVA_BYTE.withName("edge_index_width"),
-					MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_BYTE).withName("reserved1"),
-					ValueLayout.JAVA_INT_UNALIGNED.withName("name_offset"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("node_count"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("edge_count"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("section_features"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("csr_row_off_offset"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("csr_row_off_bytes"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("csr_col_idx_offset"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("csr_col_idx_bytes"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("csc_row_off_offset"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("csc_row_off_bytes"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("csc_col_idx_offset"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("csc_col_idx_bytes"),
-					ValueLayout.JAVA_SHORT_UNALIGNED.withName("attr_count"),
-					MemoryLayout.sequenceLayout(22, ValueLayout.JAVA_BYTE).withName("reserved2"))
-			.withName("impulse_relation_directory_entry_v0_10_t");
+	// Section 2.2 Domain Catalog Entry (32B) offsets
+	public static final int DOM_OFF_DOMAIN_ID = 0;
+	public static final int DOM_OFF_KEY_TYPE = 2;
+	public static final int DOM_OFF_RESERVED1 = 3;
+	public static final int DOM_OFF_NAME_OFFSET = 4;
+	public static final int DOM_OFF_NODE_COUNT = 8;
+	public static final int DOM_OFF_ATTR_COUNT = 16;
+	public static final int DOM_OFF_KEY_ATTR_INDEX = 18;
+	public static final int DOM_OFF_RESERVED2 = 20;
 
-	// Section 2.4 Attribute Descriptor Entry (44 Bytes)
-	public static final StructLayout IMPULSE_ATTRIBUTE_DESCRIPTOR_V0_10_T_LAYOUT = MemoryLayout
-			.structLayout(ValueLayout.JAVA_INT_UNALIGNED.withName("name_offset"),
-					ValueLayout.JAVA_BYTE.withName("type_code"), ValueLayout.JAVA_BYTE.withName("reserved1"),
-					ValueLayout.JAVA_SHORT_UNALIGNED.withName("reserved2"),
-					ValueLayout.JAVA_INT_UNALIGNED.withName("dimension"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("data_offset"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("data_bytes"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("offsets_offset"),
-					ValueLayout.JAVA_LONG_UNALIGNED.withName("offsets_bytes"))
-			.withName("impulse_attribute_descriptor_v0_10_t");
+	// Section 2.4 Attribute Descriptor Entry (44B) offsets
+	public static final int ATTR_OFF_NAME_OFFSET = 0;
+	public static final int ATTR_OFF_TYPE_CODE = 4;
+	public static final int ATTR_OFF_RESERVED1 = 5;
+	public static final int ATTR_OFF_RESERVED2 = 6;
+	public static final int ATTR_OFF_DIMENSION = 8;
+	public static final int ATTR_OFF_DATA_OFFSET = 12;
+	public static final int ATTR_OFF_DATA_BYTES = 20;
+	public static final int ATTR_OFF_OFFSETS_OFFSET = 28;
+	public static final int ATTR_OFF_OFFSETS_BYTES = 36;
 
-	// Section 2.6 Secondary Index Directory Entry (Fixed 64 Bytes POD)
-	public static final StructLayout IMPULSE_INDEX_DIRECTORY_ENTRY_V0_10_T_LAYOUT = MemoryLayout.structLayout(
-			ValueLayout.JAVA_INT_UNALIGNED.withName("index_id"), ValueLayout.JAVA_SHORT_UNALIGNED.withName("domain_id"),
-			ValueLayout.JAVA_SHORT_UNALIGNED.withName("relation_id"),
-			ValueLayout.JAVA_SHORT_UNALIGNED.withName("attribute_index"), ValueLayout.JAVA_BYTE.withName("index_type"),
-			ValueLayout.JAVA_BYTE.withName("reserved1"), ValueLayout.JAVA_INT_UNALIGNED.withName("name_offset"),
-			ValueLayout.JAVA_LONG_UNALIGNED.withName("data_offset"),
-			ValueLayout.JAVA_LONG_UNALIGNED.withName("data_bytes"),
-			ValueLayout.JAVA_LONG_UNALIGNED.withName("payload_feature_mask"),
-			MemoryLayout.sequenceLayout(24, ValueLayout.JAVA_BYTE).withName("reserved_padding"))
-			.withName("impulse_index_directory_entry_v0_10_t");
-
-	// 16-Byte Footer Trailer at EOF
-	public static final StructLayout IMPULSE_FOOTER_TRAILER_V0_10_T_LAYOUT = MemoryLayout
-			.structLayout(ValueLayout.JAVA_LONG_UNALIGNED.withName("footer_length"),
-					ValueLayout.JAVA_INT_UNALIGNED.withName("spec_version"),
-					ValueLayout.JAVA_INT_UNALIGNED.withName("footer_magic"))
-			.withName("impulse_footer_trailer_v0_10_t");
+	// Section 2.6 Index Directory Entry (64B) offsets
+	public static final int IDX_OFF_INDEX_ID = 0;
+	public static final int IDX_OFF_DOMAIN_ID = 4;
+	public static final int IDX_OFF_RELATION_ID = 6;
+	public static final int IDX_OFF_ATTRIBUTE_INDEX = 8;
+	public static final int IDX_OFF_INDEX_TYPE = 10;
+	public static final int IDX_OFF_RESERVED1 = 11;
+	public static final int IDX_OFF_NAME_OFFSET = 12;
+	public static final int IDX_OFF_DATA_OFFSET = 16;
+	public static final int IDX_OFF_DATA_BYTES = 24;
+	public static final int IDX_OFF_PAYLOAD_FEATURE_MASK = 32;
+	public static final int IDX_OFF_RESERVED_PADDING = 40;
 }

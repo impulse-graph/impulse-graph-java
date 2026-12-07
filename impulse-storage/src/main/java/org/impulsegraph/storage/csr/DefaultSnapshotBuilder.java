@@ -467,8 +467,8 @@ public final class DefaultSnapshotBuilder {
 				buf.putInt(Integer.parseInt(k));
 			}
 			withDomainAttribute(domainId, name, (byte) 0x03, 1, buf.array(), null, null);
-		} else if (keyType == 0x0C) { // UUID128
-			ByteBuffer buf = ByteBuffer.allocate(keys.size() * 16).order(ByteOrder.LITTLE_ENDIAN);
+		} else if (keyType == 0x0C) { // UUID128 (RFC 4122 network byte order = BIG_ENDIAN)
+			ByteBuffer buf = ByteBuffer.allocate(keys.size() * 16).order(ByteOrder.BIG_ENDIAN);
 			for (String k : keys) {
 				UUID u = UUID.fromString(k);
 				buf.putLong(u.getMostSignificantBits());
@@ -543,50 +543,89 @@ public final class DefaultSnapshotBuilder {
 
 	public static MemorySegment[] computeCscSegmentsWithEdgeIds(Arena arena, int nodeCount, int edgeCount,
 			MemorySegment csrRowOffsets, MemorySegment csrColumnTargets) {
-		if (nodeCount <= 0 || csrRowOffsets == null || csrRowOffsets.equals(MemorySegment.NULL)
+		return computeCscSegmentsWithEdgeIds(arena, nodeCount, nodeCount, edgeCount, (byte) 4, (byte) 4, (byte) 4,
+				csrRowOffsets, csrColumnTargets);
+	}
+
+	public static MemorySegment[] computeCscSegmentsWithEdgeIds(Arena arena, int srcNodeCount, int tgtNodeCount,
+			int edgeCount, byte srcIdWidth, byte tgtIdWidth, byte edgeIdxWidth, MemorySegment csrRowOffsets,
+			MemorySegment csrColumnTargets) {
+		if (srcNodeCount <= 0 || tgtNodeCount <= 0 || csrRowOffsets == null || csrRowOffsets.equals(MemorySegment.NULL)
 				|| csrColumnTargets == null || csrColumnTargets.equals(MemorySegment.NULL)) {
 			return new MemorySegment[]{MemorySegment.NULL, MemorySegment.NULL, MemorySegment.NULL};
 		}
 
-		int numEdges = (int) (csrColumnTargets.byteSize() / 4);
-		MemorySegment cscRowOffSeg = arena.allocate((long) (nodeCount + 1) * 4);
-		MemorySegment cscColIdxSeg = arena.allocate((long) numEdges * 4);
-		MemorySegment cscEdgeIdSeg = arena.allocate((long) numEdges * 4);
+		int srcW = (srcIdWidth == 2) ? 2 : (srcIdWidth == 8 ? 8 : 4);
+		int tgtW = (tgtIdWidth == 2) ? 2 : (tgtIdWidth == 8 ? 8 : 4);
+		int offW = (edgeIdxWidth == 8) ? 8 : 4;
+		int maxEdgesBySeg = (int) Math.min(Integer.MAX_VALUE, csrColumnTargets.byteSize() / tgtW);
+		int numEdges = (edgeCount >= 0 && edgeCount <= maxEdgesBySeg) ? edgeCount : maxEdgesBySeg;
 
-		int[] inDegrees = new int[nodeCount];
+		MemorySegment cscRowOffSeg = arena.allocate((long) (tgtNodeCount + 1) * offW, 8);
+		MemorySegment cscColIdxSeg = arena.allocate(Math.max(1L, (long) numEdges * srcW), 8);
+		MemorySegment cscEdgeIdSeg = arena.allocate(Math.max(1L, (long) numEdges * offW), 8);
+		if (numEdges == 0) {
+			cscColIdxSeg = cscColIdxSeg.asSlice(0, 0);
+			cscEdgeIdSeg = cscEdgeIdSeg.asSlice(0, 0);
+		}
+
+		int[] inDegrees = new int[tgtNodeCount];
 		for (int i = 0; i < numEdges; i++) {
-			int target = csrColumnTargets.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, i);
-			if (target >= 0 && target < nodeCount) {
-				inDegrees[target]++;
+			long target = readUnsignedLE(csrColumnTargets, i, tgtW);
+			if (target >= 0 && target < tgtNodeCount) {
+				inDegrees[(int) target]++;
 			}
 		}
 
-		int accum = 0;
-		for (int n = 0; n < nodeCount; n++) {
-			cscRowOffSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, n, accum);
+		long accum = 0L;
+		for (int n = 0; n < tgtNodeCount; n++) {
+			writeUnsignedLE(cscRowOffSeg, n, offW, accum);
 			accum += inDegrees[n];
 		}
-		cscRowOffSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, nodeCount, accum);
+		writeUnsignedLE(cscRowOffSeg, tgtNodeCount, offW, accum);
 
-		int[] currentOffsets = new int[nodeCount];
-		for (int n = 0; n < nodeCount; n++) {
-			currentOffsets[n] = cscRowOffSeg.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, n);
+		long[] currentOffsets = new long[tgtNodeCount];
+		for (int n = 0; n < tgtNodeCount; n++) {
+			currentOffsets[n] = readUnsignedLE(cscRowOffSeg, n, offW);
 		}
 
-		for (int u = 0; u < nodeCount; u++) {
-			int startIdx = csrRowOffsets.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, u);
-			int endIdx = csrRowOffsets.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, u + 1);
-			for (int edgeIdx = startIdx; edgeIdx < endIdx; edgeIdx++) {
-				int v = csrColumnTargets.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, edgeIdx);
-				if (v >= 0 && v < nodeCount) {
-					int insertPos = currentOffsets[v]++;
-					cscColIdxSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, insertPos, u);
-					cscEdgeIdSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, insertPos, edgeIdx);
+		for (int u = 0; u < srcNodeCount; u++) {
+			long startIdx = readUnsignedLE(csrRowOffsets, u, offW);
+			long endIdx = readUnsignedLE(csrRowOffsets, u + 1, offW);
+			if (startIdx < 0 || endIdx < startIdx || endIdx > numEdges) {
+				continue;
+			}
+			for (long edgeIdx = startIdx; edgeIdx < endIdx; edgeIdx++) {
+				long v = readUnsignedLE(csrColumnTargets, edgeIdx, tgtW);
+				if (v >= 0 && v < tgtNodeCount) {
+					long insertPos = currentOffsets[(int) v]++;
+					writeUnsignedLE(cscColIdxSeg, insertPos, srcW, u);
+					writeUnsignedLE(cscEdgeIdSeg, insertPos, offW, edgeIdx);
 				}
 			}
 		}
 
 		return new MemorySegment[]{cscRowOffSeg, cscColIdxSeg, cscEdgeIdSeg};
+	}
+
+	private static long readUnsignedLE(MemorySegment seg, long idx, int width) {
+		return switch (width) {
+			case 2 -> Short.toUnsignedLong(
+					seg.get(ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), idx << 1));
+			case 8 -> seg.get(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), idx << 3);
+			default -> Integer.toUnsignedLong(
+					seg.get(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), idx << 2));
+		};
+	}
+
+	private static void writeUnsignedLE(MemorySegment seg, long idx, int width, long value) {
+		switch (width) {
+			case 2 ->
+				seg.set(ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), idx << 1, (short) value);
+			case 8 -> seg.set(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), idx << 3, value);
+			default ->
+				seg.set(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), idx << 2, (int) value);
+		}
 	}
 
 	public static byte[][] computeCscBytes(int nodeCount, int edgeCount, MemorySegment csrRowOffsets,

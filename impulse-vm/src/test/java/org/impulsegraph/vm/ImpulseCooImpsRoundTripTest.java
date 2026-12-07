@@ -34,12 +34,12 @@ class ImpulseCooImpsRoundTripTest {
 	@Test
 	@DisplayName("v0.11 .imps layout constants match spec (192B relation entry, 32B domain entry)")
 	void testV11LayoutSizes() {
-		assertEquals(4096L, ImpulseLayoutsV0_11.IMPULSE_SNAPSHOT_HEADER_V0_11_T_LAYOUT.byteSize());
-		assertEquals(32L, ImpulseLayoutsV0_11.IMPULSE_DOMAIN_CATALOG_ENTRY_V0_11_T_LAYOUT.byteSize());
-		assertEquals(192L, ImpulseLayoutsV0_11.IMPULSE_RELATION_DIRECTORY_ENTRY_V0_11_T_LAYOUT.byteSize());
-		assertEquals(44L, ImpulseLayoutsV0_11.IMPULSE_ATTRIBUTE_DESCRIPTOR_V0_11_T_LAYOUT.byteSize());
-		assertEquals(64L, ImpulseLayoutsV0_11.IMPULSE_INDEX_DIRECTORY_ENTRY_V0_11_T_LAYOUT.byteSize());
-		assertEquals(16L, ImpulseLayoutsV0_11.IMPULSE_FOOTER_TRAILER_V0_11_T_LAYOUT.byteSize());
+		assertEquals(4096, ImpulseLayoutsV0_11.HEADER_BYTES);
+		assertEquals(32, ImpulseLayoutsV0_11.DOMAIN_ENTRY_BYTES);
+		assertEquals(192, ImpulseLayoutsV0_11.RELATION_ENTRY_BYTES);
+		assertEquals(44, ImpulseLayoutsV0_11.ATTR_DESCRIPTOR_BYTES);
+		assertEquals(64, ImpulseLayoutsV0_11.INDEX_ENTRY_BYTES);
+		assertEquals(16, ImpulseLayoutsV0_11.FOOTER_TRAILER_BYTES);
 	}
 
 	@Test

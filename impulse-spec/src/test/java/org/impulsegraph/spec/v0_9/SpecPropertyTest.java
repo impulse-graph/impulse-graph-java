@@ -8,7 +8,6 @@ import net.jqwik.api.Provide;
 import net.jqwik.api.constraints.IntRange;
 import net.jqwik.api.constraints.LongRange;
 
-import java.lang.foreign.MemoryLayout.PathElement;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
@@ -41,7 +40,6 @@ class SpecPropertyTest {
 
 		assertThat(aligned % 4096L).isZero();
 		assertThat(aligned & 0xFFFL).isZero();
-		// 4KB page alignment strictly satisfies 128-byte alignment (4096 = 32 * 128)
 		assertThat(aligned % 128L).isZero();
 		assertThat(aligned & 0x7FL).isZero();
 		assertThat(aligned).isGreaterThanOrEqualTo(offset);
@@ -61,53 +59,35 @@ class SpecPropertyTest {
 			@ForAll long footerDirBytes, @ForAll("uuidBytes") byte[] uuid, @ForAll short checksum) {
 		ByteBuffer bb = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
 
-		long offMagic = IMPULSE_SNAPSHOT_HEADER_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("magic"));
-		long offVersion = IMPULSE_SNAPSHOT_HEADER_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("version"));
-		long offDataOffset = IMPULSE_SNAPSHOT_HEADER_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("data_offset"));
-		long offDomainCount = IMPULSE_SNAPSHOT_HEADER_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("domain_count"));
-		long offRelationCount = IMPULSE_SNAPSHOT_HEADER_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("relation_count"));
-		long offTimestamp = IMPULSE_SNAPSHOT_HEADER_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("timestamp_ms"));
-		long offReqFeatures = IMPULSE_SNAPSHOT_HEADER_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("required_features"));
-		long offFooterDirOffset = IMPULSE_SNAPSHOT_HEADER_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("footer_directory_offset"));
-		long offFooterDirBytes = IMPULSE_SNAPSHOT_HEADER_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("footer_directory_bytes"));
-		long offUuid = IMPULSE_SNAPSHOT_HEADER_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("snapshot_uuid"));
-		long offChecksum = IMPULSE_SNAPSHOT_HEADER_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("header_checksum"));
-
-		bb.putInt((int) offMagic, magic);
-		bb.putShort((int) offVersion, version);
-		bb.putInt((int) offDataOffset, dataOffset);
-		bb.putShort((int) offDomainCount, domainCount);
-		bb.putShort((int) offRelationCount, relationCount);
-		bb.putLong((int) offTimestamp, timestampMs);
-		bb.putLong((int) offReqFeatures, requiredFeatures);
-		bb.putLong((int) offFooterDirOffset, footerDirOffset);
-		bb.putLong((int) offFooterDirBytes, footerDirBytes);
-		bb.position((int) offUuid);
+		bb.putInt(HDR_OFF_MAGIC, magic);
+		bb.putShort(HDR_OFF_VERSION, version);
+		bb.putInt(HDR_OFF_DATA_OFFSET, dataOffset);
+		bb.putShort(HDR_OFF_DOMAIN_COUNT, domainCount);
+		bb.putShort(HDR_OFF_RELATION_COUNT, relationCount);
+		bb.putLong(HDR_OFF_TIMESTAMP_MS, timestampMs);
+		bb.putLong(HDR_OFF_REQUIRED_FEATURES, requiredFeatures);
+		bb.putLong(HDR_OFF_FOOTER_DIR_OFFSET, footerDirOffset);
+		bb.putLong(HDR_OFF_FOOTER_DIR_BYTES, footerDirBytes);
+		bb.position(HDR_OFF_SNAPSHOT_UUID);
 		bb.put(uuid);
-		bb.putShort((int) offChecksum, checksum);
+		bb.putShort(HDR_OFF_HEADER_CHECKSUM, checksum);
 
-		assertThat(bb.getInt((int) offMagic)).isEqualTo(magic);
-		assertThat(bb.getShort((int) offVersion)).isEqualTo(version);
-		assertThat(bb.getInt((int) offDataOffset)).isEqualTo(dataOffset);
-		assertThat(bb.getShort((int) offDomainCount)).isEqualTo(domainCount);
-		assertThat(bb.getShort((int) offRelationCount)).isEqualTo(relationCount);
-		assertThat(bb.getLong((int) offTimestamp)).isEqualTo(timestampMs);
-		assertThat(bb.getLong((int) offReqFeatures)).isEqualTo(requiredFeatures);
-		assertThat(bb.getLong((int) offFooterDirOffset)).isEqualTo(footerDirOffset);
-		assertThat(bb.getLong((int) offFooterDirBytes)).isEqualTo(footerDirBytes);
+		assertThat(bb.getInt(HDR_OFF_MAGIC)).isEqualTo(magic);
+		assertThat(bb.getShort(HDR_OFF_VERSION)).isEqualTo(version);
+		assertThat(bb.getInt(HDR_OFF_DATA_OFFSET)).isEqualTo(dataOffset);
+		assertThat(bb.getShort(HDR_OFF_DOMAIN_COUNT)).isEqualTo(domainCount);
+		assertThat(bb.getShort(HDR_OFF_RELATION_COUNT)).isEqualTo(relationCount);
+		assertThat(bb.getLong(HDR_OFF_TIMESTAMP_MS)).isEqualTo(timestampMs);
+		assertThat(bb.getLong(HDR_OFF_REQUIRED_FEATURES)).isEqualTo(requiredFeatures);
+		assertThat(bb.getLong(HDR_OFF_FOOTER_DIR_OFFSET)).isEqualTo(footerDirOffset);
+		assertThat(bb.getLong(HDR_OFF_FOOTER_DIR_BYTES)).isEqualTo(footerDirBytes);
 
 		byte[] readUuid = new byte[16];
-		bb.position((int) offUuid);
+		bb.position(HDR_OFF_SNAPSHOT_UUID);
 		bb.get(readUuid);
 		assertThat(readUuid).containsExactly(uuid);
 
-		assertThat(bb.getShort((int) offChecksum)).isEqualTo(checksum);
+		assertThat(bb.getShort(HDR_OFF_HEADER_CHECKSUM)).isEqualTo(checksum);
 	}
 
 	@Property
@@ -115,25 +95,17 @@ class SpecPropertyTest {
 			@ForAll byte keyType, @ForAll byte reserved, @ForAll int nameOffset, @ForAll long nodeCount) {
 		ByteBuffer bb = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
 
-		long offDomainId = IMPULSE_DOMAIN_CATALOG_ENTRY_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("domain_id"));
-		long offKeyType = IMPULSE_DOMAIN_CATALOG_ENTRY_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("key_type"));
-		long offReserved = IMPULSE_DOMAIN_CATALOG_ENTRY_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("reserved"));
-		long offNameOffset = IMPULSE_DOMAIN_CATALOG_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("name_offset"));
-		long offNodeCount = IMPULSE_DOMAIN_CATALOG_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("node_count"));
+		bb.putShort(DOM_OFF_DOMAIN_ID, domainId);
+		bb.put(DOM_OFF_KEY_TYPE, keyType);
+		bb.put(DOM_OFF_RESERVED, reserved);
+		bb.putInt(DOM_OFF_NAME_OFFSET, nameOffset);
+		bb.putLong(DOM_OFF_NODE_COUNT, nodeCount);
 
-		bb.putShort((int) offDomainId, domainId);
-		bb.put((int) offKeyType, keyType);
-		bb.put((int) offReserved, reserved);
-		bb.putInt((int) offNameOffset, nameOffset);
-		bb.putLong((int) offNodeCount, nodeCount);
-
-		assertThat(bb.getShort((int) offDomainId)).isEqualTo(domainId);
-		assertThat(bb.get((int) offKeyType)).isEqualTo(keyType);
-		assertThat(bb.get((int) offReserved)).isEqualTo(reserved);
-		assertThat(bb.getInt((int) offNameOffset)).isEqualTo(nameOffset);
-		assertThat(bb.getLong((int) offNodeCount)).isEqualTo(nodeCount);
+		assertThat(bb.getShort(DOM_OFF_DOMAIN_ID)).isEqualTo(domainId);
+		assertThat(bb.get(DOM_OFF_KEY_TYPE)).isEqualTo(keyType);
+		assertThat(bb.get(DOM_OFF_RESERVED)).isEqualTo(reserved);
+		assertThat(bb.getInt(DOM_OFF_NAME_OFFSET)).isEqualTo(nameOffset);
+		assertThat(bb.getLong(DOM_OFF_NODE_COUNT)).isEqualTo(nodeCount);
 	}
 
 	@Property
@@ -146,84 +118,45 @@ class SpecPropertyTest {
 			@ForAll short attrCount) {
 		ByteBuffer bb = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
 
-		long offRelId = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("relation_id"));
-		long offSrcDomain = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("src_domain_id"));
-		long offTgtDomain = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("tgt_domain_id"));
-		long offEncId = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("encoding_id"));
-		long offNodeWidth = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("node_id_width"));
-		long offEdgeWidth = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("edge_index_width"));
-		long offNameOffset = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("name_offset"));
-		long offNodeCount = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("node_count"));
-		long offEdgeCount = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("edge_count"));
-		long offFeatures = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("section_features"));
-		long offCsrRowOff = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("csr_row_off_offset"));
-		long offCsrRowBytes = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("csr_row_off_bytes"));
-		long offCsrColIdx = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("csr_col_idx_offset"));
-		long offCsrColBytes = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("csr_col_idx_bytes"));
-		long offCscRowOff = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("csc_row_off_offset"));
-		long offCscRowBytes = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("csc_row_off_bytes"));
-		long offCscColIdx = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("csc_col_idx_offset"));
-		long offCscColBytes = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("csc_col_idx_bytes"));
-		long offAttrCount = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("attr_count"));
+		bb.putShort(REL_OFF_RELATION_ID, relationId);
+		bb.putShort(REL_OFF_SRC_DOMAIN_ID, srcDomainId);
+		bb.putShort(REL_OFF_TGT_DOMAIN_ID, tgtDomainId);
+		bb.put(REL_OFF_ENCODING_ID, encodingId);
+		bb.put(REL_OFF_NODE_ID_WIDTH, nodeIdWidth);
+		bb.put(REL_OFF_EDGE_INDEX_WIDTH, edgeIndexWidth);
+		bb.putInt(REL_OFF_NAME_OFFSET, nameOffset);
+		bb.putLong(REL_OFF_NODE_COUNT, nodeCount);
+		bb.putLong(REL_OFF_EDGE_COUNT, edgeCount);
+		bb.putLong(REL_OFF_SECTION_FEATURES, sectionFeatures);
+		bb.putLong(REL_OFF_CSR_ROW_OFF_OFFSET, csrRowOffOffset);
+		bb.putLong(REL_OFF_CSR_ROW_OFF_BYTES, csrRowOffBytes);
+		bb.putLong(REL_OFF_CSR_COL_IDX_OFFSET, csrColIdxOffset);
+		bb.putLong(REL_OFF_CSR_COL_IDX_BYTES, csrColIdxBytes);
+		bb.putLong(REL_OFF_CSC_ROW_OFF_OFFSET, cscRowOffOffset);
+		bb.putLong(REL_OFF_CSC_ROW_OFF_BYTES, cscRowOffBytes);
+		bb.putLong(REL_OFF_CSC_COL_IDX_OFFSET, cscColIdxOffset);
+		bb.putLong(REL_OFF_CSC_COL_IDX_BYTES, cscColIdxBytes);
+		bb.putShort(REL_OFF_ATTR_COUNT, attrCount);
 
-		bb.putShort((int) offRelId, relationId);
-		bb.putShort((int) offSrcDomain, srcDomainId);
-		bb.putShort((int) offTgtDomain, tgtDomainId);
-		bb.put((int) offEncId, encodingId);
-		bb.put((int) offNodeWidth, nodeIdWidth);
-		bb.put((int) offEdgeWidth, edgeIndexWidth);
-		bb.putInt((int) offNameOffset, nameOffset);
-		bb.putLong((int) offNodeCount, nodeCount);
-		bb.putLong((int) offEdgeCount, edgeCount);
-		bb.putLong((int) offFeatures, sectionFeatures);
-		bb.putLong((int) offCsrRowOff, csrRowOffOffset);
-		bb.putLong((int) offCsrRowBytes, csrRowOffBytes);
-		bb.putLong((int) offCsrColIdx, csrColIdxOffset);
-		bb.putLong((int) offCsrColBytes, csrColIdxBytes);
-		bb.putLong((int) offCscRowOff, cscRowOffOffset);
-		bb.putLong((int) offCscRowBytes, cscRowOffBytes);
-		bb.putLong((int) offCscColIdx, cscColIdxOffset);
-		bb.putLong((int) offCscColBytes, cscColIdxBytes);
-		bb.putShort((int) offAttrCount, attrCount);
-
-		assertThat(bb.getShort((int) offRelId)).isEqualTo(relationId);
-		assertThat(bb.getShort((int) offSrcDomain)).isEqualTo(srcDomainId);
-		assertThat(bb.getShort((int) offTgtDomain)).isEqualTo(tgtDomainId);
-		assertThat(bb.get((int) offEncId)).isEqualTo(encodingId);
-		assertThat(bb.get((int) offNodeWidth)).isEqualTo(nodeIdWidth);
-		assertThat(bb.get((int) offEdgeWidth)).isEqualTo(edgeIndexWidth);
-		assertThat(bb.getInt((int) offNameOffset)).isEqualTo(nameOffset);
-		assertThat(bb.getLong((int) offNodeCount)).isEqualTo(nodeCount);
-		assertThat(bb.getLong((int) offEdgeCount)).isEqualTo(edgeCount);
-		assertThat(bb.getLong((int) offFeatures)).isEqualTo(sectionFeatures);
-		assertThat(bb.getLong((int) offCsrRowOff)).isEqualTo(csrRowOffOffset);
-		assertThat(bb.getLong((int) offCsrRowBytes)).isEqualTo(csrRowOffBytes);
-		assertThat(bb.getLong((int) offCsrColIdx)).isEqualTo(csrColIdxOffset);
-		assertThat(bb.getLong((int) offCsrColBytes)).isEqualTo(csrColIdxBytes);
-		assertThat(bb.getLong((int) offCscRowOff)).isEqualTo(cscRowOffOffset);
-		assertThat(bb.getLong((int) offCscRowBytes)).isEqualTo(cscRowOffBytes);
-		assertThat(bb.getLong((int) offCscColIdx)).isEqualTo(cscColIdxOffset);
-		assertThat(bb.getLong((int) offCscColBytes)).isEqualTo(cscColIdxBytes);
-		assertThat(bb.getShort((int) offAttrCount)).isEqualTo(attrCount);
+		assertThat(bb.getShort(REL_OFF_RELATION_ID)).isEqualTo(relationId);
+		assertThat(bb.getShort(REL_OFF_SRC_DOMAIN_ID)).isEqualTo(srcDomainId);
+		assertThat(bb.getShort(REL_OFF_TGT_DOMAIN_ID)).isEqualTo(tgtDomainId);
+		assertThat(bb.get(REL_OFF_ENCODING_ID)).isEqualTo(encodingId);
+		assertThat(bb.get(REL_OFF_NODE_ID_WIDTH)).isEqualTo(nodeIdWidth);
+		assertThat(bb.get(REL_OFF_EDGE_INDEX_WIDTH)).isEqualTo(edgeIndexWidth);
+		assertThat(bb.getInt(REL_OFF_NAME_OFFSET)).isEqualTo(nameOffset);
+		assertThat(bb.getLong(REL_OFF_NODE_COUNT)).isEqualTo(nodeCount);
+		assertThat(bb.getLong(REL_OFF_EDGE_COUNT)).isEqualTo(edgeCount);
+		assertThat(bb.getLong(REL_OFF_SECTION_FEATURES)).isEqualTo(sectionFeatures);
+		assertThat(bb.getLong(REL_OFF_CSR_ROW_OFF_OFFSET)).isEqualTo(csrRowOffOffset);
+		assertThat(bb.getLong(REL_OFF_CSR_ROW_OFF_BYTES)).isEqualTo(csrRowOffBytes);
+		assertThat(bb.getLong(REL_OFF_CSR_COL_IDX_OFFSET)).isEqualTo(csrColIdxOffset);
+		assertThat(bb.getLong(REL_OFF_CSR_COL_IDX_BYTES)).isEqualTo(csrColIdxBytes);
+		assertThat(bb.getLong(REL_OFF_CSC_ROW_OFF_OFFSET)).isEqualTo(cscRowOffOffset);
+		assertThat(bb.getLong(REL_OFF_CSC_ROW_OFF_BYTES)).isEqualTo(cscRowOffBytes);
+		assertThat(bb.getLong(REL_OFF_CSC_COL_IDX_OFFSET)).isEqualTo(cscColIdxOffset);
+		assertThat(bb.getLong(REL_OFF_CSC_COL_IDX_BYTES)).isEqualTo(cscColIdxBytes);
+		assertThat(bb.getShort(REL_OFF_ATTR_COUNT)).isEqualTo(attrCount);
 	}
 
 	@Property
@@ -232,39 +165,25 @@ class SpecPropertyTest {
 			@ForAll long dataOffset, @ForAll long dataBytes, @ForAll long offsetsOffset, @ForAll long offsetsBytes) {
 		ByteBuffer bb = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
 
-		long offName = IMPULSE_ATTRIBUTE_DESCRIPTOR_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("name_offset"));
-		long offType = IMPULSE_ATTRIBUTE_DESCRIPTOR_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("type_code"));
-		long offRes1 = IMPULSE_ATTRIBUTE_DESCRIPTOR_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("reserved1"));
-		long offRes2 = IMPULSE_ATTRIBUTE_DESCRIPTOR_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("reserved2"));
-		long offDim = IMPULSE_ATTRIBUTE_DESCRIPTOR_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("dimension"));
-		long offDataOff = IMPULSE_ATTRIBUTE_DESCRIPTOR_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("data_offset"));
-		long offDataBytes = IMPULSE_ATTRIBUTE_DESCRIPTOR_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("data_bytes"));
-		long offOffsetsOff = IMPULSE_ATTRIBUTE_DESCRIPTOR_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("offsets_offset"));
-		long offOffsetsBytes = IMPULSE_ATTRIBUTE_DESCRIPTOR_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("offsets_bytes"));
+		bb.putInt(ATTR_OFF_NAME_OFFSET, nameOffset);
+		bb.put(ATTR_OFF_TYPE_CODE, typeCode);
+		bb.put(ATTR_OFF_RESERVED1, reserved1);
+		bb.putShort(ATTR_OFF_RESERVED2, reserved2);
+		bb.putInt(ATTR_OFF_DIMENSION, dimension);
+		bb.putLong(ATTR_OFF_DATA_OFFSET, dataOffset);
+		bb.putLong(ATTR_OFF_DATA_BYTES, dataBytes);
+		bb.putLong(ATTR_OFF_OFFSETS_OFFSET, offsetsOffset);
+		bb.putLong(ATTR_OFF_OFFSETS_BYTES, offsetsBytes);
 
-		bb.putInt((int) offName, nameOffset);
-		bb.put((int) offType, typeCode);
-		bb.put((int) offRes1, reserved1);
-		bb.putShort((int) offRes2, reserved2);
-		bb.putInt((int) offDim, dimension);
-		bb.putLong((int) offDataOff, dataOffset);
-		bb.putLong((int) offDataBytes, dataBytes);
-		bb.putLong((int) offOffsetsOff, offsetsOffset);
-		bb.putLong((int) offOffsetsBytes, offsetsBytes);
-
-		assertThat(bb.getInt((int) offName)).isEqualTo(nameOffset);
-		assertThat(bb.get((int) offType)).isEqualTo(typeCode);
-		assertThat(bb.get((int) offRes1)).isEqualTo(reserved1);
-		assertThat(bb.getShort((int) offRes2)).isEqualTo(reserved2);
-		assertThat(bb.getInt((int) offDim)).isEqualTo(dimension);
-		assertThat(bb.getLong((int) offDataOff)).isEqualTo(dataOffset);
-		assertThat(bb.getLong((int) offDataBytes)).isEqualTo(dataBytes);
-		assertThat(bb.getLong((int) offOffsetsOff)).isEqualTo(offsetsOffset);
-		assertThat(bb.getLong((int) offOffsetsBytes)).isEqualTo(offsetsBytes);
+		assertThat(bb.getInt(ATTR_OFF_NAME_OFFSET)).isEqualTo(nameOffset);
+		assertThat(bb.get(ATTR_OFF_TYPE_CODE)).isEqualTo(typeCode);
+		assertThat(bb.get(ATTR_OFF_RESERVED1)).isEqualTo(reserved1);
+		assertThat(bb.getShort(ATTR_OFF_RESERVED2)).isEqualTo(reserved2);
+		assertThat(bb.getInt(ATTR_OFF_DIMENSION)).isEqualTo(dimension);
+		assertThat(bb.getLong(ATTR_OFF_DATA_OFFSET)).isEqualTo(dataOffset);
+		assertThat(bb.getLong(ATTR_OFF_DATA_BYTES)).isEqualTo(dataBytes);
+		assertThat(bb.getLong(ATTR_OFF_OFFSETS_OFFSET)).isEqualTo(offsetsOffset);
+		assertThat(bb.getLong(ATTR_OFF_OFFSETS_BYTES)).isEqualTo(offsetsBytes);
 	}
 
 	@Property
@@ -274,43 +193,27 @@ class SpecPropertyTest {
 			@ForAll long payloadFeatureMask) {
 		ByteBuffer bb = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
 
-		long offIndexId = IMPULSE_INDEX_DIRECTORY_ENTRY_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("index_id"));
-		long offDomainId = IMPULSE_INDEX_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("domain_id"));
-		long offRelId = IMPULSE_INDEX_DIRECTORY_ENTRY_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("relation_id"));
-		long offAttrIdx = IMPULSE_INDEX_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("attribute_index"));
-		long offType = IMPULSE_INDEX_DIRECTORY_ENTRY_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("index_type"));
-		long offRes1 = IMPULSE_INDEX_DIRECTORY_ENTRY_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("reserved1"));
-		long offName = IMPULSE_INDEX_DIRECTORY_ENTRY_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("name_offset"));
-		long offDataOff = IMPULSE_INDEX_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("data_offset"));
-		long offDataBytes = IMPULSE_INDEX_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("data_bytes"));
-		long offFeatureMask = IMPULSE_INDEX_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("payload_feature_mask"));
+		bb.putInt(IDX_OFF_INDEX_ID, indexId);
+		bb.putShort(IDX_OFF_DOMAIN_ID, domainId);
+		bb.putShort(IDX_OFF_RELATION_ID, relationId);
+		bb.putShort(IDX_OFF_ATTRIBUTE_INDEX, attributeIndex);
+		bb.put(IDX_OFF_INDEX_TYPE, indexType);
+		bb.put(IDX_OFF_RESERVED1, reserved1);
+		bb.putInt(IDX_OFF_NAME_OFFSET, nameOffset);
+		bb.putLong(IDX_OFF_DATA_OFFSET, dataOffset);
+		bb.putLong(IDX_OFF_DATA_BYTES, dataBytes);
+		bb.putLong(IDX_OFF_PAYLOAD_FEATURE_MASK, payloadFeatureMask);
 
-		bb.putInt((int) offIndexId, indexId);
-		bb.putShort((int) offDomainId, domainId);
-		bb.putShort((int) offRelId, relationId);
-		bb.putShort((int) offAttrIdx, attributeIndex);
-		bb.put((int) offType, indexType);
-		bb.put((int) offRes1, reserved1);
-		bb.putInt((int) offName, nameOffset);
-		bb.putLong((int) offDataOff, dataOffset);
-		bb.putLong((int) offDataBytes, dataBytes);
-		bb.putLong((int) offFeatureMask, payloadFeatureMask);
-
-		assertThat(bb.getInt((int) offIndexId)).isEqualTo(indexId);
-		assertThat(bb.getShort((int) offDomainId)).isEqualTo(domainId);
-		assertThat(bb.getShort((int) offRelId)).isEqualTo(relationId);
-		assertThat(bb.getShort((int) offAttrIdx)).isEqualTo(attributeIndex);
-		assertThat(bb.get((int) offType)).isEqualTo(indexType);
-		assertThat(bb.get((int) offRes1)).isEqualTo(reserved1);
-		assertThat(bb.getInt((int) offName)).isEqualTo(nameOffset);
-		assertThat(bb.getLong((int) offDataOff)).isEqualTo(dataOffset);
-		assertThat(bb.getLong((int) offDataBytes)).isEqualTo(dataBytes);
-		assertThat(bb.getLong((int) offFeatureMask)).isEqualTo(payloadFeatureMask);
+		assertThat(bb.getInt(IDX_OFF_INDEX_ID)).isEqualTo(indexId);
+		assertThat(bb.getShort(IDX_OFF_DOMAIN_ID)).isEqualTo(domainId);
+		assertThat(bb.getShort(IDX_OFF_RELATION_ID)).isEqualTo(relationId);
+		assertThat(bb.getShort(IDX_OFF_ATTRIBUTE_INDEX)).isEqualTo(attributeIndex);
+		assertThat(bb.get(IDX_OFF_INDEX_TYPE)).isEqualTo(indexType);
+		assertThat(bb.get(IDX_OFF_RESERVED1)).isEqualTo(reserved1);
+		assertThat(bb.getInt(IDX_OFF_NAME_OFFSET)).isEqualTo(nameOffset);
+		assertThat(bb.getLong(IDX_OFF_DATA_OFFSET)).isEqualTo(dataOffset);
+		assertThat(bb.getLong(IDX_OFF_DATA_BYTES)).isEqualTo(dataBytes);
+		assertThat(bb.getLong(IDX_OFF_PAYLOAD_FEATURE_MASK)).isEqualTo(payloadFeatureMask);
 	}
 
 	@Property
@@ -318,77 +221,60 @@ class SpecPropertyTest {
 			@ForAll int specVersion, @ForAll int footerMagic) {
 		ByteBuffer bb = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
 
-		long offLength = IMPULSE_FOOTER_TRAILER_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("footer_length"));
-		long offVer = IMPULSE_FOOTER_TRAILER_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("spec_version"));
-		long offMagic = IMPULSE_FOOTER_TRAILER_V0_9_T_LAYOUT.byteOffset(PathElement.groupElement("footer_magic"));
+		bb.putLong(FTR_OFF_FOOTER_LENGTH, footerLength);
+		bb.putInt(FTR_OFF_SPEC_VERSION, specVersion);
+		bb.putInt(FTR_OFF_FOOTER_MAGIC, footerMagic);
 
-		bb.putLong((int) offLength, footerLength);
-		bb.putInt((int) offVer, specVersion);
-		bb.putInt((int) offMagic, footerMagic);
-
-		assertThat(bb.getLong((int) offLength)).isEqualTo(footerLength);
-		assertThat(bb.getInt((int) offVer)).isEqualTo(specVersion);
-		assertThat(bb.getInt((int) offMagic)).isEqualTo(footerMagic);
+		assertThat(bb.getLong(FTR_OFF_FOOTER_LENGTH)).isEqualTo(footerLength);
+		assertThat(bb.getInt(FTR_OFF_SPEC_VERSION)).isEqualTo(specVersion);
+		assertThat(bb.getInt(FTR_OFF_FOOTER_MAGIC)).isEqualTo(footerMagic);
 	}
 
 	@Property
 	void arbitraryMultiEntryTableSlicingInvariants(@ForAll @IntRange(min = 1, max = 32) int count) {
-		byte[] table = new byte[count * 128];
+		byte[] table = new byte[count * RELATION_ENTRY_BYTES];
 		ByteBuffer bb = ByteBuffer.wrap(table).order(ByteOrder.LITTLE_ENDIAN);
-		long relIdOffset = IMPULSE_RELATION_DIRECTORY_ENTRY_V0_9_T_LAYOUT
-				.byteOffset(PathElement.groupElement("relation_id"));
 
 		for (int i = 0; i < count; i++) {
-			long entryOffset = i * 128L;
-			// Each relation directory entry is strictly aligned to a 128-byte hardware
-			// boundary
+			long entryOffset = i * (long) RELATION_ENTRY_BYTES;
 			assertThat(entryOffset % 128L).isZero();
-			bb.putShort((int) (entryOffset + relIdOffset), (short) (i + 1));
+			bb.putShort((int) (entryOffset + REL_OFF_RELATION_ID), (short) (i + 1));
 		}
 
 		for (int i = 0; i < count; i++) {
-			long entryOffset = i * 128L;
-			assertThat(bb.getShort((int) (entryOffset + relIdOffset))).isEqualTo((short) (i + 1));
+			long entryOffset = i * (long) RELATION_ENTRY_BYTES;
+			assertThat(bb.getShort((int) (entryOffset + REL_OFF_RELATION_ID))).isEqualTo((short) (i + 1));
 		}
-	}
-
-	@Property
-	void arbitraryVectorOffsetsHardwareAlignmentVerification(@ForAll @IntRange(min = 0, max = 50000) int multiplier) {
-		long offset = multiplier * 128L;
-		assertThat(offset % 128L).isZero();
-		assertThat(offset & 0x7FL).isZero();
-		long aligned = (offset + 127L) & ~127L;
-		assertThat(aligned).isEqualTo(offset);
 	}
 
 	@Provide
 	Arbitrary<byte[]> headerBuffers() {
-		return Arbitraries.bytes().array(byte[].class).ofSize(4096);
+		return Arbitraries.bytes().array(byte[].class).ofSize(HEADER_BYTES);
 	}
 
 	@Provide
 	Arbitrary<byte[]> relationBuffers() {
-		return Arbitraries.bytes().array(byte[].class).ofSize(128);
+		return Arbitraries.bytes().array(byte[].class).ofSize(RELATION_ENTRY_BYTES);
 	}
 
 	@Provide
 	Arbitrary<byte[]> domainBuffers() {
-		return Arbitraries.bytes().array(byte[].class).ofSize(16);
+		return Arbitraries.bytes().array(byte[].class).ofSize(DOMAIN_ENTRY_BYTES);
 	}
 
 	@Provide
 	Arbitrary<byte[]> attrBuffers() {
-		return Arbitraries.bytes().array(byte[].class).ofSize(44);
+		return Arbitraries.bytes().array(byte[].class).ofSize(ATTR_DESCRIPTOR_BYTES);
 	}
 
 	@Provide
 	Arbitrary<byte[]> indexBuffers() {
-		return Arbitraries.bytes().array(byte[].class).ofSize(64);
+		return Arbitraries.bytes().array(byte[].class).ofSize(INDEX_ENTRY_BYTES);
 	}
 
 	@Provide
 	Arbitrary<byte[]> footerBuffers() {
-		return Arbitraries.bytes().array(byte[].class).ofSize(16);
+		return Arbitraries.bytes().array(byte[].class).ofSize(FOOTER_TRAILER_BYTES);
 	}
 
 	@Provide

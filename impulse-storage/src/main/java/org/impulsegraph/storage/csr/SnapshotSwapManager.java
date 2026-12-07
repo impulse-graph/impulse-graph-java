@@ -21,9 +21,14 @@ public class SnapshotSwapManager<T extends AutoCloseable> implements AutoCloseab
 	public static class Holder<T extends AutoCloseable> {
 		private final T resource;
 		private final AtomicInteger activeReaders = new AtomicInteger(0);
+		private final java.util.concurrent.atomic.AtomicBoolean retired = new java.util.concurrent.atomic.AtomicBoolean(
+				false);
+		private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean(
+				false);
+		private volatile Consumer<Throwable> closeErrorHandler;
 
 		public Holder(T resource) {
-			this.resource = resource;
+			this.resource = Objects.requireNonNull(resource, "resource must not be null");
 		}
 
 		public T getResource() {
@@ -38,6 +43,26 @@ public class SnapshotSwapManager<T extends AutoCloseable> implements AutoCloseab
 			int remaining = activeReaders.decrementAndGet();
 			if (remaining < 0) {
 				throw new IllegalStateException("Negative reader count for Holder");
+			}
+			if (remaining == 0 && retired.get()) {
+				closeOnce(closeErrorHandler);
+			}
+		}
+
+		void markRetired(Consumer<Throwable> errorHandler) {
+			this.closeErrorHandler = errorHandler;
+			this.retired.set(true);
+		}
+
+		void closeOnce(Consumer<Throwable> errorHandler) {
+			if (closed.compareAndSet(false, true)) {
+				try {
+					resource.close();
+				} catch (Exception e) {
+					if (errorHandler != null) {
+						errorHandler.accept(e);
+					}
+				}
 			}
 		}
 
@@ -100,26 +125,28 @@ public class SnapshotSwapManager<T extends AutoCloseable> implements AutoCloseab
 	 * draining and closing of the previous one.
 	 */
 	public void swap(T newResource) {
+		Objects.requireNonNull(newResource, "newResource must not be null");
 		Holder<T> newHolder = new Holder<>(newResource);
 		Holder<T> oldHolder = currentHolder.getAndSet(newHolder);
 
 		if (oldHolder != null) {
+			oldHolder.markRetired(errorHandler);
+			if (oldHolder.getActiveReaders() == 0) {
+				oldHolder.closeOnce(errorHandler);
+				return;
+			}
 			Thread.startVirtualThread(() -> {
 				long deadlineNanos = System.nanoTime() + swapDrainTimeoutNanos;
 				while (oldHolder.getActiveReaders() > 0) {
-					if (System.nanoTime() >= deadlineNanos) {
+					if (System.nanoTime() - deadlineNanos >= 0L) {
 						errorHandler.accept(new IllegalStateException(
 								"Timed out waiting to drain previous snapshot holder; activeReaders="
-										+ oldHolder.getActiveReaders() + " (skipping unsafe close)"));
+										+ oldHolder.getActiveReaders() + " (will close on last reader release)"));
 						return;
 					}
 					LockSupport.parkNanos(100_000L);
 				}
-				try {
-					oldHolder.getResource().close();
-				} catch (Exception e) {
-					errorHandler.accept(e);
-				}
+				oldHolder.closeOnce(errorHandler);
 			});
 		}
 	}
@@ -128,8 +155,9 @@ public class SnapshotSwapManager<T extends AutoCloseable> implements AutoCloseab
 	public void close() {
 		Holder<T> holder = currentHolder.getAndSet(null);
 		if (holder != null) {
+			holder.markRetired(errorHandler);
 			long deadlineNanos = System.nanoTime() + closeDrainTimeoutNanos;
-			while (holder.getActiveReaders() > 0 && System.nanoTime() < deadlineNanos) {
+			while (holder.getActiveReaders() > 0 && System.nanoTime() - deadlineNanos < 0L) {
 				LockSupport.parkNanos(100_000L);
 			}
 			int remaining = holder.getActiveReaders();
@@ -139,11 +167,7 @@ public class SnapshotSwapManager<T extends AutoCloseable> implements AutoCloseab
 				errorHandler.accept(err);
 				throw err;
 			}
-			try {
-				holder.getResource().close();
-			} catch (Exception e) {
-				errorHandler.accept(e);
-			}
+			holder.closeOnce(errorHandler);
 		}
 	}
 }
