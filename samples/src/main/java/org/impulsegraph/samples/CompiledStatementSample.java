@@ -20,7 +20,7 @@ public class CompiledStatementSample {
 		try (GraphContext ctx = GraphContext.open(snapshotFile)) {
 			String cypher = """
 					MATCH (c:Compound)-[:TREATS]->(d:Disease)
-					WHERE c.id = 0
+					WHERE c.id = $seed
 					RETURN d
 					""";
 

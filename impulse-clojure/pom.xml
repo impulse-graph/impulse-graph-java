@@ -13,6 +13,7 @@
 
     <properties>
         <impulse.automaticModuleName>org.impulsegraph.clojure</impulse.automaticModuleName>
+        <clojure.vmargs>--add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</clojure.vmargs>
     </properties>
     <packaging>jar</packaging>
     <name>Impulse Graph Engine - Clojure / Scheme Lisp DSL</name>
@@ -71,25 +72,6 @@
                 </executions>
             </plugin>
             <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-jar-plugin</artifactId>
-                <executions>
-                    <execution>
-                        <id>empty-javadoc-jar</id>
-                        <phase>package</phase>
-                        <goals>
-                            <goal>jar</goal>
-                        </goals>
-                        <configuration>
-                            <classifier>javadoc</classifier>
-                            <excludes>
-                                <exclude>**/*</exclude>
-                            </excludes>
-                        </configuration>
-                    </execution>
-                </executions>
-            </plugin>
-            <plugin>
                 <groupId>com.theoryinpractise</groupId>
                 <artifactId>clojure-maven-plugin</artifactId>
                 <version>1.9.2</version>
@@ -101,7 +83,7 @@
                     <testSourceDirectories>
                         <testSourceDirectory>src/test/clojure</testSourceDirectory>
                     </testSourceDirectories>
-                    <vmargs>--enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</vmargs>
+                    <vmargs>${clojure.vmargs}</vmargs>
                 </configuration>
                 <executions>
                     <execution>
@@ -122,4 +104,16 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>jdk21</id>
+            <activation>
+                <jdk>21</jdk>
+            </activation>
+            <properties>
+                <clojure.vmargs>--enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</clojure.vmargs>
+            </properties>
+        </profile>
+    </profiles>
 </project>

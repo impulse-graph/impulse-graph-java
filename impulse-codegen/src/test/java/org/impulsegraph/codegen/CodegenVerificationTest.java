@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CodegenVerificationTest {
@@ -75,5 +76,29 @@ public class CodegenVerificationTest {
 				"Should emit exact CEL decimal(\"digits\", P, S) literal");
 		assertTrue(code.contains("public AccountQueryBuilder<R> filterActive(String op, Object val)"),
 				"Unmapped types should fall back to Object");
+	}
+
+	@Test
+	public void testEmptySchemaRejectedAndEmptyDomainBlockSafe() throws IOException {
+		Path emptyYaml = tempDir.resolve("empty.yaml");
+		Files.writeString(emptyYaml, "");
+		assertThrows(IllegalArgumentException.class,
+				() -> GeneratorMain.generate(emptyYaml.toString(), tempDir.resolve("out-empty").toString()));
+
+		Path noDomainsYaml = tempDir.resolve("nodomains.yaml");
+		Files.writeString(noDomainsYaml, "graphName: EmptyGraph\npackage: org.impulsegraph.example.empty\n");
+		assertThrows(IllegalArgumentException.class,
+				() -> GeneratorMain.generate(noDomainsYaml.toString(), tempDir.resolve("out-nodomains").toString()));
+
+		Path emptyBlockYaml = tempDir.resolve("empty-block.yaml");
+		Files.writeString(emptyBlockYaml, """
+				graphName: BareGraph
+				package: org.impulsegraph.example.bare
+				domains:
+				  BareNode:
+				""");
+		Path bareOut = tempDir.resolve("out-bare");
+		GeneratorMain.generate(emptyBlockYaml.toString(), bareOut.toString());
+		assertTrue(Files.exists(bareOut.resolve("org/impulsegraph/example/bare/BareNodeQueryBuilder.java")));
 	}
 }

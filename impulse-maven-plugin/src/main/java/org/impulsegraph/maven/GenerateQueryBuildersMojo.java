@@ -31,17 +31,13 @@ public class GenerateQueryBuildersMojo extends AbstractMojo {
     @Override
     public void execute() throws MojoExecutionException {
         if (schemaFile == null || !schemaFile.exists()) {
-            getLog().info("No schema.yaml found at " + (schemaFile != null ? schemaFile.getAbsolutePath() : "null") + ". Generating default schema builders.");
+            throw new MojoExecutionException("Schema file not found: "
+                    + (schemaFile != null ? schemaFile.getAbsolutePath() : "null"));
         }
 
         try {
             getLog().info("Generating strongly-typed Impulse Query Builders to " + outputDirectory.getAbsolutePath());
-            if (schemaFile != null && schemaFile.exists()) {
-                GeneratorMain.generate(schemaFile.getAbsolutePath(), outputDirectory.getAbsolutePath(), packageName);
-            } else {
-                File tempSchema = File.createTempFile("impulse-default-schema", ".yaml");
-                GeneratorMain.generate(tempSchema.getAbsolutePath(), outputDirectory.getAbsolutePath(), packageName);
-            }
+            GeneratorMain.generate(schemaFile.getAbsolutePath(), outputDirectory.getAbsolutePath(), packageName);
 
             if (project != null) {
                 project.addCompileSourceRoot(outputDirectory.getAbsolutePath());

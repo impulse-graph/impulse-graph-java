@@ -1,6 +1,6 @@
 # `impulse-clojure` — Clojure / Scheme Lisp DSL
 
-Functional Clojure wrappers for **Impulse Graph Engine** (`0.10.0-SNAPSHOT`) in namespace `org.impulsegraph.core`, including `with-arena`, `with-snapshot`, domain-bound traversals, `ImpulseBitSet` set operations, and query execution.
+Functional Clojure wrappers for **Impulse Graph Engine** (`0.11.0`) in namespace `org.impulsegraph.core`, including `with-snapshot`, `with-statement`, domain-bound traversals, `ImpulseBitSet` sequence interop, and query execution.
 
 ## Maven Dependency
 
@@ -8,7 +8,7 @@ Functional Clojure wrappers for **Impulse Graph Engine** (`0.10.0-SNAPSHOT`) in 
 <dependency>
     <groupId>org.impulsegraph</groupId>
     <artifactId>impulse-clojure</artifactId>
-    <version>0.10.0-SNAPSHOT</version>
+    <version>0.11.0</version>
 </dependency>
 ```
 
@@ -17,9 +17,8 @@ Functional Clojure wrappers for **Impulse Graph Engine** (`0.10.0-SNAPSHOT`) in 
 ```clojure
 (require '[org.impulsegraph.core :as ig])
 
-(ig/with-snapshot [snap "hetionet.imps"]
-  (-> (ig/domain snap "User")
-      (ig/from-id 0)
-      (ig/out "knows")
-      (ig/to-list)))
+(ig/with-snapshot [snap "datasets/social.imps"]
+  (-> (ig/traverse snap :User 0)
+      (ig/out :knows)
+      (ig/to-vec)))
 ```

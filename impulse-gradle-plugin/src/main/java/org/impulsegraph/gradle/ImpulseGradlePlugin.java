@@ -2,6 +2,9 @@ package org.impulsegraph.gradle;
 
 /**
  * Gradle plugin entrypoint for Impulse Graph tooling (`io.impulse.graph`).
+ *
+ * <p>Quarantined for v0.11.0 and deferred to v0.13.0; use {@code impulse-cli}
+ * ({@code impulse-graph build}) for snapshot generation.
  */
 public class ImpulseGradlePlugin {
 
@@ -10,6 +13,8 @@ public class ImpulseGradlePlugin {
     public static final String TASK_COMPILE_CSV = "impulseCompileCsv";
     public static final String TASK_INSPECT = "impulseInspect";
 
+    static final String DEFERRED_MESSAGE = "impulse-gradle-plugin is deferred to v0.13.0; use impulse-cli (impulse-graph build) for snapshot generation";
+
     private final ImpulseExtension extension = new ImpulseExtension();
 
     public ImpulseExtension getExtension() {
@@ -17,23 +22,14 @@ public class ImpulseGradlePlugin {
     }
 
     public GenerateQueryBuildersTask createGenerateTask() {
-        GenerateQueryBuildersTask task = new GenerateQueryBuildersTask();
-        task.setSchemaFile(extension.getSchemaFile());
-        task.setOutputDirectory(extension.getOutputDirectory());
-        task.setPackageName(extension.getPackageName());
-        return task;
+        throw new UnsupportedOperationException(DEFERRED_MESSAGE);
     }
 
     public CompileCsvToSnapshotTask createCompileCsvTask() {
-        CompileCsvToSnapshotTask task = new CompileCsvToSnapshotTask();
-        task.setCsvFile(extension.getCsvFile());
-        task.setOutputFile(extension.getSnapshotOutputFile());
-        return task;
+        throw new UnsupportedOperationException(DEFERRED_MESSAGE);
     }
 
     public InspectSnapshotTask createInspectTask() {
-        InspectSnapshotTask task = new InspectSnapshotTask();
-        task.setSnapshotFile(extension.getSnapshotOutputFile());
-        return task;
+        throw new UnsupportedOperationException(DEFERRED_MESSAGE);
     }
 }

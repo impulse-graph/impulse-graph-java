@@ -2,11 +2,6 @@ package org.impulsegraph.gradle;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-
-import java.io.File;
-import java.io.FileWriter;
-import java.nio.file.Path;
 
 public class ImpulseGradlePluginTest {
 
@@ -19,45 +14,24 @@ public class ImpulseGradlePluginTest {
     }
 
     @Test
-    public void testCodegenTaskExecution(@TempDir Path tempDir) throws Exception {
+    public void testDeferredTasksThrowUnsupportedOperationException() {
         ImpulseGradlePlugin plugin = new ImpulseGradlePlugin();
-        ImpulseExtension ext = plugin.getExtension();
 
-        File outDir = tempDir.resolve("generated").toFile();
-        ext.setOutputDirectory(outDir);
-        ext.setPackageName("com.example.testgen");
+        UnsupportedOperationException genEx = Assertions.assertThrows(UnsupportedOperationException.class,
+                plugin::createGenerateTask);
+        Assertions.assertTrue(genEx.getMessage().contains("deferred to v0.13.0"));
 
-        GenerateQueryBuildersTask task = plugin.createGenerateTask();
-        task.generate();
+        UnsupportedOperationException csvEx = Assertions.assertThrows(UnsupportedOperationException.class,
+                plugin::createCompileCsvTask);
+        Assertions.assertTrue(csvEx.getMessage().contains("deferred to v0.13.0"));
 
-        Assertions.assertTrue(outDir.exists());
-        Assertions.assertTrue(outDir.listFiles().length > 0);
-    }
+        UnsupportedOperationException inspectEx = Assertions.assertThrows(UnsupportedOperationException.class,
+                plugin::createInspectTask);
+        Assertions.assertTrue(inspectEx.getMessage().contains("deferred to v0.13.0"));
 
-    @Test
-    public void testCsvCompileAndInspectTaskExecution(@TempDir Path tempDir) throws Exception {
-        File csvFile = tempDir.resolve("test_edges.csv").toFile();
-        try (FileWriter writer = new FileWriter(csvFile)) {
-            writer.write("# src, dst, rel\n");
-            writer.write("1, 2, userToGroup\n");
-            writer.write("2, 3, groupToRole\n");
-            writer.write("1, 3, userToRole\n");
-        }
-
-        File snapshotFile = tempDir.resolve("compiled_test.imps").toFile();
-
-        ImpulseGradlePlugin plugin = new ImpulseGradlePlugin();
-        ImpulseExtension ext = plugin.getExtension();
-        ext.setCsvFile(csvFile);
-        ext.setSnapshotOutputFile(snapshotFile);
-
-        CompileCsvToSnapshotTask compileTask = plugin.createCompileCsvTask();
-        compileTask.compileCsv();
-
-        Assertions.assertTrue(snapshotFile.exists());
-        Assertions.assertTrue(snapshotFile.length() > 0);
-
-        InspectSnapshotTask inspectTask = plugin.createInspectTask();
-        inspectTask.inspect();
+        CompileCsvToSnapshotTask task = new CompileCsvToSnapshotTask();
+        UnsupportedOperationException taskEx = Assertions.assertThrows(UnsupportedOperationException.class,
+                task::compileCsv);
+        Assertions.assertTrue(taskEx.getMessage().contains("deferred to v0.13.0"));
     }
 }
