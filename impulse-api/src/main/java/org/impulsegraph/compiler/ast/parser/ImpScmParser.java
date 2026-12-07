@@ -173,10 +173,6 @@ public final class ImpScmParser {
 					return ScmCollect.valueMap();
 				}
 				case "lane-init-seeds" -> {
-					if (elements.size() > 1 && elements.get(1) instanceof ScmLiteral.ScmInt n && n.value() == 0) {
-						int maxNodes = elements.size() > 2 ? extractInt(elements.get(2), 0) : 0;
-						return new ScmLaneInitSeeds(List.of(0L, 1L, 2L), maxNodes);
-					}
 					List<Long> seeds = extractLongList(elements.size() > 1 ? elements.get(1) : null);
 					int maxNodes = elements.size() > 2 ? extractInt(elements.get(2), 0) : 0;
 					return new ScmLaneInitSeeds(seeds, maxNodes);
@@ -264,9 +260,6 @@ public final class ImpScmParser {
 				case "lane-set-cover" -> {
 					int maxN = elements.size() > 1 ? extractInt(elements.get(1), 4) : 4;
 					long mask = elements.size() > 2 ? extractUnsignedLong(elements.get(2), ~0L) : ~0L;
-					if (elements.size() == 3 && mask == 0L) {
-						return new ScmLaneSetCover(0, maxN, false);
-					}
 					boolean pairMode = elements.size() > 3 && extractBool(elements.get(3), false);
 					return new ScmLaneSetCover(maxN, mask, pairMode);
 				}

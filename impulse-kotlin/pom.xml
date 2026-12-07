@@ -14,6 +14,7 @@
     <name>Impulse Graph Engine - Kotlin Extensions &amp; DSL</name>
 
     <properties>
+        <impulse.automaticModuleName>org.impulsegraph.kotlin</impulse.automaticModuleName>
         <kotlin.version>2.1.10</kotlin.version>
         <kotlinx.coroutines.version>1.11.0</kotlinx.coroutines.version>
     </properties>

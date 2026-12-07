@@ -221,7 +221,7 @@ class GraphSchemaAndManifestTest {
 		assertThat(qb.reduceArgMin()).isNotNull();
 		assertThat(qb.reduceMax()).isNotNull();
 		assertThat(qb.reduceMin()).isNotNull();
-		assertThat(qb.reduceAvg()).isNotNull();
+		assertThatThrownBy(() -> qb.reduceAvg()).isInstanceOf(UnsupportedOperationException.class);
 		assertThat(qb.reduceFirst()).isNotNull();
 
 		// Collectors
@@ -285,16 +285,12 @@ class GraphSchemaAndManifestTest {
 	void testTraversalDefaultMethods() {
 		TestTraversal<ImpulseBitSet> trav = new TestTraversal<>();
 
-		trav.out("friends", "edge.weight > 0.5");
-		assertThat(trav.lastOutRel).isEqualTo("friends");
-		assertThat(trav.lastFilter).isEqualTo("edge.weight > 0.5");
-
-		trav.outWithState("friends", "edge.weight > 0.5", "state.fee = 1");
-		assertThat(trav.lastOutStateRel).isEqualTo("friends");
-		assertThat(trav.lastStateProj).isEqualTo("state.fee = 1");
-
-		trav.in("friends", "edge.weight > 0.5");
-		assertThat(trav.lastInRel).isEqualTo("friends");
+		assertThatThrownBy(() -> trav.out("friends", "edge.weight > 0.5"))
+				.isInstanceOf(UnsupportedOperationException.class);
+		assertThatThrownBy(() -> trav.outWithState("friends", "edge.weight > 0.5", "state.fee = 1"))
+				.isInstanceOf(UnsupportedOperationException.class);
+		assertThatThrownBy(() -> trav.in("friends", "edge.weight > 0.5"))
+				.isInstanceOf(UnsupportedOperationException.class);
 
 		trav.withParam("longArray", new long[]{10L, 20L});
 		assertThat(trav.lastParamKey).isEqualTo("longArray");

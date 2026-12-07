@@ -11,6 +11,10 @@
     </parent>
 
     <artifactId>impulse-builder</artifactId>
+
+    <properties>
+        <impulse.automaticModuleName>org.impulsegraph.builder</impulse.automaticModuleName>
+    </properties>
     <name>Impulse Graph Engine - Streaming Snapshot Builder</name>
     <description>Zero-dependency Java 21 LTS streaming snapshot builder with S3 single-pass semantics</description>
 

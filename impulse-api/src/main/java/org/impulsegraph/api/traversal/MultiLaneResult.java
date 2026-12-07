@@ -89,7 +89,7 @@ public interface MultiLaneResult {
 	List<ScoredNode> topK(float[] queryVec, int k);
 
 	default List<ScoredNode> topK(float[] queryVec, String attrName, int metric, int k) {
-		return topK(queryVec, k);
+		throw new UnsupportedOperationException("MultiLaneResult.topK(queryVec, attrName, metric, k) not implemented");
 	}
 
 	List<ScoredKey> topKKeys(float[] queryVec, int k);

@@ -43,6 +43,32 @@ public class OffHeapBitSet implements ImpulseBitSet {
 		this.maxWord = isZeroed ? -1 : (this.wordCount - 1);
 	}
 
+	public OffHeapBitSet(OffHeapSlice preAllocated, int bitCount) {
+		this(preAllocated, bitCount, true);
+	}
+
+	public static OffHeapBitSet heapBacked(int bitCount) {
+		int cap = Math.max(0, bitCount);
+		int words = (int) (((long) cap + 63L) >>> 6);
+		return new OffHeapBitSet(OffHeapSlice.ofArray(new long[words]), cap, true);
+	}
+
+	public static OffHeapBitSet heapCopy(ImpulseBitSet src) {
+		if (src == null) {
+			return heapBacked(0);
+		}
+		int maxBit = -1;
+		for (int u = src.nextSetBit(0); u >= 0; u = src.nextSetBit(u + 1)) {
+			maxBit = u;
+		}
+		int cap = (src instanceof OffHeapBitSet obs) ? Math.max(obs.bitCount(), maxBit + 1) : Math.max(1, maxBit + 1);
+		OffHeapBitSet copy = heapBacked(cap);
+		for (int u = src.nextSetBit(0); u >= 0; u = src.nextSetBit(u + 1)) {
+			copy.set(u);
+		}
+		return copy;
+	}
+
 	public OffHeapBitSet(Arena arena, int bitCount) {
 		this(OffHeapArena.wrap(arena, false), bitCount);
 	}

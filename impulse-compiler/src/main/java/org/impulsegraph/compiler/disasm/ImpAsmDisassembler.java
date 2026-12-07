@@ -1,5 +1,6 @@
-package org.impulsegraph.compiler.emitter;
+package org.impulsegraph.compiler.disasm;
 
+import org.impulsegraph.compiler.emitter.ImpOpsBytecodeEmitter;
 import org.impulsegraph.vm.ImpulseIsaTables;
 
 /**
@@ -38,6 +39,10 @@ public final class ImpAsmDisassembler {
 							: String.format("OP_0x%02X", op);
 			sb.append(String.format("  0x%04X:  %-24s sub=%d fl=0x%X dst=%d s1=%d s2=%d s3=%d imm=0x%08X\n", pc, opName,
 					sub, fl, dst, s1, s2, s3, imm));
+			if ((fl & ImpulseIsaTables.FLAG_EXTENDED) != 0 && pc + 1 < words.length) {
+				pc++;
+				sb.append(String.format("  0x%04X:  %-24s ext64=0x%016X\n", pc, "EXT_PAYLOAD", words[pc]));
+			}
 		}
 		sb.append("; =========================================================================\n");
 		return sb.toString();

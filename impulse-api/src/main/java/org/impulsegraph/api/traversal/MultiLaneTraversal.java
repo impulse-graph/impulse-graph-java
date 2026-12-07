@@ -20,7 +20,8 @@ public interface MultiLaneTraversal {
 	MultiLaneTraversal whereQuorum(int minLanes);
 
 	default MultiLaneTraversal whereQuorum(int minK, long reqMask, long forbidMask) {
-		return whereQuorum(minK);
+		throw new UnsupportedOperationException(
+				"MultiLaneTraversal.whereQuorum(minK, reqMask, forbidMask) not implemented");
 	}
 
 	default MultiLaneTraversal filter(String celPredicate) {

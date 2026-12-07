@@ -424,7 +424,26 @@ public final class ImpulseValidator {
 			int nextPc = cur + (ext ? 2 : 1);
 			int imm32 = (int) (w >>> 32);
 			switch (op) {
-				case OP_HALT, OP_TRAP, OP_THROW, OP_RET -> {
+				case OP_HALT, OP_TRAP, OP_THROW -> {
+				}
+				case OP_RET -> {
+					// Follow return edges to all OP_CALL return sites so cycles through subroutines
+					// cannot bypass Pass 3 forbidden-in-cycle validation (HIGH-15).
+					for (int c = 0; c < n;) {
+						long cw = words[c];
+						int cop = (int) (cw & 0xFFL);
+						int cLen = (((cw >>> 12) & FLAG_EXTENDED) != 0) ? 2 : 1;
+						if (cop == OP_CALL) {
+							int retPc = c + cLen;
+							if (retPc == targetPc)
+								return true;
+							if (retPc >= 0 && retPc < n && !visited[retPc]) {
+								visited[retPc] = true;
+								stack[top++] = retPc;
+							}
+						}
+						c += cLen;
+					}
 				}
 				case OP_JMP -> {
 					int t = cur + imm32;
@@ -501,16 +520,36 @@ public final class ImpulseValidator {
 		};
 	}
 
+	private static final java.util.concurrent.ConcurrentLinkedQueue<ImpulseWorkspace> VALIDATE_WS_POOL = new java.util.concurrent.ConcurrentLinkedQueue<>();
+	private static final java.util.concurrent.atomic.AtomicInteger VALIDATE_WS_COUNT = new java.util.concurrent.atomic.AtomicInteger();
+
 	/**
 	 * Full 3-pass program verification matching
 	 * {@code V11_validate.validate_program}.
 	 */
 	public static ValidationResult validate(long[] words) {
-		ImpulseWorkspace ws = new ImpulseWorkspace(64);
-		if (validateInto(words, ws)) {
-			return ValidationResult.OK;
+		ImpulseWorkspace ws = VALIDATE_WS_POOL.poll();
+		if (ws != null) {
+			VALIDATE_WS_COUNT.decrementAndGet();
+			ws.reset();
+		} else {
+			ws = new ImpulseWorkspace(64);
 		}
-		return new ValidationResult(ws.status, ws.pc);
+		try {
+			if (validateInto(words, ws)) {
+				return ValidationResult.OK;
+			}
+			return new ValidationResult(ws.status, ws.pc);
+		} finally {
+			if (VALIDATE_WS_COUNT.get() < 8) {
+				ws.reset();
+				if (VALIDATE_WS_COUNT.incrementAndGet() <= 8) {
+					VALIDATE_WS_POOL.offer(ws);
+				} else {
+					VALIDATE_WS_COUNT.decrementAndGet();
+				}
+			}
+		}
 	}
 
 	private static int checkJumpTarget(long[] words, int pc, int offset) {

@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * High-performance thread-safe {@link IdMapper} for 128-bit UUID external keys.
  */
+@Deprecated(since = "0.11.0", forRemoval = true)
 public class UuidIdMapper implements IdMapper<UUID> {
 
 	private final String domainType;
@@ -25,7 +26,7 @@ public class UuidIdMapper implements IdMapper<UUID> {
 	}
 
 	@Override
-	public long getOrAssignId(UUID uuid) {
+	public synchronized long getOrAssignId(UUID uuid) {
 		Objects.requireNonNull(uuid, "uuid must not be null");
 		return uuidToIdMap.computeIfAbsent(uuid, k -> {
 			long newId = sequence.getAndIncrement();
@@ -55,7 +56,7 @@ public class UuidIdMapper implements IdMapper<UUID> {
 
 	@Override
 	public Long getId(UUID uuid) {
-		return uuidToIdMap.get(uuid);
+		return (uuid == null) ? null : uuidToIdMap.get(uuid);
 	}
 
 	@Override

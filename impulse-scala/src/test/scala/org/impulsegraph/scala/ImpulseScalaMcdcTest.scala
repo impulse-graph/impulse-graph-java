@@ -143,11 +143,9 @@ class ImpulseScalaMcdcTest:
         .exportAst()
         .contains("reduce")
     )
-    assertTrue(
-      impulseQuery[java.lang.Double] { input("User"); walkEdge("follows"); projectState("1.0") }
-        .reduceAvg()
-        .exportAst()
-        .contains("reduce")
+    org.junit.jupiter.api.Assertions.assertThrows(
+      classOf[UnsupportedOperationException],
+      () => impulseQuery[java.lang.Double] { input("User"); walkEdge("follows"); projectState("1.0") }.reduceAvg()
     )
     assertTrue(impulseQuery[AnyRef] { input("User"); walkEdge("follows") }.reduceFirst().exportAst().contains("reduce"))
     assertTrue(

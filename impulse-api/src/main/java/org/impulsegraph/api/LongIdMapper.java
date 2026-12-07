@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * High-performance thread-safe {@link IdMapper} for 64-bit Long external keys
  * (e.g. database PKs, Snowflake IDs).
  */
+@Deprecated(since = "0.11.0", forRemoval = true)
 public class LongIdMapper implements IdMapper<Long> {
 
 	private final String domainType;
@@ -25,7 +26,7 @@ public class LongIdMapper implements IdMapper<Long> {
 	}
 
 	@Override
-	public long getOrAssignId(Long rawId) {
+	public synchronized long getOrAssignId(Long rawId) {
 		Objects.requireNonNull(rawId, "rawId must not be null");
 		return rawToDenseMap.computeIfAbsent(rawId, k -> {
 			long newId = sequence.getAndIncrement();
@@ -55,7 +56,7 @@ public class LongIdMapper implements IdMapper<Long> {
 
 	@Override
 	public Long getId(Long rawId) {
-		return rawToDenseMap.get(rawId);
+		return (rawId == null) ? null : rawToDenseMap.get(rawId);
 	}
 
 	@Override

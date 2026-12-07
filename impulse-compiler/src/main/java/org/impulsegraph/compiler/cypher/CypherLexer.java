@@ -156,20 +156,42 @@ public final class CypherLexer {
 	}
 
 	private CypherToken scanString(char quote, int startPos, int startLine, int startCol) {
-		int contentStart = cursor;
+		StringBuilder sb = new StringBuilder();
 		while (!isAtEnd() && peek() != quote) {
-			if (peek() == '\n') {
+			char c = advance();
+			if (c == '\n') {
 				line++;
 				col = 1;
+				sb.append(c);
+			} else if (c == '\\') {
+				if (isAtEnd()) {
+					return new CypherToken(CypherTokenType.ERROR, "Unterminated escape sequence in string literal",
+							startPos, startLine, startCol);
+				}
+				char esc = advance();
+				switch (esc) {
+					case '"' -> sb.append('"');
+					case '\'' -> sb.append('\'');
+					case '\\' -> sb.append('\\');
+					case 'n' -> sb.append('\n');
+					case 'r' -> sb.append('\r');
+					case 't' -> sb.append('\t');
+					case '\n' -> {
+						line++;
+						col = 1;
+						sb.append('\\').append('\n');
+					}
+					default -> sb.append('\\').append(esc);
+				}
+			} else {
+				sb.append(c);
 			}
-			advance();
 		}
 		if (isAtEnd()) {
 			return new CypherToken(CypherTokenType.ERROR, "Unterminated string literal", startPos, startLine, startCol);
 		}
-		String content = src.substring(contentStart, cursor);
 		advance(); // consume closing quote
-		return new CypherToken(CypherTokenType.STRING_LITERAL, content, startPos, startLine, startCol);
+		return new CypherToken(CypherTokenType.STRING_LITERAL, sb.toString(), startPos, startLine, startCol);
 	}
 
 	private CypherToken scanNumber(int startPos, int startLine, int startCol) {

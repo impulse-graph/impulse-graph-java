@@ -13,6 +13,7 @@ import org.impulsegraph.compiler.cel.CelParser;
 import org.impulsegraph.compiler.passes.CompilerContext;
 import org.impulsegraph.compiler.passes.stage1.*;
 import org.impulsegraph.compiler.passes.stage2.*;
+import org.impulsegraph.vm.internal.PhysicalBindingPass;
 import org.impulsegraph.compiler.trace.CompilerOptions;
 import org.impulsegraph.compiler.trace.PassTracer;
 import org.impulsegraph.api.ImpulseGraphSnapshot;

@@ -13,6 +13,7 @@ import org.impulsegraph.compiler.cel.CelParser;
 import org.impulsegraph.compiler.passes.CompilerContext;
 import org.impulsegraph.compiler.passes.stage1.*;
 import org.impulsegraph.compiler.passes.stage2.*;
+import org.impulsegraph.vm.internal.PhysicalBindingPass;
 import org.impulsegraph.compiler.trace.CompilerOptions;
 import org.impulsegraph.compiler.trace.PassTracer;
 import org.impulsegraph.api.ImpulseGraphSnapshot;
@@ -98,7 +99,6 @@ public class PassBenchmarkSuite {
 		ast = ctx.executePass(VirtualRelationDecompositionPass.INSTANCE, ast);
 		ast = ctx.executePass(FilterPushdownPass.INSTANCE, ast);
 		ast = ctx.executePass(PhysicalBindingPass.INSTANCE, ast);
-		ast = ctx.executePass(RegisterAllocationPass.INSTANCE, ast);
 		return ast;
 	}
 }

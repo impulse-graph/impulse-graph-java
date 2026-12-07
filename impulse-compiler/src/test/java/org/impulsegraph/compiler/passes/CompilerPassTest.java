@@ -5,6 +5,7 @@ import org.impulsegraph.api.RelationSnapshot;
 import org.impulsegraph.compiler.ast.*;
 import org.impulsegraph.compiler.passes.stage1.*;
 import org.impulsegraph.compiler.passes.stage2.*;
+import org.impulsegraph.vm.internal.PhysicalBindingPass;
 import org.impulsegraph.compiler.trace.CompilerOptions;
 import org.impulsegraph.compiler.trace.PassTracer;
 import org.impulsegraph.api.ImpulseGraphSnapshot;
@@ -78,7 +79,6 @@ public class CompilerPassTest {
 			bound = ctx.executePass(DirectionSelectionPass.INSTANCE, bound);
 			bound = ctx.executePass(FilterPushdownPass.INSTANCE, bound);
 			bound = ctx.executePass(PhysicalBindingPass.INSTANCE, bound);
-			bound = ctx.executePass(RegisterAllocationPass.INSTANCE, bound);
 
 			assertNotNull(bound);
 			assertInstanceOf(ScmProgram.class, bound);

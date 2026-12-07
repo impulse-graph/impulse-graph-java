@@ -10,6 +10,10 @@
     </parent>
 
     <artifactId>impulse-clojure</artifactId>
+
+    <properties>
+        <impulse.automaticModuleName>org.impulsegraph.clojure</impulse.automaticModuleName>
+    </properties>
     <packaging>jar</packaging>
     <name>Impulse Graph Engine - Clojure / Scheme Lisp DSL</name>
     <description>Homoiconic Clojure and S-Expression DSL for Impulse Graph Engine</description>

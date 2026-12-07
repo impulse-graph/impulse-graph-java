@@ -25,8 +25,11 @@ public final class ImpulseCompilerRegistry {
 			return c;
 		}
 
-		ServiceLoader<ImpulseQueryCompiler> loader = ServiceLoader.load(ImpulseQueryCompiler.class);
-		Optional<ImpulseQueryCompiler> first = loader.findFirst();
+		Optional<ImpulseQueryCompiler> first = ServiceLoader.load(ImpulseQueryCompiler.class).findFirst();
+		if (first.isEmpty()) {
+			first = ServiceLoader.load(ImpulseQueryCompiler.class, ImpulseCompilerRegistry.class.getClassLoader())
+					.findFirst();
+		}
 		if (first.isPresent()) {
 			REGISTERED_COMPILER.compareAndSet(null, first.get());
 			return REGISTERED_COMPILER.get();

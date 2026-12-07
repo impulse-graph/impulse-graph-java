@@ -18,7 +18,7 @@ import org.impulsegraph.compiler.passes.stage1.AlgebraicTypeInferencePass;
 import org.impulsegraph.compiler.passes.stage1.ParameterBindingPass;
 import org.impulsegraph.compiler.passes.stage1.PreBindValidator;
 import org.impulsegraph.compiler.passes.stage1.ZoneMapPruningPass;
-import org.impulsegraph.compiler.passes.stage2.PhysicalBindingPass;
+import org.impulsegraph.vm.internal.PhysicalBindingPass;
 import org.impulsegraph.compiler.trace.CompilerOptions;
 import org.impulsegraph.compiler.trace.PassTracer;
 import org.impulsegraph.api.ImpulseGraphSnapshot;

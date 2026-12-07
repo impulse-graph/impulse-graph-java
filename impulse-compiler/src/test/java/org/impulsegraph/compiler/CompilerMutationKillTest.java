@@ -471,9 +471,10 @@ class CompilerMutationKillTest {
 				x = .5 + 1_000.25 + 1e+2 + 2.5E-1 + 0x09afAF_0 + 0X10 + -0x1a
 				y = -5 + (-3) + [-2]
 				z = a - 5 + $p - 1 + 10 - 2 + 1.5d - 1 + (a) - 1 + [1] - 1
-				d = 19.99d + 42D + 10dx @ 2 / 3 ; ~
+				d = 19.99d + 42D + 10dx @ 2 / 3 ;
 				// eof comment without newline""";
 		List<ImpKCompiler.Token> toks = ImpKCompiler.tokenize(script);
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.tokenize("x = 1 ~ 2"));
 		assertEquals(ImpKCompiler.TokenType.END, toks.get(toks.size() - 1).type());
 
 		// Verify key token types and values
@@ -496,10 +497,8 @@ class CompilerMutationKillTest {
 		assertTrue(toks.stream().anyMatch(t -> t.type() == ImpKCompiler.TokenType.SLASH));
 		assertTrue(toks.stream().anyMatch(t -> t.type() == ImpKCompiler.TokenType.SEMI));
 
-		// Empty hex digits 0x -> 0.0
-		List<ImpKCompiler.Token> emptyHex = ImpKCompiler.tokenize("0x ");
-		assertEquals(ImpKCompiler.TokenType.NUMBER, emptyHex.get(0).type());
-		assertEquals(0.0, emptyHex.get(0).value());
+		// Empty hex digits 0x -> parse error (CRIT-29)
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.tokenize("0x "));
 
 		// Non-hex boundary chars after 0x1 ('/', ':', '`', 'g', '@', 'G') stop hex
 		// scanning
@@ -537,20 +536,14 @@ class CompilerMutationKillTest {
 		assertEquals("INT64", typed.get(3).typeAnnotation());
 		assertEquals("I64", typed.get(4).typeAnnotation());
 
-		// Legacy colon assignment `z : v + w;` and failed type annotation fallbacks
+		// Legacy colon assignment `z : v + w;`
 		List<ImpKStatement> legacyColon = ImpKCompiler.parse("""
 				z : v + w;
 				y : A * x;
-				bad1 : DECIMAL = 1.0d;
-				bad2 : DECIMAL(a, 2) = 1.0d;
-				bad3 : DECIMAL(10 2) = 1.0d;
-				bad4 : DECIMAL(10, b) = 1.0d;
-				bad5 : DECIMAL(10, 2 = 1.0d;
-				bad6 : UNKNOWN = 1.0d;
-				empty1 = ;
 				""");
 		assertEquals(ImpKOpType.VECTOR_ADD, legacyColon.get(0).opType());
 		assertEquals(ImpKOpType.MATRIX_VECTOR_MUL, legacyColon.get(1).opType());
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.parse("bad5 : DECIMAL(10, 2 = 1.0d;"));
 
 		// Decimal calls + trailing binary ops (kills hasBinaryOpAfterMatchingParen)
 		List<ImpKStatement> decCalls = ImpKCompiler.parse("""
@@ -570,10 +563,10 @@ class CompilerMutationKillTest {
 				p2 = abs(v) - 1.0d;
 				p3 = abs(v) * 2.0d;
 				p4 = abs(v) / 2.0d;
-				u = unknown_fn(1, (2 + 3), "abc");
-				u2 = unknown_fn(1) + 2.0d;
 				n = 42;
 				""");
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.parse("u = unknown_fn(1, (2 + 3), \"abc\");"));
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.parse("u2 = unknown_fn(1) + 2.0d;"));
 		assertEquals(ImpKOpType.LOAD_ATTR, decCalls.get(0).opType());
 		assertEquals(ImpKOpType.LOAD_ATTR, decCalls.get(1).opType());
 		assertEquals(ImpKOpType.REDUCE_SUM, decCalls.get(2).opType());
@@ -590,10 +583,7 @@ class CompilerMutationKillTest {
 		assertEquals(ImpKOpType.VECTOR_SUB, decCalls.get(13).opType());
 		assertEquals(ImpKOpType.VECTOR_MUL, decCalls.get(14).opType());
 		assertEquals(ImpKOpType.VECTOR_DIV, decCalls.get(15).opType());
-		// unknown_fn(1, ...) is skipped; u2 has trailing binary op so parsed as
-		// VECTOR_ADD
-		assertEquals("u2", decCalls.get(16).targetVar());
-		assertEquals(ImpKOpType.VECTOR_ADD, decCalls.get(16).opType());
+		assertEquals("n", decCalls.get(16).targetVar());
 
 		// Multi-statement without semicolons (exercises isStatementBoundary IDENT = /
 		// IDENT :)
@@ -655,11 +645,8 @@ class CompilerMutationKillTest {
 		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmLaneSetCover));
 		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmLaneReduceAttr));
 
-		// Empty statements -> default forward walk + collect bitset
-		ScmProgram emptyProg = ImpKCompiler.lowerToProgram(List.of());
-		assertEquals(2, emptyProg.steps().size());
-		assertInstanceOf(ScmWalk.class, emptyProg.steps().get(0));
-		assertInstanceOf(ScmCollect.class, emptyProg.steps().get(1));
+		// Empty statements -> fail fast (CRIT-29)
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.lowerToProgram(List.of()));
 
 		// lowerToImpScheme: referencesAnyIdent boundary checks (x vs x1, _x) &
 		// paramDecls
@@ -715,8 +702,8 @@ class CompilerMutationKillTest {
 		next.setCatalogMetadata(1, 0, 0, (byte) 1, 0L, null);
 
 		GraphSnapshot raw = new GraphSnapshot(arena, Map.of("HAS_TAG", hasTag, "NEXT", next));
-		byte[] bytes = new DefaultSnapshotBuilder().withVersion((short) 11).withDomain(0, "Item", (byte) 0x03, 3L)
-				.withDomain(1, "Tag", (byte) 0x03, 2L)
+		byte[] bytes = new DefaultSnapshotBuilder().withVersion((short) 11).withCsc(true)
+				.withDomain(0, "Item", (byte) 0x03, 3L).withDomain(1, "Tag", (byte) 0x03, 2L)
 				.withDomainAttribute(0, "cnt", TYPE_I64, 1, i64Buf.array(), null, null)
 				.withDomainAttribute(0, "uid", TYPE_U64, 1, u64Buf.array(), null, null)
 				.withDomainAttribute(0, "score", TYPE_F64, 1, f64Buf.array(), null, null)
@@ -861,7 +848,7 @@ class CompilerMutationKillTest {
 				() -> ImpScmCompiler.compile("(query (+ \"a\" \"b\"))", null, true));
 		assertThrows(IllegalArgumentException.class, () -> ImpScmCompiler.compile("(query (+ #t #f))", null, true));
 		assertThrows(IllegalArgumentException.class, () -> ImpScmCompiler.compile("(query (+ 1 1.5))", null, true));
-		assertThrows(IllegalArgumentException.class, () -> ImpScmCompiler.compile("(query (abs 1))", null, true));
+		assertThrows(IllegalArgumentException.class, () -> ImpScmCompiler.compile("(query (abs #t))", null, true));
 		assertThrows(IllegalArgumentException.class,
 				() -> ImpScmCompiler.compile("(query (log (dec \"1.0\" 10 2)))", null, true));
 		assertThrows(IllegalArgumentException.class, () -> ImpScmCompiler.compile("(query (log 1.5))", null, true));

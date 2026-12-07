@@ -821,14 +821,16 @@ public final class ImpulsePillar4Ops {
 			return;
 		}
 		ImpulseVector col = view.getNodeAttr(domId, attrId);
+		ImpulseSnapshotView.OffHeapAttrColumn off = null;
 		if (col == null) {
-			ImpulseSnapshotView.OffHeapAttrColumn off = view.getOffHeapNodeAttr(domId, attrId);
+			off = view.getOffHeapNodeAttr(domId, attrId);
 			if (off == null) {
 				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 				return;
 			}
-			col = materializeOffHeapColumn(ws, off);
 		}
+		int colLen = (col != null) ? col.length : off.count();
+		int colTag = (col != null) ? col.elemTag : off.elemTag();
 		int domCard = (int) view.domainCards[domId];
 		boolean accum = (flags & FLAG_ACCUM) != 0;
 		boolean scalarRhs = (flags & FLAG_SCALAR_RHS) != 0;
@@ -857,19 +859,19 @@ public final class ImpulsePillar4Ops {
 
 		for (int si = 0; si < srcLen; si++) {
 			int u = srcIds[si];
-			if (u < 0 || u >= col.length) {
+			if (u < 0 || u >= colLen) {
 				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 				return;
 			}
-			boolean colValid = col.isValidAt(u);
+			boolean colValid = (col != null) ? col.isValidAt(u) : off.isValidAt(u);
 			boolean keep = false;
 			if (subop == SUBOP_NODE_FILTER_IS_NULL) {
 				keep = !colValid;
 			} else if (subop == SUBOP_NODE_FILTER_IS_NOT_NULL) {
 				keep = colValid;
 			} else if (colValid) {
-				if (col.elemTag == ImpulseVector.TAG_F64) {
-					double x = col.f64Data[u];
+				if (colTag == ImpulseVector.TAG_F64) {
+					double x = (col != null) ? col.f64Data[u] : off.readF64(u);
 					boolean rhsOk = scalarRhs
 							? ImpulsePillar4MathOps.isScalarF64BitsValid(ws, s2)
 							: (vS2 != null
@@ -899,9 +901,9 @@ public final class ImpulsePillar4Ops {
 							}
 						}
 					}
-				} else if (col.elemTag == ImpulseVector.TAG_I64 || col.elemTag == ImpulseVector.TAG_U64) {
-					boolean isU = (col.elemTag == ImpulseVector.TAG_U64);
-					long x = col.i64Data[u];
+				} else if (colTag == ImpulseVector.TAG_I64 || colTag == ImpulseVector.TAG_U64) {
+					boolean isU = (colTag == ImpulseVector.TAG_U64);
+					long x = (col != null) ? col.i64Data[u] : off.readI64(u);
 					boolean loOk = scalarRhs
 							? ws.isRValid(s2)
 							: (vS2 != null

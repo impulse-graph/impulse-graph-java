@@ -3,6 +3,7 @@ package org.impulsegraph.vm;
 import org.impulsegraph.api.ImpulseGraphSnapshot;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
 import org.impulsegraph.api.bitset.OffHeapBitSet;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.compiler.ast.ImpScmNode;
 import org.impulsegraph.compiler.ast.ScmCollect;
 import org.impulsegraph.compiler.ast.ScmProgram;
@@ -14,7 +15,10 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Immutable v0.11 compiled execution plan bridging
@@ -62,11 +66,15 @@ public final class ImpulseCompiledQuery {
 			ImpulseMemoryPlanner.MemoryPlan memoryPlan, ImpulseInterpreter.SnapshotBinding interpreterBinding) {
 	}
 
+	private static final int MAX_POOLED_WORKSPACES = 16;
+
 	private final ImpScmNode ast;
 	private final int startDomainId;
 	private final ScmCollect.Format collectFormat;
 	private final AtomicReference<BindingState> bindingState;
-	private final ThreadLocal<ImpulseWorkspace> threadWorkspace = new ThreadLocal<>();
+	private final ReentrantLock rebindLock = new ReentrantLock();
+	private final ConcurrentLinkedQueue<ImpulseWorkspace> workspacePool = new ConcurrentLinkedQueue<>();
+	private final AtomicInteger pooledWorkspaceCount = new AtomicInteger(0);
 
 	public ImpulseCompiledQuery(ImpScmNode ast, ImpulseGraphSnapshot initialSnapshot) {
 		this(ast, initialSnapshot, 0);
@@ -105,24 +113,30 @@ public final class ImpulseCompiledQuery {
 		return new BindingState(snapshot, view, compiled, domCards, maxCard, plan, interpreterBinding);
 	}
 
-	public synchronized void rebind(ImpulseGraphSnapshot newSnapshot) {
+	public void rebind(ImpulseGraphSnapshot newSnapshot) {
 		rebindAndGet(newSnapshot);
 	}
 
-	private synchronized BindingState rebindAndGet(ImpulseGraphSnapshot newSnapshot) {
+	private BindingState rebindAndGet(ImpulseGraphSnapshot newSnapshot) {
 		Objects.requireNonNull(newSnapshot, "newSnapshot must not be null");
-		BindingState cur = bindingState.get();
-		if (cur.snapshot() == newSnapshot) {
-			return cur;
-		}
-		for (String relName : cur.compiled().relationIdMap().keySet()) {
-			if (relName != null && !relName.isEmpty() && newSnapshot.getRelationSnapshot(relName) == null) {
-				throw new IllegalStateException("Required relation '" + relName + "' is missing in target snapshot");
+		rebindLock.lock();
+		try {
+			BindingState cur = bindingState.get();
+			if (cur.snapshot() == newSnapshot) {
+				return cur;
 			}
+			for (String relName : cur.compiled().relationIdMap().keySet()) {
+				if (relName != null && !relName.isEmpty() && newSnapshot.getRelationSnapshot(relName) == null) {
+					throw new IllegalStateException(
+							"Required relation '" + relName + "' is missing in target snapshot");
+				}
+			}
+			BindingState next = bindToSnapshot(newSnapshot);
+			bindingState.set(next);
+			return next;
+		} finally {
+			rebindLock.unlock();
 		}
-		BindingState next = bindToSnapshot(newSnapshot);
-		bindingState.set(next);
-		return next;
 	}
 
 	public ImpulseGraphSnapshot currentSnapshot() {
@@ -151,11 +165,14 @@ public final class ImpulseCompiledQuery {
 		if (targetSnapshot != null) {
 			targetSnapshot.enterQuery();
 		}
+		ImpulseWorkspace ws = null;
 		try {
-			ImpulseWorkspace ws = threadWorkspace.get();
+			ws = workspacePool.poll();
+			if (ws != null) {
+				pooledWorkspaceCount.decrementAndGet();
+			}
 			if (ws == null || ws.maxDomainCard < state.maxDomCard()) {
 				ws = new ImpulseWorkspace(state.maxDomCard());
-				threadWorkspace.set(ws);
 			}
 			ws.reset();
 			state.compiled().container().loadIntoWorkspace(ws);
@@ -173,6 +190,14 @@ public final class ImpulseCompiledQuery {
 
 			return materializeOutput(ws, state, executionArena);
 		} finally {
+			if (ws != null && pooledWorkspaceCount.get() < MAX_POOLED_WORKSPACES) {
+				ws.reset();
+				if (pooledWorkspaceCount.incrementAndGet() <= MAX_POOLED_WORKSPACES) {
+					workspacePool.offer(ws);
+				} else {
+					pooledWorkspaceCount.decrementAndGet();
+				}
+			}
 			if (targetSnapshot != null) {
 				targetSnapshot.exitQuery();
 			}
@@ -208,9 +233,17 @@ public final class ImpulseCompiledQuery {
 		return new long[0];
 	}
 
+	private static OffHeapBitSet allocBitSet(int bitCount, Arena executionArena) {
+		int cap = Math.max(1, bitCount);
+		if (executionArena != null) {
+			return new OffHeapBitSet(executionArena, cap);
+		}
+		int words = (cap + 63) >>> 6;
+		return new OffHeapBitSet(OffHeapSlice.ofArray(new long[words]), cap);
+	}
+
 	private Object materializeOutput(ImpulseWorkspace ws, BindingState state, Arena executionArena) {
 		ImpulseVector out = ws.getOutput(0);
-		Arena arena = (executionArena != null) ? executionArena : Arena.ofAuto();
 		if (out == null) {
 			// Fallback when program had no explicit OP_COLLECT (e.g. MultiLane collect)
 			int fReg = state.compiled().finalFReg();
@@ -219,17 +252,17 @@ public final class ImpulseCompiledQuery {
 				if (f.multiLane) {
 					return frontierToLaneFrontier(f);
 				}
-				return frontierToBitSet(f, arena);
+				return frontierToBitSet(f, executionArena);
 			}
 			for (int f = 0; f < 8; f++) {
 				if (ws.isFInitialized(f)) {
 					if (ws.fRegs[f].multiLane) {
 						return frontierToLaneFrontier(ws.fRegs[f]);
 					}
-					return frontierToBitSet(ws.fRegs[f], arena);
+					return frontierToBitSet(ws.fRegs[f], executionArena);
 				}
 			}
-			return new OffHeapBitSet(arena, Math.max(64, state.maxDomCard()));
+			return allocBitSet(Math.max(64, state.maxDomCard()), executionArena);
 		}
 
 		if (collectFormat == ScmCollect.Format.COUNT || collectFormat == ScmCollect.Format.SCALAR
@@ -249,7 +282,7 @@ public final class ImpulseCompiledQuery {
 		switch (out.elemTag) {
 			case ImpulseVector.TAG_BOOL_3VL -> {
 				int n = Math.max(1, out.length);
-				OffHeapBitSet bs = new OffHeapBitSet(arena, n);
+				OffHeapBitSet bs = allocBitSet(n, executionArena);
 				int words = (out.length + 63) >>> 6;
 				if (out.boolDataBits != null) {
 					for (int w = 0; w < words; w++) {
@@ -286,7 +319,7 @@ public final class ImpulseCompiledQuery {
 				return arr;
 			}
 			default -> {
-				return new OffHeapBitSet(arena, Math.max(64, state.maxDomCard()));
+				return allocBitSet(Math.max(64, state.maxDomCard()), executionArena);
 			}
 		}
 	}
@@ -305,9 +338,9 @@ public final class ImpulseCompiledQuery {
 		return new VmLaneFrontier(VmLaneFrontier.selectLaneWidth(ac), ac, activeMask, n, lanes, null);
 	}
 
-	private static OffHeapBitSet frontierToBitSet(ImpulseFrontier f, Arena arena) {
+	private static OffHeapBitSet frontierToBitSet(ImpulseFrontier f, Arena executionArena) {
 		int cap = Math.max(1, f.domainCard);
-		OffHeapBitSet bs = new OffHeapBitSet(arena, cap);
+		OffHeapBitSet bs = allocBitSet(cap, executionArena);
 		for (int u : f.toSortedArray()) {
 			if (u >= 0 && u < cap) {
 				bs.set(u);
@@ -329,10 +362,10 @@ public final class ImpulseCompiledQuery {
 			int op = (int) (w & 0xFFL);
 			int sub = (int) ((w >>> 8) & 0xFL);
 			int fl = (int) ((w >>> 12) & 0xFL);
-			int dst = (int) ((w >>> 16) & 0xFL);
-			int s1 = (int) ((w >>> 20) & 0xFL);
-			int s2 = (int) ((w >>> 24) & 0xFL);
-			int s3 = (int) ((w >>> 28) & 0xFL);
+			int s1 = (int) ((w >>> 16) & 0xFL);
+			int dst = (int) ((w >>> 20) & 0xFL);
+			int s3 = (int) ((w >>> 24) & 0xFL);
+			int s2 = (int) ((w >>> 28) & 0xFL);
 			int imm = (int) (w >>> 32);
 			String name = (op >= 0 && op < ImpulseIsaTables.OPCODE_NAME.length
 					&& ImpulseIsaTables.OPCODE_NAME[op] != null)
@@ -340,6 +373,10 @@ public final class ImpulseCompiledQuery {
 							: String.format("OP_0x%02X", op);
 			sb.append(String.format("0x%04X: %-24s [sub=%d, fl=0x%X, dst=%d, s1=%d, s2=%d, s3=%d, imm=0x%08X]\n", pc,
 					name, sub, fl, dst, s1, s2, s3, imm));
+			if ((fl & ImpulseIsaTables.FLAG_EXTENDED) != 0 && pc + 1 < words.length) {
+				pc++;
+				sb.append(String.format("0x%04X: %-24s [ext64=0x%016X]\n", pc, "EXT_PAYLOAD", words[pc]));
+			}
 		}
 		sb.append("=========================================================================\n");
 		return sb.toString();

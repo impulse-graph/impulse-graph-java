@@ -4,18 +4,22 @@ import org.impulsegraph.compiler.ast.ImpScmNode;
 import org.impulsegraph.api.ImpulseGraphSnapshot;
 import org.impulsegraph.vm.CompiledQuery;
 
+import java.util.Collections;
+import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.WeakHashMap;
 
 /**
  * Immutable registered query object encapsulating the Stage 1 normalized
  * ImpScheme AST and snapshot-bound executable CompiledQuery cache.
  */
+@Deprecated(since = "0.11.0", forRemoval = true)
 public final class QueryObject {
 	private final String name;
 	private final String sourceQuery;
 	private final ImpScmNode stage1Ast;
-	private final ConcurrentHashMap<ImpulseGraphSnapshot, CompiledQuery> compiledPlanCache = new ConcurrentHashMap<>();
+	private final Map<ImpulseGraphSnapshot, CompiledQuery> compiledPlanCache = Collections
+			.synchronizedMap(new WeakHashMap<>());
 
 	public QueryObject(String name, String sourceQuery, ImpScmNode stage1Ast) {
 		this.name = Objects.requireNonNull(name, "name must not be null");

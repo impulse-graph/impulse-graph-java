@@ -158,9 +158,9 @@ public class CelLexerAndMathTest {
 			assertEquals(CelTokenType.AMP_AMP, lexer.nextToken().type());
 			assertEquals(CelTokenType.PIPE_PIPE, lexer.nextToken().type());
 			assertEquals(CelTokenType.BANG, lexer.nextToken().type());
-			// Single = yields END_OF_FILE fallback token; & and | yield bitwise AMP and
-			// PIPE
-			assertEquals(CelTokenType.END_OF_FILE, lexer.nextToken().type());
+			// Single = throws IllegalArgumentException (CRIT-25); & and | yield bitwise AMP
+			// and PIPE
+			assertThrows(IllegalArgumentException.class, lexer::nextToken);
 			assertEquals(CelTokenType.AMP, lexer.nextToken().type());
 			assertEquals(CelTokenType.PIPE, lexer.nextToken().type());
 			assertEquals(CelTokenType.END_OF_FILE, lexer.nextToken().type());
@@ -387,7 +387,7 @@ public class CelLexerAndMathTest {
 			assertEquals("(stream-cmp-gte a b)", CelCompiler.toImpScheme(CelAstNode.makeBinary(">=", lhs, rhs), true));
 
 			assertEquals("(<= a b)", CelCompiler.toImpScheme(CelAstNode.makeBinary("<=", lhs, rhs), false));
-			assertEquals("(<= a b)", CelCompiler.toImpScheme(CelAstNode.makeBinary("<=", lhs, rhs), true));
+			assertEquals("(stream-cmp-lte a b)", CelCompiler.toImpScheme(CelAstNode.makeBinary("<=", lhs, rhs), true));
 
 			assertEquals("(vec-cmp-eq a b)", CelCompiler.toImpScheme(CelAstNode.makeBinary("==", lhs, rhs), false));
 			assertEquals("(stream-cmp-eq a b)", CelCompiler.toImpScheme(CelAstNode.makeBinary("==", lhs, rhs), true));

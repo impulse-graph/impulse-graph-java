@@ -31,8 +31,11 @@ public final class ExprLowerer {
 
 	private static final Pattern DECIMAL_TYPE_SPEC = Pattern
 			.compile("(?is)^DECIMAL\\s*\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\)$");
+	private static final Pattern SCM_DECIMAL_TYPE_SPEC = Pattern
+			.compile("(?is)^\\(\\s*decimal\\s+(\\d+)\\s+(\\d+)\\s*\\)$");
 	private static final Pattern CAST_FN_DECIMAL = Pattern
 			.compile("(?is)^decimal\\s*\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\)$");
+	private static final Pattern VALID_PARAM_NAME = Pattern.compile("^[@$][A-Za-z0-9_]+$");
 
 	private ExprLowerer() {
 	}
@@ -85,7 +88,7 @@ public final class ExprLowerer {
 			}
 			case LITERAL_BOOL -> node.boolVal() ? "#t" : "#f";
 			case LITERAL_STRING -> "\"" + escapeString(node.strVal()) + "\"";
-			case PARAMETER_REF -> node.text();
+			case PARAMETER_REF -> validateParamName(node.text());
 			case IDENTIFIER -> identResolver != null ? identResolver.apply(node.text()) : node.text();
 			case MEMBER_ACCESS -> {
 				CelAstNode obj = node.children().get(0);
@@ -93,7 +96,7 @@ public final class ExprLowerer {
 				if (obj.kind() == CelAstNode.Kind.IDENTIFIER && memberResolver != null) {
 					yield memberResolver.apply(obj.text(), member);
 				}
-				yield "(attr " + toImpScheme(obj, identResolver, memberResolver) + " \"" + member + "\")";
+				yield "(attr " + toImpScheme(obj, identResolver, memberResolver) + " \"" + escapeString(member) + "\")";
 			}
 			case UNARY_OP -> {
 				String op = node.text();
@@ -217,8 +220,12 @@ public final class ExprLowerer {
 	public static String normalizeParamType(String rawType) {
 		Objects.requireNonNull(rawType, "rawType must not be null");
 		String t = rawType.trim();
-		if (t.startsWith("(") && t.endsWith(")")) {
-			return t;
+		Matcher mScm = SCM_DECIMAL_TYPE_SPEC.matcher(t);
+		if (mScm.matches()) {
+			int p = Integer.parseInt(mScm.group(1));
+			int s = Integer.parseInt(mScm.group(2));
+			Decimal64.validatePrecisionScale(p, s);
+			return "(decimal " + p + " " + s + ")";
 		}
 		Matcher m = DECIMAL_TYPE_SPEC.matcher(t);
 		if (m.matches()) {
@@ -235,6 +242,17 @@ public final class ExprLowerer {
 			case "STR", "STRING" -> "str";
 			default -> throw new IllegalArgumentException("PARSE_ERROR: unsupported parameter type '" + rawType + "'");
 		};
+	}
+
+	/**
+	 * Validates that a parameter reference name matches {@code ^[@$][A-Za-z0-9_]+$}
+	 * to prevent S-expression injection.
+	 */
+	public static String validateParamName(String name) {
+		if (name == null || !VALID_PARAM_NAME.matcher(name).matches()) {
+			throw new IllegalArgumentException("PARSE_ERROR: invalid parameter name '" + name + "'");
+		}
+		return name;
 	}
 
 	/**
@@ -302,9 +320,11 @@ public final class ExprLowerer {
 	}
 
 	/**
-	 * Normalizes case-insensitive word-bounded {@code AND}, {@code OR}, and
-	 * {@code NOT} keywords outside quoted strings to {@code &&}, {@code ||}, and
-	 * {@code !} for {@link CelParser}.
+	 * Normalizes case-insensitive word-bounded {@code AND} and {@code OR} keywords
+	 * outside quoted strings and member accesses (after {@code .}) to {@code &&}
+	 * and {@code ||} for {@link CelParser}. {@code NOT} is left intact so
+	 * {@link CelParser} parses it natively with SQL/Cypher precedence (lower than
+	 * comparisons, higher than {@code AND}/{@code OR}).
 	 */
 	static String normalizeLogicalKeywords(String source) {
 		StringBuilder out = new StringBuilder(source.length() + 4);
@@ -316,7 +336,15 @@ public final class ExprLowerer {
 				i = skipString(source, i, out);
 				continue;
 			}
-			boolean boundaryBefore = (i == 0 || !isIdentPart(source.charAt(i - 1)));
+			boolean precededByDot = false;
+			int p = i - 1;
+			while (p >= 0 && Character.isWhitespace(source.charAt(p))) {
+				p--;
+			}
+			if (p >= 0 && source.charAt(p) == '.') {
+				precededByDot = true;
+			}
+			boolean boundaryBefore = !precededByDot && (i == 0 || !isIdentPart(source.charAt(i - 1)));
 			if (boundaryBefore && i + 3 <= n && source.regionMatches(true, i, "AND", 0, 3)
 					&& (i + 3 == n || !isIdentPart(source.charAt(i + 3)))) {
 				out.append("&&");
@@ -327,12 +355,6 @@ public final class ExprLowerer {
 					&& (i + 2 == n || !isIdentPart(source.charAt(i + 2)))) {
 				out.append("||");
 				i += 2;
-				continue;
-			}
-			if (boundaryBefore && i + 3 <= n && source.regionMatches(true, i, "NOT", 0, 3)
-					&& (i + 3 == n || !isIdentPart(source.charAt(i + 3)))) {
-				out.append('!');
-				i += 3;
 				continue;
 			}
 			out.append(c);
@@ -461,6 +483,21 @@ public final class ExprLowerer {
 	}
 
 	private static String escapeString(String s) {
-		return s.replace("\\", "\\\\").replace("\"", "\\\"");
+		if (s == null || s.isEmpty()) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder(s.length() + 4);
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			switch (c) {
+				case '\\' -> sb.append("\\\\");
+				case '"' -> sb.append("\\\"");
+				case '\n' -> sb.append("\\n");
+				case '\r' -> sb.append("\\r");
+				case '\t' -> sb.append("\\t");
+				default -> sb.append(c);
+			}
+		}
+		return sb.toString();
 	}
 }

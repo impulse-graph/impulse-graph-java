@@ -1,7 +1,7 @@
 package org.impulsegraph.compiler.explain;
 
 import org.impulsegraph.compiler.ast.ImpScmNode;
-import org.impulsegraph.compiler.emitter.ImpAsmDisassembler;
+import org.impulsegraph.compiler.disasm.ImpAsmDisassembler;
 import org.impulsegraph.compiler.emitter.ImpOpsBytecodeEmitter;
 import org.impulsegraph.compiler.passes.CompilerContext;
 import org.impulsegraph.compiler.passes.stage1.*;
@@ -10,8 +10,8 @@ import org.impulsegraph.compiler.registry.QueryObject;
 import org.impulsegraph.compiler.trace.CompilerOptions;
 import org.impulsegraph.compiler.trace.PassTracer;
 import org.impulsegraph.api.ImpulseGraphSnapshot;
+import org.impulsegraph.vm.internal.PhysicalBindingPass;
 
-import java.lang.foreign.Arena;
 import java.util.Objects;
 
 /**
@@ -54,7 +54,6 @@ public final class QueryExplainer {
 			ast = ctx2.executePass(DirectionSelectionPass.INSTANCE, ast);
 			ast = ctx2.executePass(FilterPushdownPass.INSTANCE, ast);
 			ast = ctx2.executePass(PhysicalBindingPass.INSTANCE, ast);
-			ast = ctx2.executePass(RegisterAllocationPass.INSTANCE, ast);
 
 			ImpOpsBytecodeEmitter.CompiledProgram program = ImpOpsBytecodeEmitter.emit(ast, snapshot);
 			sb.append(tracer.generateTraceReport());

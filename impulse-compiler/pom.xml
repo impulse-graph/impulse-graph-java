@@ -11,6 +11,10 @@
     </parent>
 
     <artifactId>impulse-compiler</artifactId>
+
+    <properties>
+        <impulse.automaticModuleName>org.impulsegraph.compiler</impulse.automaticModuleName>
+    </properties>
     <name>Impulse Graph Engine - Compiler Suite</name>
     <description>Pure Java 21 LTS ImpScheme (ImpScm), CEL, and Multi-Frontend Query Optimizer and Bytecode Compiler</description>
 

@@ -62,6 +62,7 @@
         <pitest.version>1.30.2</pitest.version>
         <pitest.junit5.version>1.2.3</pitest.junit5.version>
         <jazzer.version>0.30.0</jazzer.version>
+        <impulse.automaticModuleName>org.impulsegraph</impulse.automaticModuleName>
     </properties>
 
     <dependencyManagement>
@@ -127,6 +128,7 @@
                     <archive>
                         <manifestEntries>
                             <Multi-Release>true</Multi-Release>
+                            <Automatic-Module-Name>${impulse.automaticModuleName}</Automatic-Module-Name>
                         </manifestEntries>
                     </archive>
                 </configuration>

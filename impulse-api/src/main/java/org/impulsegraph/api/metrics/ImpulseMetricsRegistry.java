@@ -44,18 +44,16 @@ public interface ImpulseMetricsRegistry {
 		return 0;
 	}
 
-	AtomicReference<ImpulseMetricsRegistry> INSTANCE_HOLDER = new AtomicReference<>(NoopMetricsRegistry.INSTANCE);
-
 	static ImpulseMetricsRegistry getInstance() {
-		return INSTANCE_HOLDER.get();
+		return ImpulseMetricsHolder.INSTANCE.get();
 	}
 
 	static void setInstance(ImpulseMetricsRegistry registry) {
-		INSTANCE_HOLDER.set(registry != null ? registry : NoopMetricsRegistry.INSTANCE);
+		ImpulseMetricsHolder.INSTANCE.set(registry != null ? registry : NoopMetricsRegistry.INSTANCE);
 	}
 
 	static void resetToNoop() {
-		INSTANCE_HOLDER.set(NoopMetricsRegistry.INSTANCE);
+		ImpulseMetricsHolder.INSTANCE.set(NoopMetricsRegistry.INSTANCE);
 	}
 
 	class NoopMetricsRegistry implements ImpulseMetricsRegistry {

@@ -83,8 +83,8 @@ public final class QueryParams {
 	public static String normalizeName(String name) {
 		Objects.requireNonNull(name, "param name must not be null");
 		String trimmed = name.trim();
-		if (trimmed.isEmpty()) {
-			throw new IllegalArgumentException("param name must not be blank");
+		if (trimmed.isEmpty() || "$".equals(trimmed)) {
+			throw new IllegalArgumentException("param name must not be blank or bare '$'");
 		}
 		return trimmed.startsWith("$") ? trimmed : ("$" + trimmed);
 	}
@@ -110,12 +110,12 @@ public final class QueryParams {
 		// --- Frontier / Node seeds ---
 
 		public Builder bindNode(String name, long nodeId) {
-			return put(name, Kind.NODE, nodeId, "");
+			return put(name, Kind.NODE, nodeId, "NODE");
 		}
 
 		public Builder bindNodes(String name, long[] nodeIds) {
 			Objects.requireNonNull(nodeIds, "nodeIds must not be null");
-			return put(name, Kind.NODES, nodeIds.clone(), "");
+			return put(name, Kind.NODES, nodeIds.clone(), "FRONTIER");
 		}
 
 		public Builder bindNodes(String name, int[] nodeIds) {
@@ -124,7 +124,7 @@ public final class QueryParams {
 			for (int i = 0; i < nodeIds.length; i++) {
 				copy[i] = nodeIds[i];
 			}
-			return put(name, Kind.NODES, copy, "");
+			return put(name, Kind.NODES, copy, "FRONTIER");
 		}
 
 		public Builder bindNodes(String name, Collection<? extends Number> nodeIds) {
@@ -134,17 +134,17 @@ public final class QueryParams {
 			for (Number n : nodeIds) {
 				copy[i++] = Objects.requireNonNull(n, "nodeId element must not be null").longValue();
 			}
-			return put(name, Kind.NODES, copy, "");
+			return put(name, Kind.NODES, copy, "FRONTIER");
 		}
 
 		public Builder bindFrontier(String name, FrontierHandle frontier) {
 			Objects.requireNonNull(frontier, "frontier must not be null");
-			return put(name, Kind.FRONTIER, frontier, "");
+			return put(name, Kind.FRONTIER, frontier, "FRONTIER");
 		}
 
 		public Builder bindBitset(String name, ImpulseBitSet bitset) {
 			Objects.requireNonNull(bitset, "bitset must not be null");
-			return put(name, Kind.BITSET, bitset, "");
+			return put(name, Kind.BITSET, org.impulsegraph.api.bitset.OffHeapBitSet.heapCopy(bitset), "FRONTIER");
 		}
 
 		// --- Scalars ---

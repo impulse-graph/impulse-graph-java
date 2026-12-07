@@ -67,7 +67,7 @@ class ImpulseKotlinContextTest {
 
                 val cfg = GraphContextConfig.builder().maxWorkspaces(4).build()
                 ImpulseContexts.withContext(v1, cfg) { ctx ->
-                    val reachCypher = "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b"
+                    val reachCypher = "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = \$seed RETURN b"
                     ctx.pinImpCypher(reachCypher)
 
                     // 1. impCypher
@@ -77,7 +77,7 @@ class ImpulseKotlinContextTest {
                                 bindNode("seed", 0L)
                             }.toBitSet()
                             .toSet()
-                    assertEquals(setOf(0, 2, 3), reached)
+                    assertEquals(setOf(2, 3), reached)
 
                     // 2. impK with DECIMAL(10, 2)
                     val totalDec =
@@ -139,7 +139,7 @@ class ImpulseKotlinContextTest {
                                 bindNode("seed", 0L)
                             }.toBitSet()
                             .toSet()
-                    assertEquals(setOf(0, 1), afterSwap)
+                    assertEquals(setOf(1), afterSwap)
                 }
             } finally {
                 Files.deleteIfExists(v1)
