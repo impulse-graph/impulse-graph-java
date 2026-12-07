@@ -1285,7 +1285,11 @@ public final class ImpulsePillar3Ops {
 				boolean ok = rv.isValidAt(i);
 				rhsSnapValid[i] = ok;
 				if (ok)
-					rhsSnap[i] = (rv.elemTag == ImpulseVector.TAG_F64) ? rv.f64Data[i] : (double) rv.i64Data[i];
+					rhsSnap[i] = (rv.elemTag == ImpulseVector.TAG_F64)
+							? rv.f64Data[i]
+							: (rv.elemTag == ImpulseVector.TAG_U64
+									? ImpulseMath.u64ToF64(rv.i64Data[i])
+									: (double) rv.i64Data[i]);
 			}
 		}
 
@@ -1373,8 +1377,6 @@ public final class ImpulsePillar3Ops {
 								} else {
 									deltaVal[v] = isMin ? ieeeMinF64(deltaVal[v], cand) : ieeeMaxF64(deltaVal[v], cand);
 								}
-							} else if (has && cand == out[v] && (inNext[wi] & bit) == 0L) {
-								out[v] = isMin ? ieeeMinF64(out[v], cand) : ieeeMaxF64(out[v], cand);
 							}
 						}
 					}
@@ -1412,8 +1414,6 @@ public final class ImpulsePillar3Ops {
 								} else {
 									deltaVal[u] = isMin ? ieeeMinF64(deltaVal[u], cand) : ieeeMaxF64(deltaVal[u], cand);
 								}
-							} else if (has && cand == out[u] && (inNext[wi] & bit) == 0L) {
-								out[u] = isMin ? ieeeMinF64(out[u], cand) : ieeeMaxF64(out[u], cand);
 							}
 						}
 					}
@@ -1660,13 +1660,8 @@ public final class ImpulsePillar3Ops {
 					switch (subop) {
 						case 0 -> {
 							double prev = has ? out[v] : 0.0;
-							double sum = prev + contrib;
-							if (Double.isNaN(sum))
-								outValid[v >>> 6] &= ~(1L << (v & 63));
-							else {
-								out[v] = sum;
-								outValid[v >>> 6] |= (1L << (v & 63));
-							}
+							out[v] = prev + contrib;
+							outValid[v >>> 6] |= (1L << (v & 63));
 						}
 						case 2, 6 -> {
 							out[v] = has ? ieeeMinF64(out[v], contrib) : contrib;
@@ -1703,17 +1698,23 @@ public final class ImpulsePillar3Ops {
 					boolean has = ((outValid[u >>> 6] >>> (u & 63)) & 1L) != 0L;
 					if (subop == 1) {
 						double prev = has ? out[u] : 0.0;
-						double sum = prev + contrib;
-						if (Double.isNaN(sum))
-							outValid[u >>> 6] &= ~(1L << (u & 63));
-						else {
-							out[u] = sum;
-							outValid[u >>> 6] |= (1L << (u & 63));
-						}
+						out[u] = prev + contrib;
+						outValid[u >>> 6] |= (1L << (u & 63));
 					} else {
 						out[u] = has ? ieeeMinF64(out[u], contrib) : contrib;
 						outValid[u >>> 6] |= (1L << (u & 63));
 					}
+				}
+			}
+		}
+
+		if (subop == 0 || subop == 1) {
+			for (int i = 0; i < nOut; i++) {
+				int wi = i >>> 6;
+				long bit = 1L << (i & 63);
+				if ((outValid[wi] & bit) != 0L && Double.isNaN(out[i])) {
+					out[i] = 0.0;
+					outValid[wi] &= ~bit;
 				}
 			}
 		}
@@ -1764,7 +1765,7 @@ public final class ImpulsePillar3Ops {
 		}
 		if (!isCoo && !isRev && !fSrc.multiLane && (flags & FLAG_MASKED_S3) == 0
 				&& canRunForwardMorselZeroAlloc(program, hdrPc, endPc)) {
-			runForwardWalkMorselZeroAlloc(ws, view, rel, fSrc, program, hdrPc, endPc, outDom, stepsRef, maxSteps);
+			runForwardWalkMorselZeroAlloc(ws, bind, view, rel, fSrc, program, hdrPc, endPc, outDom, stepsRef, maxSteps);
 			return;
 		}
 
@@ -1953,9 +1954,9 @@ public final class ImpulsePillar3Ops {
 		return true;
 	}
 
-	private static void runForwardWalkMorselZeroAlloc(ImpulseWorkspace ws, ImpulseSnapshotView view,
-			ImpulseSnapshotView.RelView rel, ImpulseFrontier fSrc, long[] program, int hdrPc, int endPc, int defaultDom,
-			long[] stepsRef, long maxSteps) {
+	private static void runForwardWalkMorselZeroAlloc(ImpulseWorkspace ws, ImpulseInterpreter.SnapshotBinding bind,
+			ImpulseSnapshotView view, ImpulseSnapshotView.RelView rel, ImpulseFrontier fSrc, long[] program, int hdrPc,
+			int endPc, int defaultDom, long[] stepsRef, long maxSteps) {
 		int mMax = Math.max(1, ws.geometry.morselMax());
 		int mWords = Math.max(1, (mMax + 63) >>> 6);
 
@@ -1985,6 +1986,8 @@ public final class ImpulsePillar3Ops {
 		// Allocate dense bitset per committed sink (zero TreeSet/boxing)
 		long[] sinkBits0 = null, sinkBits1 = null, sinkBits2 = null, sinkBits3 = null;
 		long[] sinkBits4 = null, sinkBits5 = null, sinkBits6 = null, sinkBits7 = null;
+		int[][] sinkOverflow = null;
+		int[] sinkOverflowLen = null;
 		for (int d = 0; d < 8; d++) {
 			if ((commitMaskBits & (1 << d)) != 0 && sinkDom[d] < view.domainCards.length) {
 				int dcard = (int) view.domainCards[sinkDom[d]];
@@ -2192,6 +2195,11 @@ public final class ImpulsePillar3Ops {
 									scratchCmpData[i >>> 6] |= bit;
 							}
 						} else {
+							if (lhs.length < len || (!scalar
+									&& (rv == null || rv.elemTag != lhs.elemTag || rv.length != lhs.length))) {
+								ImpulsePillar4Ops.step(ws, bind, w);
+								break;
+							}
 							boolean isU64 = (lhs.elemTag == ImpulseVector.TAG_U64);
 							boolean rScOk = scalar && ws.isRValid(s2);
 							long rSc = rScOk ? ws.rRegs[s2] : 0L;
@@ -2199,9 +2207,7 @@ public final class ImpulsePillar3Ops {
 							for (int i = 0; i < len && i < lhs.length; i++) {
 								if (!lhs.isValidAt(i))
 									continue;
-								boolean hasY = scalar
-										? rScOk
-										: (rv != null && rv.elemTag == lhs.elemTag && i < rv.length && rv.isValidAt(i));
+								boolean hasY = scalar ? rScOk : rv.isValidAt(i);
 								if (!hasY)
 									continue;
 								long x = lI64[i];
@@ -2294,6 +2300,22 @@ public final class ImpulsePillar3Ops {
 									if ((targetBits[wi] & bit) == 0L) {
 										targetBits[wi] |= bit;
 									}
+								} else {
+									if (sinkOverflow == null) {
+										sinkOverflow = new int[8][]; // INVARIANT_ALLOW: rare OOB-domain commit
+																		// spillover
+										sinkOverflowLen = ws.arena.allocIntZeroed(8);
+									}
+									int curLen = sinkOverflowLen[dst];
+									if (sinkOverflow[dst] == null || curLen >= sinkOverflow[dst].length) {
+										int ncap = (sinkOverflow[dst] == null) ? 32 : (sinkOverflow[dst].length * 2);
+										int[] nb = ws.arena.allocInt(ncap);
+										if (curLen > 0)
+											System.arraycopy(sinkOverflow[dst], 0, nb, 0, curLen);
+										sinkOverflow[dst] = nb;
+									}
+									sinkOverflow[dst][curLen] = (int) v64;
+									sinkOverflowLen[dst] = curLen + 1;
 								}
 							}
 						} else {
@@ -2315,6 +2337,24 @@ public final class ImpulsePillar3Ops {
 											if ((targetBits[wi] & bit) == 0L) {
 												targetBits[wi] |= bit;
 											}
+										} else {
+											if (sinkOverflow == null) {
+												sinkOverflow = new int[8][]; // INVARIANT_ALLOW: rare OOB-domain commit
+																				// spillover
+												sinkOverflowLen = ws.arena.allocIntZeroed(8);
+											}
+											int curLen = sinkOverflowLen[dst];
+											if (sinkOverflow[dst] == null || curLen >= sinkOverflow[dst].length) {
+												int ncap = (sinkOverflow[dst] == null)
+														? 32
+														: (sinkOverflow[dst].length * 2);
+												int[] nb = ws.arena.allocInt(ncap);
+												if (curLen > 0)
+													System.arraycopy(sinkOverflow[dst], 0, nb, 0, curLen);
+												sinkOverflow[dst] = nb;
+											}
+											sinkOverflow[dst][curLen] = (int) v64;
+											sinkOverflowLen[dst] = curLen + 1;
 										}
 									}
 								}
@@ -2362,9 +2402,34 @@ public final class ImpulsePillar3Ops {
 					int card = 0;
 					for (int wi = 0; wi < dw; wi++)
 						card += Long.bitCount(b[wi]);
-					if (card > 0)
-						anyNonEmpty = true;
-					ws.fRegs[d].initFromDenseBits(dom, dcard, b, dw, card, ws.geometry, false);
+					int ovLen = (sinkOverflowLen != null) ? sinkOverflowLen[d] : 0;
+					if (ovLen > 0) {
+						int[] merged = ws.arena.allocInt(card + ovLen);
+						int p = 0;
+						for (int wi = 0; wi < dw; wi++) {
+							long wv = b[wi];
+							int base = wi << 6;
+							while (wv != 0L) {
+								merged[p++] = base + Long.numberOfTrailingZeros(wv);
+								wv &= (wv - 1L);
+							}
+						}
+						System.arraycopy(sinkOverflow[d], 0, merged, p, ovLen);
+						p += ovLen;
+						Arrays.sort(merged, 0, p);
+						int uniq = 0;
+						for (int i = 0; i < p; i++) {
+							if (i == 0 || merged[i] != merged[i - 1])
+								merged[uniq++] = merged[i];
+						}
+						if (uniq > 0)
+							anyNonEmpty = true;
+						ws.fRegs[d].initFromValidatedIds(dom, dcard, merged, uniq, ws.geometry, false);
+					} else {
+						if (card > 0)
+							anyNonEmpty = true;
+						ws.fRegs[d].initFromDenseBits(dom, dcard, b, dw, card, ws.geometry, false);
+					}
 					ws.setFInitialized(d, true);
 				}
 				if ((countMaskBits & (1 << d)) != 0) {
@@ -2413,6 +2478,9 @@ public final class ImpulsePillar3Ops {
 
 	private static final class MorselAccSlot {
 		ImpulseFrontier f;
+		int[] fOverflow;
+		int fOverflowCount;
+		int fOverflowCap;
 		long[] mlDense;
 		long[] mlNodes;
 		long[] mlMasks;
@@ -2430,6 +2498,9 @@ public final class ImpulsePillar3Ops {
 
 		void reset() {
 			f = null;
+			fOverflow = null;
+			fOverflowCount = 0;
+			fOverflowCap = 0;
 			mlDense = null;
 			mlNodes = null;
 			mlMasks = null;
@@ -2444,6 +2515,19 @@ public final class ImpulsePillar3Ops {
 			vI64 = null;
 			vI64Valid = null;
 			vI64Len = 0;
+		}
+
+		void addFOverflow(ImpulseWorkspace ws, int id) {
+			if (fOverflowCount >= fOverflowCap) {
+				int ncap = Math.max(32, fOverflowCap * 2);
+				int[] nb = ws.arena.allocInt(ncap);
+				if (fOverflowCount > 0) {
+					System.arraycopy(fOverflow, 0, nb, 0, fOverflowCount);
+				}
+				fOverflow = nb;
+				fOverflowCap = ncap;
+			}
+			fOverflow[fOverflowCount++] = id;
 		}
 
 		void addMlSparse(ImpulseWorkspace ws, long node, long mask) {
@@ -2784,10 +2868,22 @@ public final class ImpulsePillar3Ops {
 						int dcard = (int) view.domainCards[dom];
 						ImpulseFrontier af = slot.f;
 						int card = af.cardinality();
-						if (card > 0)
-							anyNonEmpty = true;
-						int[] ids = ws.arena.allocInt(Math.max(1, card));
+						int ovLen = slot.fOverflowCount;
+						int[] ids = ws.arena.allocInt(Math.max(1, card + ovLen));
 						int nIds = af.toSortedArrayInto(ids);
+						if (ovLen > 0) {
+							System.arraycopy(slot.fOverflow, 0, ids, nIds, ovLen);
+							int tot = nIds + ovLen;
+							Arrays.sort(ids, 0, tot);
+							int uniq = 0;
+							for (int i = 0; i < tot; i++) {
+								if (i == 0 || ids[i] != ids[i - 1])
+									ids[uniq++] = ids[i];
+							}
+							nIds = uniq;
+						}
+						if (nIds > 0)
+							anyNonEmpty = true;
 						ws.fRegs[d].initFromValidatedIds(dom, dcard, ids, nIds, ws.geometry, false);
 						ws.setFInitialized(d, true);
 					}
@@ -2836,24 +2932,26 @@ public final class ImpulsePillar3Ops {
 						int vw = Math.max(1, (n + 63) >>> 6);
 						long[] vBits = ws.arena.allocLongZeroed(vw);
 						if (slot.vF64Valid == null) {
-							Arrays.fill(vBits, 0, vw, -1L);
-							if ((n & 63) != 0)
-								vBits[vw - 1] = (1L << (n & 63)) - 1L;
-							if (!anyNonEmpty) {
-								double[] arr = slot.vF64;
-								for (int i = 0; i < n; i++) {
-									if (arr[i] != 0.0) {
+							double[] arr = slot.vF64;
+							for (int i = 0; i < n; i++) {
+								if (Double.isNaN(arr[i])) {
+									arr[i] = 0.0;
+								} else {
+									vBits[i >>> 6] |= (1L << (i & 63));
+									if (arr[i] != 0.0)
 										anyNonEmpty = true;
-										break;
-									}
 								}
 							}
 						} else {
 							for (int i = 0; i < n; i++) {
 								if (slot.vF64Valid[i]) {
-									vBits[i >>> 6] |= (1L << (i & 63));
-									if (slot.vF64[i] != 0.0)
-										anyNonEmpty = true;
+									if (Double.isNaN(slot.vF64[i])) {
+										slot.vF64[i] = 0.0;
+									} else {
+										vBits[i >>> 6] |= (1L << (i & 63));
+										if (slot.vF64[i] != 0.0)
+											anyNonEmpty = true;
+									}
 								}
 							}
 						}
@@ -2941,38 +3039,9 @@ public final class ImpulsePillar3Ops {
 					ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 					return;
 				}
-				double sum = dstArr[ti] + v;
-				if (sum == sum) {
-					dstArr[ti] = sum;
-				} else {
-					dstVal = ws.arena.allocBool(dstLen);
-					Arrays.fill(dstVal, 0, dstLen, true);
-					slot.vF64Valid = dstVal;
-					dstVal[ti] = false;
-					for (int k2 = k + 1; k2 < commitCnt; k2++) {
-						int i2 = commitIds[k2];
-						if (valBits != null && ((valBits[i2 >>> 6] >>> (i2 & 63)) & 1L) == 0L)
-							continue;
-						double v2 = valArr[i2];
-						if (v2 != v2)
-							continue;
-						long t64 = idArr[i2];
-						int ti2 = (int) t64;
-						if (t64 < 0L || ti2 < 0 || ti2 >= dstLen) {
-							ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-							return;
-						}
-						double prev2 = dstVal[ti2] ? dstArr[ti2] : 0.0;
-						double s2v = prev2 + v2;
-						if (s2v != s2v)
-							dstVal[ti2] = false;
-						else {
-							dstArr[ti2] = s2v;
-							dstVal[ti2] = true;
-						}
-					}
-					break;
-				}
+				// Keep IEEE NaN sticky in dstArr[ti]; canonicalize NaN -> NULL once at morsel
+				// commit
+				dstArr[ti] = dstArr[ti] + v;
 			}
 			ws.pc++;
 			return;
@@ -2994,6 +3063,8 @@ public final class ImpulsePillar3Ops {
 			if (!hasV)
 				continue;
 			double v = scalar ? rVal : vals.f64Data[i];
+			if (Double.isNaN(v))
+				continue;
 			long tgt64 = ids.i64Data[i];
 			int ti = (int) tgt64;
 			if (tgt64 < 0L || ti < 0 || ti >= dstLen) {
@@ -3002,13 +3073,8 @@ public final class ImpulsePillar3Ops {
 			}
 			if (subop == 2) {
 				double prev = dstVal[ti] ? dstArr[ti] : 0.0;
-				double sum = prev + v;
-				if (Double.isNaN(sum)) {
-					dstVal[ti] = false;
-				} else {
-					dstArr[ti] = sum;
-					dstVal[ti] = true;
-				}
+				dstArr[ti] = prev + v;
+				dstVal[ti] = true;
 			} else if (subop == 3) {
 				dstArr[ti] = dstVal[ti] ? ieeeMinF64(dstArr[ti], v) : v;
 				dstVal[ti] = true;
@@ -3103,8 +3169,6 @@ public final class ImpulsePillar3Ops {
 					}
 					ws.vVectors[dst] = detachMorselScratch(ws, sess, ws.vVectors[s1]);
 					ws.pc++;
-				} else if (subop == 0 || subop == 3 || subop == 4 || subop == 5) {
-					ImpulsePillar1Ops.step(ws, bind, null, w);
 				} else {
 					ws.status = IMPULSE_VM_ERR_INVALID_OPCODE;
 				}
@@ -3260,11 +3324,6 @@ public final class ImpulsePillar3Ops {
 			}
 			case OP_VEC_MATH_ARITH -> {
 				ImpulseVector lhs = ws.vVectors[s1];
-				if (lhs != null && (lhs.elemTag == ImpulseVector.TAG_I64 || lhs.elemTag == ImpulseVector.TAG_U64
-						|| (subop >= 4 && subop <= 7) || subop >= 11)) {
-					ImpulsePillar4Ops.step(ws, bind, w);
-					return;
-				}
 				if (lhs == null || lhs.elemTag != ImpulseVector.TAG_F64) {
 					ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
 					return;
@@ -3347,8 +3406,7 @@ public final class ImpulsePillar3Ops {
 			}
 			case OP_VEC_CMP -> {
 				ImpulseVector lhs = ws.vVectors[s1];
-				if (lhs != null && (subop > 5 || lhs.elemTag == ImpulseVector.TAG_I64
-						|| lhs.elemTag == ImpulseVector.TAG_U64)) {
+				if (lhs != null && (lhs.elemTag == ImpulseVector.TAG_I64 || lhs.elemTag == ImpulseVector.TAG_U64)) {
 					ImpulsePillar4Ops.step(ws, bind, w);
 					return;
 				}
@@ -3425,7 +3483,7 @@ public final class ImpulsePillar3Ops {
 					ws.setFInitialized(dst, true);
 					ws.pc++;
 				} else {
-					ImpulsePillar2Ops.step(ws, bind, w);
+					ws.status = IMPULSE_VM_ERR_INVALID_OPCODE;
 				}
 			}
 			case OP_MORSEL_COMMIT -> {
@@ -3461,6 +3519,8 @@ public final class ImpulsePillar3Ops {
 								long tgt64 = ids.i64Data[i];
 								if (tgt64 >= 0L && tgt64 < dcard) {
 									af.add((int) tgt64);
+								} else {
+									acc[dst].addFOverflow(ws, (int) tgt64);
 								}
 							}
 						}
@@ -3506,10 +3566,8 @@ public final class ImpulsePillar3Ops {
 								long lm = scalar ? rVal : lms.i64Data[i];
 								if (lm != 0L) {
 									long tgt = ids.i64Data[i];
-									if (dense != null) {
-										if (tgt >= 0L && tgt < dlen) {
-											dense[(int) tgt] |= lm;
-										}
+									if (dense != null && tgt >= 0L && tgt < dlen) {
+										dense[(int) tgt] |= lm;
 									} else {
 										slot.addMlSparse(ws, tgt, lm);
 									}
@@ -3667,6 +3725,15 @@ public final class ImpulsePillar3Ops {
 	// --- 0x39 OP_SAMPLE_NEIGHBORS ---
 	private static void execZeroAllocGatherEdgeAttr(ImpulseWorkspace ws, ImpulseSnapshotView view, int relId,
 			int attrIdx, int s1, int dst, ImpulseVector vGather, int len, int curWords) {
+		ImpulseVector idxV = ws.vVectors[s1];
+		if (idxV == null || idxV.elemTag != ImpulseVector.TAG_U64) {
+			ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+			return;
+		}
+		if (idxV.length < len) {
+			ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+			return;
+		}
 		if (relId >= view.relations.length || view.relations[relId] == null) {
 			ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 			return;
@@ -3674,13 +3741,8 @@ public final class ImpulsePillar3Ops {
 		ImpulseSnapshotView.RelView gr = view.relations[relId];
 		ImpulseVector col = gr.edgeAttrs.get(attrIdx);
 		ImpulseSnapshotView.OffHeapAttrColumn offCol = (col == null) ? gr.offHeapEdgeAttrs.get(attrIdx) : null;
-		ImpulseVector idxV = ws.vVectors[s1];
 		if (col == null && offCol == null) {
 			ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-			return;
-		}
-		if (idxV == null || idxV.elemTag != ImpulseVector.TAG_U64) {
-			ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
 			return;
 		}
 		long[] scratchValid = vGather.validBits;
@@ -4180,8 +4242,33 @@ public final class ImpulsePillar3Ops {
 						: ws.arena.allocU64(out, morselLen, vBits);
 			}
 		} else if (col.elemTag == ImpulseVector.TAG_STR) {
-			ImpulsePillar4Ops.step(ws, bind, w);
-			return;
+			String[] out = ws.arena.allocString(morselLen);
+			Arrays.fill(out, 0, morselLen, null);
+			if (useMask) {
+				for (int k = 0; k < maskCnt; k++) {
+					int i = maskScratch[k];
+					if (i < morselLen && idxVec.isValidAt(i)) {
+						int id = (int) idxVec.i64Data[i];
+						if (col.isValidAt(id)) {
+							out[i] = col.strData[id];
+							vBits[i >>> 6] |= (1L << (i & 63));
+						}
+					}
+				}
+			} else {
+				for (int i = 0; i < morselLen; i++) {
+					if (idxVec.isValidAt(i)) {
+						int id = (int) idxVec.i64Data[i];
+						if (col.isValidAt(id)) {
+							out[i] = col.strData[id];
+							vBits[i >>> 6] |= (1L << (i & 63));
+						}
+					}
+				}
+			}
+			ImpulseVector sv = ws.arena.allocStr(out, morselLen);
+			sv.validBits = vBits;
+			ws.vVectors[dst] = sv;
 		} else {
 			ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 			return;

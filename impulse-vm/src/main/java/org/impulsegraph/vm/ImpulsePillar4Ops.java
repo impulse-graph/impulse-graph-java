@@ -935,10 +935,17 @@ public final class ImpulsePillar4Ops {
 				out.add(u);
 		}
 
-		ws.fRegs[dst].copyFrom(out);
-		ws.setFInitialized(dst, true);
+		finalizeF1Bit(ws, dst, domId, domCard, out);
 		ws.zf = ws.fRegs[dst].isEmpty();
 		ws.pc++;
+	}
+
+	private static void finalizeF1Bit(ImpulseWorkspace ws, int dst, int domId, int domCard, ImpulseFrontier out) {
+		int card = out.cardinality();
+		int[] ids = ws.arena.allocInt(Math.max(1, card));
+		int cnt = out.toSortedArrayInto(ids);
+		ws.fRegs[dst].initFromValidatedIds(domId, domCard, ids, cnt, ws.geometry, true);
+		ws.setFInitialized(dst, true);
 	}
 
 	// --- 0x45 OP_VEC_CMP ---
@@ -1402,40 +1409,81 @@ public final class ImpulsePillar4Ops {
 		int words = Math.max(1, (n + 63) >>> 6);
 
 		ImpulseVector vt = tIsR ? null : ws.vVectors[s2];
-		ImpulseVector vfPeek = fIsR ? null : ws.vVectors[s3];
-		boolean tIntVec = !tIsR && vt != null
-				&& (vt.elemTag == ImpulseVector.TAG_I64 || vt.elemTag == ImpulseVector.TAG_U64);
-		boolean fIntVec = !fIsR && vfPeek != null
-				&& (vfPeek.elemTag == ImpulseVector.TAG_I64 || vfPeek.elemTag == ImpulseVector.TAG_U64);
-		int r2Ty = tIsR ? ws.readRType(s2) : SCALAR_NULL_UNSET;
-		int r3Ty = fIsR ? ws.readRType(s3) : SCALAR_NULL_UNSET;
-		boolean bothScalarInt = tIsR && fIsR && r2Ty != SCALAR_F64 && r3Ty != SCALAR_F64
-				&& (r2Ty == SCALAR_I64 || r2Ty == SCALAR_U64 || r3Ty == SCALAR_I64 || r3Ty == SCALAR_U64);
-		if (tIntVec || (tIsR && fIntVec) || bothScalarInt) {
-			int intTag = tIntVec
-					? vt.elemTag
-					: (fIntVec
-							? vfPeek.elemTag
-							: ((r2Ty == SCALAR_U64 || r3Ty == SCALAR_U64)
-									? ImpulseVector.TAG_U64
-									: ImpulseVector.TAG_I64));
-			if (!tIsR && vt.length != n) {
+		ImpulseVector vf = fIsR ? null : ws.vVectors[s3];
+
+		final int BLEND_UNSET = -1;
+		int tTag;
+		if (tIsR) {
+			int rt = ws.readRType(s2);
+			if (rt == SCALAR_NULL_UNSET) {
+				tTag = BLEND_UNSET;
+			} else if (rt == SCALAR_I64) {
+				tTag = ImpulseVector.TAG_I64;
+			} else if (rt == SCALAR_U64) {
+				tTag = ImpulseVector.TAG_U64;
+			} else if (rt == SCALAR_F64) {
+				tTag = ImpulseVector.TAG_F64;
+			} else {
+				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+				return;
+			}
+		} else {
+			if (vt == null || (vt.elemTag != ImpulseVector.TAG_F64 && vt.elemTag != ImpulseVector.TAG_I64
+					&& vt.elemTag != ImpulseVector.TAG_U64)) {
+				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+				return;
+			}
+			if (vt.length != n) {
 				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 				return;
 			}
-			boolean isU = (intTag == ImpulseVector.TAG_U64);
-			ImpulseVector vf = null;
-			if (!fIsR) {
-				vf = vfPeek;
-				if (vf == null || vf.elemTag != intTag) {
-					ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
-					return;
-				}
-				if (vf.length != n) {
-					ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-					return;
-				}
+			tTag = vt.elemTag;
+		}
+
+		int fTag;
+		if (fIsR) {
+			int rf = ws.readRType(s3);
+			if (rf == SCALAR_NULL_UNSET) {
+				fTag = BLEND_UNSET;
+			} else if (rf == SCALAR_I64) {
+				fTag = ImpulseVector.TAG_I64;
+			} else if (rf == SCALAR_U64) {
+				fTag = ImpulseVector.TAG_U64;
+			} else if (rf == SCALAR_F64) {
+				fTag = ImpulseVector.TAG_F64;
+			} else {
+				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+				return;
 			}
+		} else {
+			if (vf == null || (vf.elemTag != ImpulseVector.TAG_F64 && vf.elemTag != ImpulseVector.TAG_I64
+					&& vf.elemTag != ImpulseVector.TAG_U64)) {
+				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+				return;
+			}
+			if (vf.length != n) {
+				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+				return;
+			}
+			fTag = vf.elemTag;
+		}
+
+		int outTag;
+		if (tTag == BLEND_UNSET && fTag == BLEND_UNSET) {
+			outTag = ImpulseVector.TAG_F64;
+		} else if (tTag == BLEND_UNSET) {
+			outTag = fTag;
+		} else if (fTag == BLEND_UNSET) {
+			outTag = tTag;
+		} else if (tTag == fTag) {
+			outTag = tTag;
+		} else {
+			ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+			return;
+		}
+
+		if (outTag == ImpulseVector.TAG_I64 || outTag == ImpulseVector.TAG_U64) {
+			boolean isU = (outTag == ImpulseVector.TAG_U64);
 			boolean stValid = tIsR && ws.isRValid(s2);
 			long stVal = ws.rRegs[s2];
 			boolean sfValid = fIsR && ws.isRValid(s3);
@@ -1473,30 +1521,6 @@ public final class ImpulsePillar4Ops {
 		}
 
 		// F64 path
-		if (!tIsR) {
-			if (vt == null || (vt.elemTag != ImpulseVector.TAG_F64 && vt.elemTag != ImpulseVector.TAG_I64
-					&& vt.elemTag != ImpulseVector.TAG_U64)) {
-				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
-				return;
-			}
-			if (vt.length != n) {
-				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-				return;
-			}
-		}
-		ImpulseVector vf = null;
-		if (!fIsR) {
-			vf = ws.vVectors[s3];
-			if (vf == null || (vf.elemTag != ImpulseVector.TAG_F64 && vf.elemTag != ImpulseVector.TAG_I64
-					&& vf.elemTag != ImpulseVector.TAG_U64)) {
-				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
-				return;
-			}
-			if (vf.length != n) {
-				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-				return;
-			}
-		}
 		boolean stValid = tIsR && ImpulsePillar4MathOps.isScalarF64BitsValid(ws, s2);
 		double stVal = stValid ? ImpulsePillar4MathOps.readScalarF64Bits(ws, s2) : Double.NaN;
 		boolean sfValid = fIsR && ImpulsePillar4MathOps.isScalarF64BitsValid(ws, s3);
@@ -1516,8 +1540,11 @@ public final class ImpulsePillar4Ops {
 						outValid[i >>> 6] |= (1L << (i & 63));
 					}
 				} else if (vt.isValidAt(i)) {
-					out[i] = vecElemAsF64(vt, i);
-					outValid[i >>> 6] |= (1L << (i & 63));
+					double val = vt.f64Data[i];
+					if (!Double.isNaN(val)) {
+						out[i] = val;
+						outValid[i >>> 6] |= (1L << (i & 63));
+					}
 				}
 			} else {
 				if (fIsR) {
@@ -1526,8 +1553,11 @@ public final class ImpulsePillar4Ops {
 						outValid[i >>> 6] |= (1L << (i & 63));
 					}
 				} else if (vf.isValidAt(i)) {
-					out[i] = vecElemAsF64(vf, i);
-					outValid[i >>> 6] |= (1L << (i & 63));
+					double val = vf.f64Data[i];
+					if (!Double.isNaN(val)) {
+						out[i] = val;
+						outValid[i >>> 6] |= (1L << (i & 63));
+					}
 				}
 			}
 		}
@@ -1938,7 +1968,11 @@ public final class ImpulsePillar4Ops {
 						for (int i = 0; i < n; i++) {
 							if (!v.isValidAt(i))
 								continue;
-							double f = (v.elemTag == ImpulseVector.TAG_F64) ? v.f64Data[i] : (double) v.i64Data[i];
+							double f = (v.elemTag == ImpulseVector.TAG_F64)
+									? v.f64Data[i]
+									: (v.elemTag == ImpulseVector.TAG_U64
+											? ImpulseMath.u64ToF64(v.i64Data[i])
+											: (double) v.i64Data[i]);
 							if (Double.isNaN(f))
 								continue;
 							out[i] = f;
@@ -2340,8 +2374,7 @@ public final class ImpulsePillar4Ops {
 		if (out.tier == ImpulseFrontier.TIER0_INLINE && out.inlineCount > 1) {
 			Arrays.sort(out.inlineIds, 0, out.inlineCount);
 		}
-		ws.fRegs[dst].copyFrom(out);
-		ws.setFInitialized(dst, true);
+		finalizeF1Bit(ws, dst, domId, domCard, out);
 		ws.zf = ws.fRegs[dst].isEmpty();
 		ws.pc++;
 	}
@@ -2993,8 +3026,7 @@ public final class ImpulsePillar4Ops {
 					if (id >= 0 && id < domCard)
 						out.add(id);
 				}
-				ws.fRegs[dst].copyFrom(out);
-				ws.setFInitialized(dst, true);
+				finalizeF1Bit(ws, dst, domId, domCard, out);
 				ws.zf = ws.fRegs[dst].isEmpty();
 				ws.pc++;
 			}
@@ -3091,8 +3123,7 @@ public final class ImpulsePillar4Ops {
 							out.add(tid);
 					}
 				}
-				ws.fRegs[dst].copyFrom(out);
-				ws.setFInitialized(dst, true);
+				finalizeF1Bit(ws, dst, domId, domCard, out);
 				ws.zf = ws.fRegs[dst].isEmpty();
 				ws.pc++;
 			}

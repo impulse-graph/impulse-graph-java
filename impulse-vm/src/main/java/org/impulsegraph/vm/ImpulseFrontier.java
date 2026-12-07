@@ -143,11 +143,20 @@ public final class ImpulseFrontier {
 			tier = TIER0_INLINE;
 			cachedCard = c;
 		} else {
+			int maxId = sortedUniqueIds[c - 1];
+			if (maxId >= 0) {
+				int reqWords = (maxId >>> 6) + 1;
+				if (reqWords > denseWordCount) {
+					denseWordCount = reqWords;
+				}
+			}
 			long[] dw = ensureDenseWords(denseWordCount);
 			Arrays.fill(dw, 0, denseWordCount, 0L);
 			for (int i = 0; i < c; i++) {
 				int u = sortedUniqueIds[i];
-				dw[u >>> 6] |= (1L << u);
+				if (u >= 0) {
+					dw[u >>> 6] |= (1L << u);
+				}
 			}
 			if (targetTier == TIER1_PAGED) {
 				tier = TIER1_PAGED;
@@ -296,7 +305,14 @@ public final class ImpulseFrontier {
 	}
 
 	private void addDense(int nodeId) {
-		denseWords[nodeId >>> 6] |= (1L << nodeId);
+		int wi = nodeId >>> 6;
+		if (wi >= denseWordCount) {
+			int oldWords = denseWordCount;
+			denseWordCount = wi + 1;
+			long[] dw = ensureDenseWords(denseWordCount);
+			Arrays.fill(dw, oldWords, denseWordCount, 0L);
+		}
+		denseWords[wi] |= (1L << nodeId);
 		cachedCard = -1;
 	}
 
