@@ -166,8 +166,13 @@ public final class ImpulseMath {
 		if (x > 0.0 && Double.isFinite(x)) {
 			long bits = Double.doubleToRawLongBits(x);
 			int exp = Math.getExponent(x);
-			if (exp >= Double.MIN_EXPONENT && (bits & 0x000F_FFFF_FFFF_FFFFL) == 0L) {
-				return exp;
+			if (exp >= Double.MIN_EXPONENT) {
+				long mant = bits & 0x000F_FFFF_FFFF_FFFFL;
+				if (mant == 0L) {
+					return exp;
+				}
+				double m = Double.longBitsToDouble(0x3FF0_0000_0000_0000L | mant);
+				return exp + Math.log(m) / LN_2;
 			}
 		}
 		return Math.log(x) / LN_2;

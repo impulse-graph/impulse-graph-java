@@ -318,7 +318,7 @@ public final class ImpulsePillar4MathOps {
 				double b = scalarRhs ? sVal : vecToF64(vb, i);
 				if (Double.isNaN(b))
 					continue;
-				res = (subop == SUBOP_VEC_MATH_EXP_LOG_POW) ? Math.pow(a, b) : Math.hypot(a, b);
+				res = (subop == SUBOP_VEC_MATH_EXP_LOG_POW) ? ImpulseMath.c99Pow(a, b) : Math.hypot(a, b);
 			} else {
 				res = switch (subop) {
 					case SUBOP_VEC_MATH_EXP_LOG_EXP -> Math.exp(a);
