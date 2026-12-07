@@ -1,136 +1,124 @@
 package org.impulsegraph.vm.statement;
 
+import org.impulsegraph.api.Decimal64;
 import org.impulsegraph.api.ImpulseGraphSnapshot;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
-import org.impulsegraph.api.bitset.OffHeapBitSet;
+import org.impulsegraph.api.context.GraphContext;
+import org.impulsegraph.api.context.QueryLanguage;
+import org.impulsegraph.api.context.QueryParams;
+import org.impulsegraph.api.context.QueryResult;
 import org.impulsegraph.api.statement.ImpulseStatement;
 import org.impulsegraph.api.statement.RowReader;
-import org.impulsegraph.api.ImpulseQueryBuilder;
-import org.impulsegraph.api.ImpulseGraphQuery;
-import org.impulsegraph.compiler.ast.ImpScmNode;
-import org.impulsegraph.compiler.ast.parser.ImpScmParser;
-import org.impulsegraph.compiler.passes.CompilerContext;
-import org.impulsegraph.vm.internal.PhysicalBindingPass;
-import org.impulsegraph.compiler.trace.CompilerOptions;
-import org.impulsegraph.compiler.trace.PassTracer;
-import org.impulsegraph.vm.CompiledQuery;
-import org.impulsegraph.vm.DefaultImpulseQueryEvaluator;
-import org.impulsegraph.vm.VmLaneFrontier;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
- * SQLite-style parameterized prepared statement implementation.
+ * SQLite-style parameterized prepared statement implementation backed by
+ * {@link GraphContext}.
  *
- * @deprecated Since 0.11.0. Use
- *             {@link org.impulsegraph.api.context.GraphContext}
- *             ({@code impCypher}, {@code impK}, {@code impLog},
- *             {@code impScheme}) instead.
+ * @deprecated Since 0.11.0. Use {@link GraphContext} ({@code impCypher},
+ *             {@code impK}, {@code impLog}, {@code impScheme}) instead.
  */
 @Deprecated(since = "0.11.0")
 public class ImpulseStatementImpl implements ImpulseStatement {
 
+	private record TypedBinding(QueryParams.Kind kind, Object value) {
+	}
+
+	private record ArrowHop(String dir, String relation) {
+	}
+
 	private final ImpulseGraphSnapshot snapshot;
 	private final String queryString;
-	private final ImpScmNode ast;
-	private final CompiledQuery precompiledQuery;
-	private CompiledQuery cachedAstQuery;
-	private ImpulseGraphQuery<ImpulseBitSet> cachedPipelineQuery;
-	private final Map<String, Object> namedBindings = new HashMap<>();
-	private final Map<Integer, Object> positionalBindings = new HashMap<>();
+	private final Map<String, TypedBinding> namedBindings = new LinkedHashMap<>();
+	private final Map<Integer, TypedBinding> positionalBindings = new LinkedHashMap<>();
+	private GraphContext context;
 	private boolean closed = false;
 
 	public ImpulseStatementImpl(ImpulseGraphSnapshot snapshot, String queryString) {
-		this(Objects.requireNonNull(snapshot, "snapshot must not be null"),
-				Objects.requireNonNull(queryString, "queryString must not be null"), null, null);
-	}
-
-	private ImpulseStatementImpl(ImpulseGraphSnapshot snapshot, String queryString, ImpScmNode ast,
-			CompiledQuery precompiledQuery) {
-		this.snapshot = snapshot;
-		this.queryString = queryString;
-		this.ast = ast;
-		this.precompiledQuery = precompiledQuery;
-	}
-
-	public static ImpulseStatementImpl fromAst(ImpulseGraphSnapshot snapshot, ImpScmNode ast) {
-		Objects.requireNonNull(snapshot, "snapshot must not be null");
-		Objects.requireNonNull(ast, "ast must not be null");
-		return new ImpulseStatementImpl(snapshot, ast.toScmString(), ast, null);
-	}
-
-	public static ImpulseStatementImpl fromCompiledQuery(ImpulseGraphSnapshot snapshot, CompiledQuery compiledQuery) {
-		Objects.requireNonNull(snapshot, "snapshot must not be null");
-		Objects.requireNonNull(compiledQuery, "compiledQuery must not be null");
-		return new ImpulseStatementImpl(snapshot, "", null, compiledQuery);
+		this.snapshot = Objects.requireNonNull(snapshot, "snapshot must not be null");
+		this.queryString = Objects.requireNonNull(queryString, "queryString must not be null");
 	}
 
 	@Override
 	public ImpulseStatement bindNode(String param, long nodeId) {
-		namedBindings.put(param, nodeId);
+		Objects.requireNonNull(param, "param must not be null");
+		namedBindings.put(param, new TypedBinding(QueryParams.Kind.NODE, nodeId));
 		return this;
 	}
 
 	@Override
 	public ImpulseStatement bindNode(int paramIdx, long nodeId) {
-		positionalBindings.put(paramIdx, nodeId);
+		positionalBindings.put(paramIdx, new TypedBinding(QueryParams.Kind.NODE, nodeId));
 		return this;
 	}
 
 	@Override
 	public ImpulseStatement bindNodes(String param, long[] nodeIds) {
-		namedBindings.put(param, nodeIds);
+		Objects.requireNonNull(param, "param must not be null");
+		Objects.requireNonNull(nodeIds, "nodeIds must not be null");
+		namedBindings.put(param, new TypedBinding(QueryParams.Kind.NODES, nodeIds.clone()));
 		return this;
 	}
 
 	@Override
 	public ImpulseStatement bindNodes(int paramIdx, long[] nodeIds) {
-		positionalBindings.put(paramIdx, nodeIds);
+		Objects.requireNonNull(nodeIds, "nodeIds must not be null");
+		positionalBindings.put(paramIdx, new TypedBinding(QueryParams.Kind.NODES, nodeIds.clone()));
 		return this;
 	}
 
 	@Override
 	public ImpulseStatement bindBitset(String param, ImpulseBitSet bitset) {
-		namedBindings.put(param, bitset);
+		Objects.requireNonNull(param, "param must not be null");
+		Objects.requireNonNull(bitset, "bitset must not be null");
+		namedBindings.put(param, new TypedBinding(QueryParams.Kind.BITSET, bitset));
 		return this;
 	}
 
 	@Override
 	public ImpulseStatement bindLong(String param, long value) {
-		namedBindings.put(param, value);
+		Objects.requireNonNull(param, "param must not be null");
+		namedBindings.put(param, new TypedBinding(QueryParams.Kind.LONG, value));
 		return this;
 	}
 
 	@Override
 	public ImpulseStatement bindDouble(String param, double value) {
-		namedBindings.put(param, value);
+		Objects.requireNonNull(param, "param must not be null");
+		namedBindings.put(param, new TypedBinding(QueryParams.Kind.DOUBLE, value));
 		return this;
 	}
 
 	@Override
 	public ImpulseStatement bindString(String param, String value) {
-		namedBindings.put(param, value);
-		return this;
-	}
-
-	@Override
-	public ImpulseStatement bindDecimal64(String param, org.impulsegraph.api.Decimal64 value) {
 		Objects.requireNonNull(param, "param must not be null");
 		Objects.requireNonNull(value, "value must not be null");
-		namedBindings.put(param, value);
+		namedBindings.put(param, new TypedBinding(QueryParams.Kind.STRING, value));
 		return this;
 	}
 
 	@Override
-	public ImpulseStatement bindStrings(String param, java.util.Collection<String> values) {
-		namedBindings.put(param, new java.util.ArrayList<>(values));
+	public ImpulseStatement bindDecimal64(String param, Decimal64 value) {
+		Objects.requireNonNull(param, "param must not be null");
+		Objects.requireNonNull(value, "value must not be null");
+		namedBindings.put(param, new TypedBinding(QueryParams.Kind.DECIMAL64, value));
+		return this;
+	}
+
+	@Override
+	public ImpulseStatement bindStrings(String param, Collection<String> values) {
+		Objects.requireNonNull(param, "param must not be null");
+		Objects.requireNonNull(values, "values must not be null");
+		namedBindings.put(param, new TypedBinding(QueryParams.Kind.STRING_VECTOR, new ArrayList<>(values)));
 		return this;
 	}
 
@@ -143,233 +131,51 @@ public class ImpulseStatementImpl implements ImpulseStatement {
 
 	@Override
 	public RowReader execute() {
-		checkNotClosed();
-		ImpulseBitSet resultBs = executeBitSet();
-		return new BitSetRowReader(resultBs, "result");
-	}
-
-	private Object executeRawResult() {
-		checkNotClosed();
-		Object input = resolvePrimaryInput();
-		if (precompiledQuery != null) {
-			return precompiledQuery.execute(snapshot, input, null);
+		String trimmed = queryString.trim();
+		if (!trimmed.startsWith("(") && !(trimmed.length() >= 6 && trimmed.regionMatches(true, 0, "MATCH ", 0, 6))) {
+			return new BitSetRowReader(executeBitSet(), "result");
 		}
-		if (ast != null || (queryString != null && queryString.trim().startsWith("("))) {
-			if (cachedAstQuery == null) {
-				ImpScmNode targetAst = ast != null ? ast : ImpScmParser.parse(queryString.trim());
-				CompilerContext ctx = new CompilerContext(snapshot, CompilerOptions.DEFAULT,
-						new PassTracer(CompilerOptions.DEFAULT));
-				ImpScmNode bound = PhysicalBindingPass.INSTANCE.transform(targetAst, ctx);
-				cachedAstQuery = DefaultImpulseQueryEvaluator.compileAst(bound, snapshot, null);
-			}
-			return cachedAstQuery.execute(snapshot, input, null);
-		}
-		if (cachedPipelineQuery == null) {
-			// Simple pipeline parsing for statements like "FROM User WHERE id = $id ->
-			// out('knows')"
-			ImpulseQueryBuilder<ImpulseBitSet> qb = new ImpulseQueryBuilder<>();
-			qb.input("node", org.impulsegraph.api.ArgType.SINGLE_NODE);
-
-			// Parse simple traversal arrows e.g. "-> knows" or "-> rel_name"
-			String[] parts = queryString.split("->");
-			for (int i = 1; i < parts.length; i++) {
-				String seg = parts[i].trim();
-				if (seg.startsWith("out(")) {
-					int start = seg.indexOf('(');
-					int end = seg.indexOf(')', start);
-					if (start >= 0 && end > start) {
-						String rel = seg.substring(start + 1, end).replace("'", "").replace("\"", "").trim();
-						qb.walkEdge(rel);
-					}
-				} else if (seg.startsWith("in(")) {
-					int start = seg.indexOf('(');
-					int end = seg.indexOf(')', start);
-					if (start >= 0 && end > start) {
-						String rel = seg.substring(start + 1, end).replace("'", "").replace("\"", "").trim();
-						qb.walkReverse(rel);
-					}
-				} else {
-					String rel = seg.replace("'", "").replace("\"", "").trim();
-					qb.walkEdge(rel);
-				}
-			}
-			cachedPipelineQuery = qb.collectRoaringBitset();
-		}
-		return DefaultImpulseQueryEvaluator.getInstance().evaluate(cachedPipelineQuery, snapshot, input);
+		return executeQueryResult().rows();
 	}
 
 	@Override
 	public ImpulseBitSet executeBitSet() {
-		Object raw = executeRawResult();
-		if (raw instanceof ImpulseBitSet bs) {
-			return bs;
-		}
-		int maxNodes = Math.max(64, snapshot.getMaxNodeCount());
-		OffHeapBitSet out = OffHeapBitSet.heapBacked(maxNodes);
-		if (raw instanceof VmLaneFrontier lf && lf.lanes() != null) {
-			long mask = lf.activeMask();
-			long[] lanes = lf.lanes();
-			for (int u = 0, n = Math.min(lf.nodeCount(), lanes.length); u < n; u++) {
-				if ((lanes[u] & mask) != 0L) {
-					out.set(u);
-				}
-			}
-		} else if (raw instanceof int[] ia) {
-			for (int v : ia) {
-				if (v >= 0 && v < maxNodes) {
-					out.set(v);
-				}
-			}
-		} else if (raw instanceof long[] la) {
-			for (long v : la) {
-				if (v >= 0L && v < maxNodes) {
-					out.set((int) v);
-				}
-			}
-		} else if (raw instanceof Number n && n.intValue() >= 0 && n.intValue() < maxNodes) {
-			out.set(n.intValue());
-		}
-		return out;
+		return executeQueryResult().toBitSet();
 	}
 
 	@Override
 	public double executeScalar() {
-		Object raw = executeRawResult();
-		if (raw instanceof Number n) {
-			return n.doubleValue();
-		}
-		if (raw instanceof ImpulseBitSet bs) {
-			return (double) bs.cardinality();
-		}
-		if (raw instanceof VmLaneFrontier lf && lf.lanes() != null) {
-			int count = 0;
-			long mask = lf.activeMask();
-			long[] lanes = lf.lanes();
-			for (int u = 0, n = Math.min(lf.nodeCount(), lanes.length); u < n; u++) {
-				if ((lanes[u] & mask) != 0L) {
-					count++;
-				}
-			}
-			return count;
-		}
-		if (raw instanceof float[] fa && fa.length > 0) {
-			return fa[0];
-		}
-		if (raw instanceof int[] ia) {
-			return ia.length;
-		}
-		if (raw instanceof long[] la) {
-			return la.length;
-		}
-		return 0.0;
+		QueryResult qr = executeQueryResult();
+		return qr.isScalarNull() ? Double.NaN : qr.toScalar();
 	}
 
 	@Override
 	public long count() {
-		Object raw = executeRawResult();
-		if (raw instanceof ImpulseBitSet bs) {
-			return bs.cardinality();
-		}
-		if (raw instanceof VmLaneFrontier lf && lf.lanes() != null) {
-			long count = 0L;
-			long mask = lf.activeMask();
-			long[] lanes = lf.lanes();
-			for (int u = 0, n = Math.min(lf.nodeCount(), lanes.length); u < n; u++) {
-				if ((lanes[u] & mask) != 0L) {
-					count++;
-				}
-			}
-			return count;
-		}
-		if (raw instanceof int[] ia) {
-			return ia.length;
-		}
-		if (raw instanceof long[] la) {
-			return la.length;
-		}
-		if (raw instanceof Number n) {
-			return n.longValue();
-		}
-		return 0L;
+		return executeQueryResult().count();
 	}
 
 	@Override
 	public long[] executeLaneFrontier() {
-		Object raw = executeRawResult();
-		if (raw instanceof VmLaneFrontier lf && lf.lanes() != null) {
-			int n = Math.min(lf.nodeCount(), lf.lanes().length);
-			long mask = lf.activeMask();
-			long[] out = new long[n];
-			for (int u = 0; u < n; u++) {
-				out[u] = lf.lanes()[u] & mask;
-			}
-			return out;
-		}
-		if (raw instanceof long[] la) {
-			return la.clone();
-		}
-		return new long[0];
+		return executeQueryResult().toLaneFrontier();
 	}
 
 	@Override
 	public long[] executeNodeVector() {
-		Object raw = executeRawResult();
-		if (raw instanceof int[] ia) {
-			long[] out = new long[ia.length];
-			for (int i = 0; i < ia.length; i++) {
-				out[i] = ia[i];
-			}
-			return out;
-		}
-		if (raw instanceof long[] la) {
-			return la.clone();
-		}
-		if (raw instanceof VmLaneFrontier lf && lf.lanes() != null) {
-			long mask = lf.activeMask();
-			long[] lanes = lf.lanes();
-			int n = Math.min(lf.nodeCount(), lanes.length);
-			int count = 0;
-			for (int u = 0; u < n; u++) {
-				if ((lanes[u] & mask) != 0L) {
-					count++;
-				}
-			}
-			long[] out = new long[count];
-			int idx = 0;
-			for (int u = 0; u < n; u++) {
-				if ((lanes[u] & mask) != 0L) {
-					out[idx++] = u;
-				}
-			}
-			return out;
-		}
-		if (raw instanceof ImpulseBitSet bs) {
-			long[] out = new long[(int) bs.cardinality()];
-			int idx = 0;
-			for (int u = bs.nextSetBit(0); u >= 0; u = bs.nextSetBit(u + 1)) {
-				out[idx++] = u;
-			}
-			return out;
-		}
-		return new long[0];
+		return executeQueryResult().toNodeVector();
 	}
 
 	@Override
 	public float[] executeFloatVector() {
-		Object raw = executeRawResult();
-		if (raw instanceof float[] fa) {
-			return fa.clone();
-		}
-		return new float[0];
+		return executeQueryResult().toFloatArray();
 	}
 
 	@Override
 	public List<String> executeKeys() {
-		Object raw = executeRawResult();
-		if (raw instanceof String[] sa) {
-			return List.of(sa);
+		QueryResult qr = executeQueryResult();
+		if (!qr.schema().isEmpty() && "STR".equals(qr.schema().get(0).logicalType())) {
+			return Collections.unmodifiableList(Arrays.asList(qr.toStringArray()));
 		}
-		long[] nodes = executeNodeVector();
+		long[] nodes = qr.toNodeVector();
 		List<String> keys = new ArrayList<>(nodes.length);
 		for (long id : nodes) {
 			String key = null;
@@ -386,32 +192,247 @@ public class ImpulseStatementImpl implements ImpulseStatement {
 
 	@Override
 	public Map<Integer, Object> executeValueMap() {
-		Object raw = executeRawResult();
-		if (raw instanceof Map<?, ?> map) {
-			Map<Integer, Object> out = new LinkedHashMap<>(map.size());
-			for (Map.Entry<?, ?> e : map.entrySet()) {
-				if (e.getKey() instanceof Number n) {
-					out.put(n.intValue(), e.getValue());
+		QueryResult qr = executeQueryResult();
+		if (qr.schema().size() < 2) {
+			return Map.of();
+		}
+		boolean strVal = "STR".equals(qr.schema().get(1).logicalType());
+		Map<Integer, Object> out = new LinkedHashMap<>();
+		try (RowReader rr = qr.rows()) {
+			while (rr.next()) {
+				if (!rr.isNull(0)) {
+					int key = (int) rr.getLong(0);
+					Object val = rr.isNull(1) ? null : (strVal ? rr.getString(1) : rr.getDouble(1));
+					out.put(key, val);
 				}
 			}
-			return Collections.unmodifiableMap(out);
 		}
-		return Map.of();
+		return Collections.unmodifiableMap(out);
 	}
 
-	private Object resolvePrimaryInput() {
-		if (!namedBindings.isEmpty()) {
-			for (Object val : namedBindings.values()) {
-				if (val instanceof Number || val instanceof long[] || val instanceof int[]
-						|| val instanceof ImpulseBitSet) {
-					return val;
+	private QueryResult executeQueryResult() {
+		checkNotClosed();
+		GraphContext ctx = ensureContext();
+		String trimmed = queryString.trim();
+
+		if (trimmed.startsWith("(")) {
+			return ctx.execute(QueryLanguage.IMPSCHEME, trimmed, buildNamedQueryParams());
+		}
+		if (trimmed.length() >= 6 && trimmed.regionMatches(true, 0, "MATCH ", 0, 6)) {
+			return ctx.execute(QueryLanguage.IMP_CYPHER, trimmed, buildNamedQueryParams());
+		}
+
+		// Arrow DSL pipeline: e.g. "FROM User WHERE id = $id -> out('knows') -> likes"
+		return executeArrowPipeline(ctx, trimmed);
+	}
+
+	private QueryResult executeArrowPipeline(GraphContext ctx, String source) {
+		String[] parts = source.split("->");
+		String parsedDom = parseFromDomain(parts[0]);
+		List<ArrowHop> hops = new ArrayList<>(Math.max(0, parts.length - 1));
+		for (int i = 1; i < parts.length; i++) {
+			String seg = parts[i].trim();
+			if (seg.isEmpty()) {
+				continue;
+			}
+			if (seg.startsWith("out(")) {
+				String rel = extractParenArg(seg);
+				if (rel != null) {
+					hops.add(new ArrowHop(":fwd", rel));
+				}
+			} else if (seg.startsWith("in(")) {
+				String rel = extractParenArg(seg);
+				if (rel != null) {
+					hops.add(new ArrowHop(":rev", rel));
+				}
+			} else if (seg.startsWith("both(")) {
+				String rel = extractParenArg(seg);
+				if (rel != null) {
+					hops.add(new ArrowHop(":both", rel));
+				}
+			} else {
+				String rel = seg.replace("'", "").replace("\"", "").trim();
+				if (!rel.isEmpty()) {
+					hops.add(new ArrowHop(":fwd", rel));
 				}
 			}
 		}
-		if (!positionalBindings.isEmpty()) {
-			return positionalBindings.get(1);
+
+		String startDom = resolveArrowStartDomain(parsedDom, hops);
+		TypedBinding seed = resolvePrimarySeedBinding();
+
+		QueryParams.Builder pb = QueryParams.builder();
+		StringBuilder paramDecls = new StringBuilder();
+		StringBuilder lets = new StringBuilder();
+		String curVar;
+
+		switch (seed.kind) {
+			case NODE -> {
+				paramDecls.append(" (param $__seed (id \"").append(escapeScm(startDom)).append("\"))");
+				pb.bindNode("__seed", ((Number) seed.value).longValue());
+				lets.append(" (f0 (seed \"").append(escapeScm(startDom)).append("\" $__seed))");
+				curVar = "f0";
+			}
+			case NODES -> {
+				paramDecls.append(" (param $__seed (frontier \"").append(escapeScm(startDom)).append("\"))");
+				pb.bindNodes("__seed", (long[]) seed.value);
+				curVar = "$__seed";
+			}
+			case BITSET -> {
+				paramDecls.append(" (param $__seed (frontier \"").append(escapeScm(startDom)).append("\"))");
+				pb.bindBitset("__seed", (ImpulseBitSet) seed.value);
+				curVar = "$__seed";
+			}
+			default -> {
+				paramDecls.append(" (param $__seed (id \"").append(escapeScm(startDom)).append("\"))");
+				pb.bindNode("__seed", 0L);
+				lets.append(" (f0 (seed \"").append(escapeScm(startDom)).append("\" $__seed))");
+				curVar = "f0";
+			}
 		}
-		return 0L;
+
+		int stepIdx = 0;
+		for (ArrowHop hop : hops) {
+			String nextVar = "f" + (++stepIdx);
+			lets.append(" (").append(nextVar).append(" (walk ").append(hop.dir).append(" \"")
+					.append(escapeScm(hop.relation)).append("\" ").append(curVar).append("))");
+			curVar = nextVar;
+		}
+
+		String body = "(collect :frontier-bitset \"result\" " + curVar + ")";
+		StringBuilder scm = new StringBuilder("(query").append(paramDecls);
+		if (lets.length() > 0) {
+			scm.append(" (let (").append(lets.toString().trim()).append(") ").append(body).append(')');
+		} else {
+			scm.append(' ').append(body);
+		}
+		scm.append(')');
+
+		return ctx.execute(QueryLanguage.IMPSCHEME, scm.toString(), pb.build());
+	}
+
+	private QueryParams buildNamedQueryParams() {
+		if (namedBindings.isEmpty()) {
+			return QueryParams.empty();
+		}
+		QueryParams.Builder pb = QueryParams.builder();
+		for (Map.Entry<String, TypedBinding> entry : namedBindings.entrySet()) {
+			String name = entry.getKey();
+			TypedBinding tb = entry.getValue();
+			switch (tb.kind) {
+				case NODE -> pb.bindNode(name, ((Number) tb.value).longValue());
+				case NODES -> pb.bindNodes(name, (long[]) tb.value);
+				case BITSET -> pb.bindBitset(name, (ImpulseBitSet) tb.value);
+				case LONG -> pb.bindLong(name, ((Number) tb.value).longValue());
+				case DOUBLE -> pb.bindDouble(name, ((Number) tb.value).doubleValue());
+				case STRING -> pb.bindString(name, (String) tb.value);
+				case DECIMAL64 -> pb.bindDecimal64(name, (Decimal64) tb.value);
+				case STRING_VECTOR -> {
+					@SuppressWarnings("unchecked")
+					Collection<String> vals = (Collection<String>) tb.value;
+					pb.bindStringVector(name, vals);
+				}
+				default -> throw new IllegalArgumentException("Unsupported binding kind: " + tb.kind);
+			}
+		}
+		return pb.build();
+	}
+
+	private TypedBinding resolvePrimarySeedBinding() {
+		for (TypedBinding tb : namedBindings.values()) {
+			if (tb.kind == QueryParams.Kind.NODE || tb.kind == QueryParams.Kind.NODES
+					|| tb.kind == QueryParams.Kind.BITSET) {
+				return tb;
+			}
+		}
+		TypedBinding pos1 = positionalBindings.get(1);
+		if (pos1 != null) {
+			return pos1;
+		}
+		return new TypedBinding(QueryParams.Kind.NODE, 0L);
+	}
+
+	private String resolveArrowStartDomain(String parsedDom, List<ArrowHop> hops) {
+		Set<String> doms = snapshot.getDomainNames();
+		if (doms != null && !doms.isEmpty()) {
+			if (parsedDom != null && doms.contains(parsedDom)) {
+				return parsedDom;
+			}
+			if (parsedDom != null) {
+				for (String d : doms) {
+					if (d.equalsIgnoreCase(parsedDom)) {
+						return d;
+					}
+				}
+			}
+			if (doms.size() == 1) {
+				return doms.iterator().next();
+			}
+		}
+		if (!hops.isEmpty()) {
+			ArrowHop first = hops.get(0);
+			String inferred = ":rev".equals(first.dir)
+					? snapshot.getRelationTargetDomainName(first.relation)
+					: snapshot.getRelationSourceDomainName(first.relation);
+			if (inferred != null && !inferred.isBlank()) {
+				return inferred;
+			}
+		}
+		return (parsedDom != null && !parsedDom.isBlank()) ? parsedDom : "node";
+	}
+
+	private static String parseFromDomain(String header) {
+		if (header == null) {
+			return null;
+		}
+		String trimmed = header.trim();
+		if (trimmed.length() >= 5 && trimmed.regionMatches(true, 0, "FROM ", 0, 5)) {
+			String rest = trimmed.substring(5).trim();
+			int end = 0;
+			while (end < rest.length() && !Character.isWhitespace(rest.charAt(end))) {
+				end++;
+			}
+			if (end > 0) {
+				return rest.substring(0, end).replace("'", "").replace("\"", "");
+			}
+		}
+		return null;
+	}
+
+	private static String extractParenArg(String seg) {
+		int start = seg.indexOf('(');
+		int end = seg.indexOf(')', start);
+		if (start >= 0 && end > start) {
+			return seg.substring(start + 1, end).replace("'", "").replace("\"", "").trim();
+		}
+		return null;
+	}
+
+	private static String escapeScm(String s) {
+		if (s == null || s.isEmpty()) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder(s.length() + 4);
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			switch (c) {
+				case '\\' -> sb.append("\\\\");
+				case '"' -> sb.append("\\\"");
+				case '\n' -> sb.append("\\n");
+				case '\r' -> sb.append("\\r");
+				case '\t' -> sb.append("\\t");
+				case '\0' -> sb.append("\\0");
+				default -> sb.append(c);
+			}
+		}
+		return sb.toString();
+	}
+
+	private GraphContext ensureContext() {
+		if (context == null) {
+			context = GraphContext.of(snapshot);
+		}
+		return context;
 	}
 
 	private void checkNotClosed() {
@@ -425,5 +446,9 @@ public class ImpulseStatementImpl implements ImpulseStatement {
 		closed = true;
 		namedBindings.clear();
 		positionalBindings.clear();
+		if (context != null) {
+			context.close();
+			context = null;
+		}
 	}
 }

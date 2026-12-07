@@ -12,7 +12,7 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -84,7 +84,7 @@ class ImpScmCostBasedStatsTest {
 	 * </ul>
 	 */
 	private static Path buildSnapshot(Path dir, String fileName, Map<String, String> metadata) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			long[] idxA = {5L, 10L, 20L, 30L, 50L, 95L};
 			long[] unidxA = {1L, 5L, 5L, 10L, 20L, 30L};
 			long[] unidxB = {5L, 10L, 20L, 30L, 50L, 95L};
@@ -123,7 +123,7 @@ class ImpScmCostBasedStatsTest {
 	void highSelectivitySkipsIndexScanAndLowSelectivityUsesIndexScan(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir, "cbo_index.imps",
 				Map.of("impulse.stats.attr.0.0", "{\"min\":0,\"max\":100,\"ndv\":100}"));
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -186,7 +186,7 @@ class ImpScmCostBasedStatsTest {
 		Path path = buildSnapshot(tempDir, "cbo_order.imps",
 				Map.of("impulse.stats.attr.0.1", "{\"min\":0,\"max\":100,\"ndv\":100}", "impulse.stats.attr.0.2",
 						"{\"min\":0,\"max\":100,\"ndv\":100}"));
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -236,7 +236,7 @@ class ImpScmCostBasedStatsTest {
 		int idx = 0;
 		for (Map<String, String> meta : badCases) {
 			Path path = buildSnapshot(tempDir, "cbo_bad_" + (idx++) + ".imps", meta);
-			try (Arena arena = Arena.ofConfined()) {
+			try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 				GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 				CompileResult crDefault = compile(q, snap, OPT_DEFAULT);
 				CompileResult crNoCbo = compile(q, snap, OPT_DEFAULT & ~OPT_COST_BASED_PLANNING);
@@ -280,7 +280,7 @@ class ImpScmCostBasedStatsTest {
 				""");
 
 		for (Path p : List.of(poison1, poison2)) {
-			try (Arena arena = Arena.ofConfined()) {
+			try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 				GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(p, arena).graph();
 				ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 				ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -298,7 +298,7 @@ class ImpScmCostBasedStatsTest {
 	void graphSnapshotOutDegreePercentileSupportsNewAndLegacyKeys(@TempDir Path tempDir) throws Exception {
 		Path pathNew = buildSnapshot(tempDir, "out_deg_new.imps", Map.of("impulse.stats.relation.0.out_degree",
 				"{\"min\":0,\"max\":200,\"mean\":12.4,\"p50\":8,\"p90\":42,\"p95\":77,\"p99\":150}"));
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(pathNew, arena).graph();
 			assertEquals(8, snap.getEstimatedOutDegreePercentile(0, 0.50));
 			assertEquals(42, snap.getEstimatedOutDegreePercentile(0, 0.90));
@@ -315,7 +315,7 @@ class ImpScmCostBasedStatsTest {
 
 		Path pathLegacy = buildSnapshot(tempDir, "out_deg_legacy.imps",
 				Map.of("stats.out_degree.0", "{\"pct_50\": 12, \"pct_90\": 48, \"pct_99\": 150}"));
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(pathLegacy, arena).graph();
 			assertEquals(12, snap.getEstimatedOutDegreePercentile(0, 0.50));
 			assertEquals(48, snap.getEstimatedOutDegreePercentile(0, 0.90));

@@ -13,9 +13,8 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -62,7 +61,7 @@ class ImpScmMorselDceTest {
 	}
 
 	private static Path buildSnapshot(Path dir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// 5 Node vertices: chain 0 -> 1 -> 2 -> 3 -> 4
 			int n = 5;
 			int e = 4;
@@ -72,34 +71,31 @@ class ImpScmMorselDceTest {
 			int[] rowOffsets = {0, 1, 2, 3, 4, 4};
 			int[] colTargets = {1, 2, 3, 4};
 
-			ValueLayout.OfInt leInt = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-			ValueLayout.OfLong leLong = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-			ValueLayout.OfDouble leDouble = ValueLayout.JAVA_DOUBLE_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-			MemorySegment rowSeg = arena.allocate((long) (n + 1) * 4L, 4);
+			OffHeapSlice rowSeg = arena.allocate((long) (n + 1) * 4L, 4);
 			for (int i = 0; i <= n; i++) {
-				rowSeg.set(leInt, (long) i * 4L, rowOffsets[i]);
+				rowSeg.setIntAtIndexLE(i, rowOffsets[i]);
 			}
-			MemorySegment colSeg = arena.allocate((long) e * 4L, 4);
+			OffHeapSlice colSeg = arena.allocate((long) e * 4L, 4);
 			for (int i = 0; i < e; i++) {
-				colSeg.set(leInt, (long) i * 4L, colTargets[i]);
+				colSeg.setIntAtIndexLE(i, colTargets[i]);
 			}
-			MemorySegment wSeg = arena.allocate((long) e * 8L, 8);
-			MemorySegment amtSeg = arena.allocate((long) e * 8L, 8);
+			OffHeapSlice wSeg = arena.allocate((long) e * 8L, 8);
+			OffHeapSlice amtSeg = arena.allocate((long) e * 8L, 8);
 			for (int i = 0; i < e; i++) {
-				wSeg.set(leDouble, (long) i * 8L, edgeWeights[i]);
-				amtSeg.set(leLong, (long) i * 8L, edgeAmounts[i]);
+				wSeg.setDoubleAtIndexLE(i, edgeWeights[i]);
+				amtSeg.setLongAtIndexLE(i, edgeAmounts[i]);
 			}
 
-			RelationSnapshot rel = new RelationSnapshot(arena, n, e, rowSeg, colSeg, MemorySegment.NULL,
-					MemorySegment.NULL, List.of(wSeg, amtSeg), List.of(MemorySegment.NULL, MemorySegment.NULL),
-					(byte) 4, (byte) 4, (byte) 4);
+			RelationSnapshot rel = new RelationSnapshot(arena, n, e, rowSeg, colSeg, OffHeapSlice.NULL,
+					OffHeapSlice.NULL, List.of(wSeg, amtSeg), List.of(OffHeapSlice.NULL, OffHeapSlice.NULL), (byte) 4,
+					(byte) 4, (byte) 4);
 			rel.setAttributeNames(List.of("w", "amount"));
 			rel.setAttributeTypeCodes(List.of(TYPE_F64, TYPE_DECIMAL64));
 			rel.setLoadedAttributes(
 					List.of(new BinarySnapshotLoader.LoadedAttribute("w", TYPE_F64, 0, 0, 0, 0, 0, 0, e * 8L, 0, 0),
 							new BinarySnapshotLoader.LoadedAttribute("amount", TYPE_DECIMAL64, 1, 10, 2, 0, 0, 0,
 									e * 8L, 0, 0)),
-					List.of(MemorySegment.NULL, MemorySegment.NULL));
+					List.of(OffHeapSlice.NULL, OffHeapSlice.NULL));
 
 			GraphSnapshot raw = new GraphSnapshot(arena, Map.of("R", rel));
 			byte[] bytes = new DefaultSnapshotBuilder().withVersion((short) 11).withDomain(0, "Node", (byte) 0x03, n)
@@ -115,7 +111,7 @@ class ImpScmMorselDceTest {
 	@Test
 	void deadYieldEdgeStreamBeforeConstantFalseFilterCollapsesToThreeWords(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -156,7 +152,7 @@ class ImpScmMorselDceTest {
 	@Test
 	void deadScatterAddEdgeStreamEliminatesMorselVecInitAndHoistedConst(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -209,7 +205,7 @@ class ImpScmMorselDceTest {
 	void liveYieldAndScatterAddPreservedWhileUnrelatedDeadConstAndMorselEliminated(@TempDir Path tempDir)
 			throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -267,7 +263,7 @@ class ImpScmMorselDceTest {
 	@Test
 	void spillAndReloadAroundDeadMorselEliminatedWhenDeadAndPreservedWhenLive(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -345,7 +341,7 @@ class ImpScmMorselDceTest {
 	@Test
 	void sideEffectingOpsInsideMorselPreventElimination(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 
 			// 1. Decimal scatter-add emits SCATTER_ADD_CHK (subop 9), which can trap on
@@ -396,7 +392,7 @@ class ImpScmMorselDceTest {
 	@Test
 	void envBoundEmptyFrontierMutatedByYieldFrontierNotFoldedEmpty(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);

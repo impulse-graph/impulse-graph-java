@@ -1,18 +1,10 @@
 package org.impulsegraph.compiler.explain;
 
-import org.impulsegraph.api.ImpulseGraphSnapshot;
-import org.impulsegraph.compiler.ast.*;
 import org.impulsegraph.compiler.disasm.ImpAsmDisassembler;
 import org.impulsegraph.compiler.emitter.ProgramBuilder;
 import org.impulsegraph.compiler.harness.CrossCompilerParityHarness;
 import org.impulsegraph.compiler.metrics.CompilerMetricsRecorder;
 import org.impulsegraph.compiler.metrics.PlanCacheMetricsRecorder;
-import org.impulsegraph.compiler.registry.QueryCompilerEngine;
-import org.impulsegraph.compiler.registry.QueryObject;
-import org.impulsegraph.compiler.trace.CompilerOptions;
-import org.impulsegraph.storage.csr.GraphSnapshot;
-import org.impulsegraph.storage.csr.RelationSnapshot;
-import org.impulsegraph.vm.CompiledQuery;
 import org.impulsegraph.vm.ImpulseIsaTables;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -21,37 +13,19 @@ import org.junit.jupiter.api.Test;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Isolated unit tests for compiler diagnostics, explainers, and metrics:
- * CompilerMetricsRecorder, PlanCacheMetricsRecorder, QueryExplainer,
- * QueryCompilerEngine, ImpAsmDisassembler, and CrossCompilerParityHarness.
+ * Isolated unit tests for compiler diagnostics and metrics:
+ * {@link CompilerMetricsRecorder}, {@link PlanCacheMetricsRecorder},
+ * {@link ImpAsmDisassembler}, and {@link CrossCompilerParityHarness}.
  */
-@DisplayName("Compiler Metrics, Explainer, and Disassembler Test Suite")
+@DisplayName("Compiler Metrics and Disassembler Test Suite")
 public class CompilerMetricsAndExplainerTest {
-
-	private static RelationSnapshot createMockRelation(Arena arena, int[] rowOffsets, int[] colTargets) {
-		MemorySegment rowSeg = arena.allocate((long) rowOffsets.length * ValueLayout.JAVA_INT.byteSize());
-		for (int i = 0; i < rowOffsets.length; i++) {
-			rowSeg.setAtIndex(ValueLayout.JAVA_INT, i, rowOffsets[i]);
-		}
-		MemorySegment colSeg = arena.allocate((long) colTargets.length * ValueLayout.JAVA_INT.byteSize());
-		for (int i = 0; i < colTargets.length; i++) {
-			colSeg.setAtIndex(ValueLayout.JAVA_INT, i, colTargets[i]);
-		}
-		return new RelationSnapshot(arena, rowOffsets.length - 1, colTargets.length, rowSeg, colSeg);
-	}
 
 	// =========================================================================
 	// 1. CompilerMetricsRecorder
@@ -189,188 +163,10 @@ public class CompilerMetricsAndExplainerTest {
 	}
 
 	// =========================================================================
-	// 4. QueryExplainer
+	// 4. CrossCompilerParityHarness
 	// =========================================================================
 	@Nested
-	@DisplayName("4. QueryExplainer Tests")
-	class QueryExplainerTests {
-
-		@Test
-		@DisplayName("Validation: Null QueryObject throws NullPointerException")
-		void testNullQueryObjectThrows() {
-			assertThatThrownBy(() -> QueryExplainer.explain(null, null)).isInstanceOf(NullPointerException.class)
-					.hasMessageContaining("queryObject must not be null");
-		}
-
-		@Test
-		@DisplayName("With Snapshot: Produces comprehensive multi-pass explanation and disassembly")
-		void testExplainWithSnapshot() {
-			try (Arena arena = Arena.ofConfined()) {
-				RelationSnapshot rel = createMockRelation(arena, new int[]{0, 1}, new int[]{0});
-				ImpulseGraphSnapshot snapshot = new GraphSnapshot(arena, Map.of("userToGroup", rel));
-
-				ScmProgram rawAst = ScmProgram.of(ScmWalk.forward("userToGroup"), ScmCollect.bitset());
-				QueryObject qo = new QueryObject("UserGroupsQuery", "MATCH (u:User)-[:userToGroup]->(g:Group) RETURN g",
-						rawAst);
-
-				String report = QueryExplainer.explain(qo, snapshot);
-
-				assertNotNull(report);
-				assertThat(report).contains("IMPULSE QUERY EXPLAIN DIAGNOSTIC REPORT");
-				assertThat(report).contains("Query Name: UserGroupsQuery");
-				assertThat(report).contains("Source Query DSL:");
-				assertThat(report).contains("MATCH (u:User)-[:userToGroup]->(g:Group) RETURN g");
-				assertThat(report).contains("PreBindValidator");
-				assertThat(report).contains("AstNormalizationPass");
-				assertThat(report).contains("ConstantFoldingPass");
-				assertThat(report).contains("CelPredicateFlatteningPass");
-				assertThat(report).contains("BindTimeValidator");
-				assertThat(report).contains("DirectionSelectionPass");
-				assertThat(report).contains("FilterPushdownPass");
-				assertThat(report).contains("PhysicalBindingPass");
-				assertThat(report).contains("IMPULSE VM BYTECODE DISASSEMBLY");
-				assertThat(report).contains("OP_WALK");
-			}
-		}
-
-		@Test
-		@DisplayName("Without Snapshot: Performs Stage 1 only and notes skipped Stage 2")
-		void testExplainWithoutSnapshot() {
-			ScmProgram rawAst = ScmProgram.of(ScmWalk.forward("userToGroup"), ScmCollect.bitset());
-			QueryObject qo = new QueryObject("UnboundQuery", "", rawAst);
-
-			String report = QueryExplainer.explain(qo, null);
-
-			assertNotNull(report);
-			assertThat(report).contains("IMPULSE QUERY EXPLAIN DIAGNOSTIC REPORT");
-			assertThat(report).contains("Query Name: UnboundQuery");
-			assertThat(report).contains("(Snapshot not bound — Stage 2 physical binding skipped)");
-		}
-	}
-
-	// =========================================================================
-	// 5. QueryCompilerEngine
-	// =========================================================================
-	@Nested
-	@DisplayName("5. QueryCompilerEngine Tests")
-	class QueryCompilerEngineTests {
-
-		@Test
-		@DisplayName("Stage 1: Valid query compiles successfully and records metrics")
-		void testStage1Compilation() {
-			QueryCompilerEngine engine = new QueryCompilerEngine();
-			assertNotNull(engine.compilerMetrics());
-			assertNotNull(engine.planCacheMetrics());
-
-			ScmProgram rawAst = ScmProgram.of(ScmWalk.forward("friends", new ScmCelExpr("node.age >= 21", null)),
-					ScmCollect.bitset());
-
-			QueryObject qo = engine.compileStage1("testQuery", "sourceQuery", rawAst, null);
-
-			assertNotNull(qo);
-			assertEquals("testQuery", qo.name());
-			assertEquals("sourceQuery", qo.sourceQuery());
-			assertNotNull(qo.ast());
-
-			assertEquals(1, engine.compilerMetrics().stage1Compilations());
-			assertThat(engine.compilerMetrics().stage1DurationNanos()).isPositive();
-		}
-
-		@Test
-		@DisplayName("Stage 1 Validation: Null parameters throw NullPointerException")
-		void testStage1NullValidation() {
-			QueryCompilerEngine engine = new QueryCompilerEngine();
-			ScmProgram rawAst = ScmProgram.of(ScmWalk.forward("rel"), ScmCollect.bitset());
-
-			assertThatThrownBy(() -> engine.compileStage1(null, "", rawAst, null))
-					.isInstanceOf(NullPointerException.class).hasMessageContaining("queryName must not be null");
-
-			assertThatThrownBy(() -> engine.compileStage1("q", "", null, null)).isInstanceOf(NullPointerException.class)
-					.hasMessageContaining("rawAst must not be null");
-		}
-
-		@Test
-		@DisplayName("Stage 1 Failure: Invalid AST records failure count and rethrows")
-		void testStage1FailureRecorded() {
-			QueryCompilerEngine engine = new QueryCompilerEngine();
-			ScmProgram emptyAst = new ScmProgram(List.of());
-
-			assertThatThrownBy(() -> engine.compileStage1("invalidQuery", "", emptyAst, null))
-					.isInstanceOf(IllegalArgumentException.class);
-
-			assertEquals(1, engine.compilerMetrics().compilationFailures());
-		}
-
-		@Test
-		@DisplayName("Stage 2: Compiles and caches CompiledQuery on miss; retrieves on hit")
-		void testStage2CompilationAndCache() {
-			try (Arena arena = Arena.ofConfined()) {
-				RelationSnapshot rel = createMockRelation(arena, new int[]{0, 2}, new int[]{0, 1});
-				ImpulseGraphSnapshot snapshot = new GraphSnapshot(arena, Map.of("friends", rel));
-
-				QueryCompilerEngine engine = new QueryCompilerEngine();
-				ScmProgram rawAst = ScmProgram.of(ScmWalk.forward("friends"), ScmCollect.bitset());
-				QueryObject qo = engine.compileStage1("q1", "", rawAst, null);
-
-				// 1. First invocation: Cache Miss
-				CompiledQuery plan1 = engine.compileStage2(qo, snapshot, arena, null);
-				assertNotNull(plan1);
-				assertEquals(1, engine.planCacheMetrics().cacheMisses());
-				assertEquals(0, engine.planCacheMetrics().cacheHits());
-				assertEquals(1, engine.compilerMetrics().stage2Compilations());
-				assertEquals(1, engine.planCacheMetrics().activePlans());
-
-				// 2. Second invocation: Cache Hit
-				CompiledQuery plan2 = engine.compileStage2(qo, snapshot, arena, null);
-				assertSame(plan1, plan2);
-				assertEquals(1, engine.planCacheMetrics().cacheHits());
-				assertEquals(1, engine.planCacheMetrics().cacheMisses());
-				// Stage 2 compilation count unchanged because it was retrieved from cache
-				assertEquals(1, engine.compilerMetrics().stage2Compilations());
-			}
-		}
-
-		@Test
-		@DisplayName("Stage 2 Validation: Null parameters throw NullPointerException")
-		void testStage2NullValidation() {
-			QueryCompilerEngine engine = new QueryCompilerEngine();
-			try (Arena arena = Arena.ofConfined()) {
-				RelationSnapshot rel = createMockRelation(arena, new int[]{0, 1}, new int[]{0});
-				ImpulseGraphSnapshot snapshot = new GraphSnapshot(arena, Map.of("rel", rel));
-				QueryObject qo = new QueryObject("q", "", ScmProgram.of(ScmWalk.forward("rel")));
-
-				assertThatThrownBy(() -> engine.compileStage2(null, snapshot, arena, null))
-						.isInstanceOf(NullPointerException.class);
-
-				assertThatThrownBy(() -> engine.compileStage2(qo, null, arena, null))
-						.isInstanceOf(NullPointerException.class);
-
-				assertThatThrownBy(() -> engine.compileStage2(qo, snapshot, null, null))
-						.isInstanceOf(NullPointerException.class);
-			}
-		}
-
-		@Test
-		@DisplayName("Stage 2 Failure: Missing relation records failure count and rethrows")
-		void testStage2FailureRecorded() {
-			try (Arena arena = Arena.ofConfined()) {
-				ImpulseGraphSnapshot snapshot = new GraphSnapshot(arena, Map.of());
-				QueryCompilerEngine engine = new QueryCompilerEngine();
-				QueryObject qo = new QueryObject("missingRelQ", "", ScmProgram.of(ScmWalk.forward("nonexistent")));
-
-				assertThatThrownBy(() -> engine.compileStage2(qo, snapshot, arena, null))
-						.isInstanceOf(IllegalStateException.class);
-
-				assertEquals(1, engine.compilerMetrics().compilationFailures());
-			}
-		}
-	}
-
-	// =========================================================================
-	// 6. CrossCompilerParityHarness
-	// =========================================================================
-	@Nested
-	@DisplayName("6. CrossCompilerParityHarness Tests")
+	@DisplayName("4. CrossCompilerParityHarness Tests")
 	class CrossCompilerParityHarnessTests {
 
 		@Test
@@ -387,7 +183,7 @@ public class CompilerMetricsAndExplainerTest {
 			String classPath = System.getProperty("java.class.path");
 
 			try {
-				ProcessBuilder pb = new ProcessBuilder(javaBin, "--enable-preview", "-cp", classPath,
+				ProcessBuilder pb = new ProcessBuilder(javaBin, "-cp", classPath,
 						"org.impulsegraph.compiler.harness.CrossCompilerParityHarness");
 				Process process = pb.start();
 
@@ -400,7 +196,7 @@ public class CompilerMetricsAndExplainerTest {
 
 				int exitCode = process.waitFor();
 				assertEquals(1, exitCode);
-				assertThat(errOutput.toString()).contains("Usage: java CrossCompilerParityHarness <type> <expr>");
+				assertThat(errOutput.toString()).contains("Usage: java CrossCompilerParityHarness");
 			} catch (Exception e) {
 				// If process spawning is restricted in the environment, ensure harness class is
 				// at least loaded

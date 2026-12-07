@@ -2608,8 +2608,8 @@ public final class BinarySnapshotLoader {
 			}
 			return;
 		}
-		boolean fixedUuid128 = (baseCode == 0x0C && dimension == 16 && offsOff == 0 && offsBytes == 0);
-		boolean isVarLength = !fixedUuid128
+		boolean fixedDim0x0C = (baseCode == 0x0C && dimension > 0 && offsOff == 0 && offsBytes == 0);
+		boolean isVarLength = !fixedDim0x0C
 				&& (baseCode == 0x0B || baseCode == 0x0C || (baseCode == 0x09 && (offsOff > 0 || offsBytes > 0)));
 
 		if (isVarLength) {

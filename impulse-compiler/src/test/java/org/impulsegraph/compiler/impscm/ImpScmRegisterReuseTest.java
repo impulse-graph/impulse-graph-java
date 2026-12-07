@@ -12,7 +12,7 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -56,7 +56,7 @@ class ImpScmRegisterReuseTest {
 	 * (DECIMAL(10, 2): 1.00..5.00).
 	 */
 	private static Path buildCycleSnapshot(Path dir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			long[] vals = {10L, 20L, 30L, 40L, 50L};
 			double[] fvals = {10.0, 20.0, 30.0, 40.0, 50.0};
 			long[] prices = {100L, 200L, 300L, 400L, 500L}; // DECIMAL(10, 2)
@@ -79,7 +79,7 @@ class ImpScmRegisterReuseTest {
 	@Test
 	void deepChainOfFrontierWalksAndNodeFiltersReusesFRegisters(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -110,7 +110,7 @@ class ImpScmRegisterReuseTest {
 	@Test
 	void deepChainOfScalarArithmeticAndDecimalReusesRRegisters(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -148,7 +148,7 @@ class ImpScmRegisterReuseTest {
 	@Test
 	void deepChainOfVectorOpsReusesVRegisters(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -180,7 +180,7 @@ class ImpScmRegisterReuseTest {
 	@Test
 	void outerScopeBindingsSurviveShadowingAndInnerTempStormAcrossAllBanks(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -247,7 +247,7 @@ class ImpScmRegisterReuseTest {
 	void morselEdgeStreamWithPreAndPostTempChainsPreservesCapturedValuesAndValidates(@TempDir Path tempDir)
 			throws Exception {
 		Path path = buildCycleSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -322,7 +322,7 @@ class ImpScmRegisterReuseTest {
 	@Test
 	void trueSimultaneousExhaustionStillThrowsCleanlyAcrossAllBanks(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 
 			// 33 simultaneously live R bindings (> 16 R-regs + 16 spill slots) ->
@@ -375,7 +375,7 @@ class ImpScmRegisterReuseTest {
 	@Test
 	void edgeStreamWithMultipleWhereClausesPreservesOuterF0ToF15ViaSpillReload(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -464,7 +464,7 @@ class ImpScmRegisterReuseTest {
 	@Test
 	void eagerDeadLocalPruningAllowsDistinctLetBindingsBeyondBankSize(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -495,7 +495,7 @@ class ImpScmRegisterReuseTest {
 	@Test
 	void yieldFrontierAboveF7ThrowsRegisterExhaustionCleanly(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 
 			// Occupy F0..F7 so outF lands in F8 -> OP_MORSEL_COMMIT requires dst < 8

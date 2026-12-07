@@ -11,7 +11,7 @@ import org.impulsegraph.vm.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.ByteBuffer;
@@ -84,7 +84,7 @@ class ImpKDecimalTest {
 		assertEquals(ImpKOpType.REDUCE_SUM, stmts.get(2).opType());
 	}
 
-	private static GraphSnapshot buildAccountSnapshot(Path tempDir, Arena arena) throws Exception {
+	private static GraphSnapshot buildAccountSnapshot(Path tempDir, OffHeapArena arena) throws Exception {
 		// 4 accounts: balances = [100.00, 250.50, 75.25, 10.00] (DECIMAL(10, 2))
 		final int N = 4;
 		long[] balances = {10_000L, 25_050L, 7_525L, 1_000L};
@@ -120,7 +120,7 @@ class ImpKDecimalTest {
 
 	@Test
 	void strictTypeMismatchOnDecimalMixedWithBareFloat(@TempDir Path tempDir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = buildAccountSnapshot(tempDir, arena);
 
 			String badAdd = """
@@ -143,7 +143,7 @@ class ImpKDecimalTest {
 
 	@Test
 	void e2eImpKDecimalArithmeticReductionsCastsAndJitParity(@TempDir Path tempDir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = buildAccountSnapshot(tempDir, arena);
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{4}, view);
@@ -213,7 +213,7 @@ class ImpKDecimalTest {
 		// [LOW #13] Unterminated string literal must throw
 		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.tokenize("s = \"unterminated"));
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = buildAccountSnapshot(tempDir, arena);
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{4}, view);

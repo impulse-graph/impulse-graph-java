@@ -1,5 +1,6 @@
 package org.impulsegraph.kotlin
 
+import org.impulsegraph.api.memory.OffHeapArena
 import org.impulsegraph.storage.csr.BinarySnapshotLoader
 import org.impulsegraph.storage.csr.DefaultSnapshotBuilder
 import org.impulsegraph.storage.csr.GraphSnapshot
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import java.lang.foreign.Arena
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
@@ -26,7 +26,7 @@ class ImpulseKotlinMetadataTest {
             for (v in longArrayOf(10L, 20L, 30L, 40L)) tierBuf.putLong(v)
 
             val bytes =
-                Arena.ofConfined().use { buildArena ->
+                OffHeapArena.ofConfined().use { buildArena ->
                     val rel = RelationSnapshot(buildArena, 4, 2, intArrayOf(0, 1, 2, 2, 2), intArrayOf(1, 2))
                     val graph = GraphSnapshot(buildArena, mapOf("transfer" to rel))
                     DefaultSnapshotBuilder()
@@ -103,7 +103,7 @@ class ImpulseKotlinMetadataTest {
             }
 
             // In-memory synthetic snapshot defaults + positive RelationSnapshot.attributeMeta
-            Arena.ofConfined().use { arena ->
+            OffHeapArena.ofConfined().use { arena ->
                 val rel = RelationSnapshot(arena, 2, 1, intArrayOf(0, 1, 1), intArrayOf(1))
                 rel.setLoadedAttributes(
                     listOf(

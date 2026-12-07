@@ -7,7 +7,6 @@ import org.impulsegraph.api.ImpulseGraphSnapshot
 import org.impulsegraph.api.ImpulseQueryBuilder
 import org.impulsegraph.api.ReturnType
 import org.impulsegraph.api.bitset.ImpulseBitSet
-import org.impulsegraph.compiler.ast.ImpScmNode
 
 @DslMarker
 annotation class ImpulseQueryDslMarker
@@ -21,13 +20,17 @@ private class SeededImpulseGraphQuery<R>(
         input: Any?,
     ): R = delegate.execute(snapshot, input ?: defaultSeed)
 
-    override fun getAst(): ImpScmNode = delegate.ast
+    override fun toImpScheme(): String = delegate.toImpScheme()
+
+    override fun getSteps(): List<String> = delegate.steps
 
     override fun getOperationName(): String = delegate.operationName
 
     override fun getParameters(): Map<String, Any> = delegate.parameters
 
     override fun exportAst(): String = delegate.exportAst()
+
+    override fun disassemble(snapshot: ImpulseGraphSnapshot): String = delegate.disassemble(snapshot)
 }
 
 /**
@@ -385,9 +388,9 @@ class ImpulseQueryDsl<R>(
      */
     fun collect(returnType: ReturnType): ImpulseGraphQuery<R> = wrapSeed(builder.collect(returnType))
 
-    fun collectBitSet(): ImpulseGraphQuery<ImpulseBitSet> = wrapSeed(builder.collect(ReturnType.DENSE_BITSET))
+    fun collectBitSet(): ImpulseGraphQuery<ImpulseBitSet> = wrapSeed(builder.collectBitSet())
 
-    fun collectCount(): ImpulseGraphQuery<Long> = wrapSeed(builder.collect(ReturnType.COUNT))
+    fun collectCount(): ImpulseGraphQuery<Long> = wrapSeed(builder.collectCount())
 
     /**
      * Underlying Java query builder.

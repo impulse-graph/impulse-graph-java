@@ -31,4 +31,34 @@ public interface ImpulseQueryCompiler {
 
 	CompiledPlanSpec compile(QueryLanguage language, String source, ImpulseGraphSnapshot snapshot,
 			Map<String, String> explicitParamTypes);
+
+	/**
+	 * Disassembles compiled v0.11 {@code .impb} container bytes into human-readable
+	 * ImpAsm ({@code .impas}) text.
+	 */
+	default String disassemble(byte[] impbBytes) {
+		throw new UnsupportedOperationException("Disassembly is not supported by this ImpulseQueryCompiler");
+	}
+
+	/**
+	 * Lowers a CEL predicate/expression into a canonical v0.11 ImpScheme expression
+	 * string.
+	 *
+	 * @param celExpr
+	 *            CEL expression text
+	 * @param mode
+	 *            lowering mode: {@code "node"} (node filter lambda variable
+	 *            {@code cursorOrDom}), {@code "node-col"} (top-level domain
+	 *            attribute column on domain {@code cursorOrDom}), or {@code "edge"}
+	 *            (inside {@code edge-stream} lambda with cursors
+	 *            {@code (src tgt edge)})
+	 * @param cursorOrDom
+	 *            lambda variable name (for {@code "node"}) or domain name (for
+	 *            {@code "node-col"})
+	 * @return ImpScheme v0.11 expression string
+	 */
+	default String lowerCelExpr(String celExpr, String mode, String cursorOrDom) {
+		throw new UnsupportedOperationException(
+				"CEL expression lowering is not supported by this ImpulseQueryCompiler");
+	}
 }

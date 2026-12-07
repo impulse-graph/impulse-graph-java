@@ -3,14 +3,13 @@
   (:require [clojure.string :as str])
   (:import [org.impulsegraph.api Decimal64 ImpulseGraphSnapshot ImpulseGraphQuery ImpulseQueryBuilder RelationSnapshot ReturnType ArgType]
            [org.impulsegraph.api.bitset ImpulseBitSet]
+           [org.impulsegraph.api.memory OffHeapArena]
            [org.impulsegraph.api.meta AttributeMeta DomainMeta IndexMeta SnapshotHeader]
            [org.impulsegraph.api.spi ImpulseEngineRegistry]
            [org.impulsegraph.api.statement ImpulseStatement]
            [org.impulsegraph.api.traversal DomainView]
-           [org.impulsegraph.compiler.ast ImpScmNode]
            [java.io File]
            [java.lang AutoCloseable]
-           [java.lang.foreign Arena]
            [java.math BigDecimal BigInteger]
            [java.nio.file Path]
            [java.util Collection Map]
@@ -131,16 +130,16 @@
 
 (defn open-snapshot
   "Opens an immutable off-heap zero-copy Impulse binary graph snapshot (.imps)
-  using memory-mapped I/O via Java FFM. Returns an idiomatic SnapshotWrapper
+  using memory-mapped I/O via OffHeapArena. Returns an idiomatic SnapshotWrapper
   supporting ILookup (:relation-name snap), Counted (count snap), and AutoCloseable."
   ([file-or-path]
-   (let [^Arena arena (Arena/ofShared)]
+   (let [^OffHeapArena arena (OffHeapArena/ofShared)]
      (try
        (open-snapshot file-or-path arena)
        (catch Throwable t
          (.close arena)
          (throw t)))))
-  ([file-or-path ^Arena arena]
+  ([file-or-path ^OffHeapArena arena]
    (let [^Path path (resolve-path file-or-path)
          ^ImpulseGraphSnapshot loaded (.loadSnapshot (ImpulseEngineRegistry/getProvider) path arena)]
      (->SnapshotWrapper loaded))))
@@ -178,7 +177,7 @@
   (let [seeds (cond
                 (integer? seed-or-seeds) (long seed-or-seeds)
                 (instance? ImpulseBitSet seed-or-seeds) seed-or-seeds
-                (coll? seed-or-seeds) (mapv long seed-or-seeds)
+                (and (coll? seed-or-seeds) (not (map? seed-or-seeds)) (every? integer? seed-or-seeds)) (mapv long seed-or-seeds)
                 :else (throw (IllegalArgumentException.
                                (str "Unsupported seed type: " (type seed-or-seeds)))))]
     (->Traversal (unwrap-snapshot snapshot) (key->str domain) seeds [] {})))
@@ -262,9 +261,12 @@
                                                                   :metric (int metric)})))
 
 (defn with-param
-  "Binds a named parameter for CEL filter or projection evaluation, preserving exact Decimal64, BigDecimal, integer, and floating-point types."
+  "Binds a named parameter for CEL filter or projection evaluation, preserving exact Decimal64, BigDecimal, integer, and floating-point types.
+  Preserves an explicit `@` prefix on parameter keys; strips only a leading `$`."
   [traversal param-name val]
-  (let [clean (str/replace (key->str param-name) #"^[\$@]" "")
+  (when (nil? param-name)
+    (throw (IllegalArgumentException. "Parameter name must not be nil")))
+  (let [clean (str/replace (key->str param-name) #"^\$" "")
         coerced (cond
                   (instance? Decimal64 val) val
                   (instance? BigDecimal val) val
@@ -339,14 +341,14 @@
   (.collect (build-query-builder traversal) ReturnType/DENSE_BITSET))
 
 (defn to-ast
-  "Returns the root ImpScheme AST (ImpScmNode) of the compiled query."
-  ^ImpScmNode [traversal]
-  (.getAst (to-query traversal)))
+  "Returns the canonical ImpScheme S-Expression string of the compiled query."
+  ^String [traversal]
+  (.toImpScheme (to-query traversal)))
 
 (defn to-scm-string
-  "Returns the human-readable ImpScheme S-Expression AST code of the traversal."
+  "Returns the human-readable ImpScheme S-Expression code of the traversal."
   ^String [traversal]
-  (.toScmString (to-ast traversal)))
+  (to-ast traversal))
 
 ;; ----------------------------------------------------------------------------
 ;; Materialization & Execution
@@ -442,13 +444,16 @@
     (fn [^ImpulseStatement s k v]
       (let [pname (key->str k)]
         (cond
+          (map? v) (throw (IllegalArgumentException.
+                            (str "Unsupported ImpulseStatement parameter type for '" pname
+                                 "': map values are not supported (" (type v) ")")))
           (instance? Decimal64 v) (.bindDecimal64 s pname ^Decimal64 v)
           (instance? ImpulseBitSet v) (.bindBitset s pname ^ImpulseBitSet v)
           (or (instance? Long v) (instance? Integer v) (instance? Short v) (instance? Byte v)) (.bindLong s pname (long v))
           (or (instance? Double v) (instance? Float v)) (.bindDouble s pname (double v))
           (string? v) (.bindString s pname ^String v)
           (and (coll? v) (seq v) (every? string? v)) (.bindStrings s pname ^Collection (vec v))
-          (coll? v) (.bindNodes s pname ^Collection (mapv long v))
+          (and (coll? v) (every? integer? v)) (.bindNodes s pname ^Collection (mapv long v))
           :else (throw (IllegalArgumentException.
                          (str "Unsupported ImpulseStatement parameter type for '" pname "': " (type v)))))))
     stmt

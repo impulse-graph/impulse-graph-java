@@ -2,32 +2,23 @@ package org.impulsegraph.compiler.datalog;
 
 import org.impulsegraph.api.ImpulseGraphSnapshot;
 import org.impulsegraph.api.RelationSnapshot;
-import org.impulsegraph.compiler.ast.ImpScmNode;
-import org.impulsegraph.compiler.ast.ScmCollect;
-import org.impulsegraph.compiler.ast.ScmFixpoint;
-import org.impulsegraph.compiler.ast.ScmLaneInitGroups;
-import org.impulsegraph.compiler.ast.ScmLaneInitSeeds;
-import org.impulsegraph.compiler.ast.ScmLanePruneMask;
-import org.impulsegraph.compiler.ast.ScmLaneWalk;
-import org.impulsegraph.compiler.ast.ScmProgram;
-import org.impulsegraph.compiler.ast.ScmSetOp;
-import org.impulsegraph.compiler.ast.ScmWalk;
+import org.impulsegraph.compiler.cel.CelAstNode;
 import org.impulsegraph.compiler.datalog.StratificationValidator.DependencyEdge;
 import org.impulsegraph.compiler.impscm.ExprLowerer;
 import org.impulsegraph.compiler.impscm.ImpScmCompiler;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.impulsegraph.storage.csr.GraphSnapshot;
-import org.impulsegraph.vm.CompiledQuery;
 
-import java.lang.foreign.Arena;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -59,19 +50,32 @@ public final class ImpLogCompiler {
 	private record LoweredFrontier(String varName, String domainName) {
 	}
 
+	private record StartFrontierInfo(String varName, boolean singleton) {
+	}
+
+	private record ResolvedRelation(String name, boolean strippedRevSuffix) {
+	}
+
+	private static String q(String s) {
+		return "\"" + ExprLowerer.escapeString(s) + "\"";
+	}
+
 	private static final class ScmEmitCtx {
 		final ImpulseGraphSnapshot snapshot;
 		final Map<String, String> paramDecls;
+		final Map<String, String> nodeOrFrontierHints;
 		final List<Long> seeds;
 		final List<Long> denyNodes;
 		final List<String> letBindings = new ArrayList<>();
 		final Map<String, LoweredFrontier> idbFrontiers = new LinkedHashMap<>();
+		String seedDomain = null;
 		int tmpCounter = 0;
 
-		ScmEmitCtx(ImpulseGraphSnapshot snapshot, Map<String, String> paramDecls, List<Long> seeds,
-				List<Long> denyNodes) {
+		ScmEmitCtx(ImpulseGraphSnapshot snapshot, Map<String, String> paramDecls,
+				Map<String, String> nodeOrFrontierHints, List<Long> seeds, List<Long> denyNodes) {
 			this.snapshot = snapshot;
 			this.paramDecls = paramDecls;
+			this.nodeOrFrontierHints = nodeOrFrontierHints;
 			this.seeds = seeds;
 			this.denyNodes = denyNodes;
 		}
@@ -90,54 +94,6 @@ public final class ImpLogCompiler {
 	private ImpLogCompiler() {
 	}
 
-	public static ScmProgram compile(String source) {
-		return compile(source, List.of(), List.of(), 0, List.of());
-	}
-
-	public static ScmProgram compileMultiSeed(String source, List<Long> seeds) {
-		return compile(source, seeds, List.of(), 0, List.of());
-	}
-
-	public static ScmProgram compileGroups(String source, List<Long> nodeGroupPairs, int numGroups) {
-		return compile(source, List.of(), nodeGroupPairs, numGroups, List.of());
-	}
-
-	public static ScmProgram compileAllowDenySplit(String source, List<Long> allowSeeds, List<Long> denySeeds) {
-		Objects.requireNonNull(allowSeeds, "allowSeeds must not be null");
-		Objects.requireNonNull(denySeeds, "denySeeds must not be null");
-		int half = Math.max(allowSeeds.size(), denySeeds.size());
-		if (half <= 0 || half > 32) {
-			throw new IllegalArgumentException("Allow/deny split requires between 1 and 32 lanes per half");
-		}
-		List<Long> combined = new ArrayList<>(half * 2);
-		for (int i = 0; i < half; i++) {
-			combined.add(i < allowSeeds.size() ? allowSeeds.get(i) : -1L);
-		}
-		for (int i = 0; i < half; i++) {
-			combined.add(i < denySeeds.size() ? denySeeds.get(i) : -1L);
-		}
-		ScmProgram base = compile(source, combined, List.of(), 0, List.of());
-		List<ImpScmNode> steps = new ArrayList<>();
-		for (ImpScmNode step : base.steps()) {
-			if (step instanceof ScmCollect) {
-				steps.add(ScmLanePruneMask.allowDenySplit(half));
-			}
-			steps.add(step);
-		}
-		return new ScmProgram(steps);
-	}
-
-	public static CompiledQuery compileToExecutable(String source, ImpulseGraphSnapshot snapshot, Arena arena) {
-		ScmProgram prog = compile(source);
-		return CompiledQuery.fromBytecode(prog, snapshot);
-	}
-
-	public static CompiledQuery compileMultiSeedToExecutable(String source, List<Long> seeds,
-			ImpulseGraphSnapshot snapshot, Arena arena) {
-		ScmProgram prog = compileMultiSeed(source, seeds);
-		return CompiledQuery.fromBytecode(prog, snapshot);
-	}
-
 	/**
 	 * Parses all Datalog rules (including comparison predicates with
 	 * {@code DECIMAL(P, S)} literals and {@code CAST(...)}) from the given ImpLog
@@ -150,11 +106,23 @@ public final class ImpLogCompiler {
 		for (String rawLine : lines) {
 			String trimmed = stripInlineComment(rawLine).trim();
 			if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("%") || trimmed.startsWith("#")
-					|| trimmed.startsWith(".decl") || trimmed.startsWith("?-")) {
+					|| trimmed.startsWith(".decl")) {
+				continue;
+			}
+			if (trimmed.startsWith("?-")) {
+				String qStr = trimmed.substring(2).trim();
+				while (qStr.endsWith(".")) {
+					qStr = qStr.substring(0, qStr.length() - 1).trim();
+				}
+				ParsedAtom qAtom = parseAtomStrict(qStr);
+				ExprLowerer.validateIdentifier(qAtom.predicate(), "predicate");
 				continue;
 			}
 			int arrowPos = trimmed.indexOf(":-");
 			if (arrowPos < 0) {
+				// Validate recognized directive (.seed/.group/.denied); reject malformed
+				// non-':-' lines
+				parseFactOrDirectiveStrict(trimmed, new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
 				continue;
 			}
 			String headStr = trimmed.substring(0, arrowPos).trim();
@@ -162,24 +130,34 @@ public final class ImpLogCompiler {
 			while (bodyStr.endsWith(".") || bodyStr.endsWith(" ") || bodyStr.endsWith("\t")) {
 				bodyStr = bodyStr.substring(0, bodyStr.length() - 1).trim();
 			}
-			ParsedAtom headAtom = parseAtom(headStr);
-			if (headAtom.predicate().isEmpty()) {
-				continue;
+			if (headStr.isEmpty()) {
+				throw new IllegalArgumentException("PARSE_ERROR: empty rule head in '" + trimmed + "'");
 			}
+			ParsedAtom headAtom = parseAtomStrict(headStr);
+			if (headAtom.negated()) {
+				throw new IllegalArgumentException("PARSE_ERROR: negated rule head in '" + trimmed + "'");
+			}
+			ExprLowerer.validateIdentifier(headAtom.predicate(), "predicate");
 			List<String> rawBodyTerms = splitTopLevelAtoms(bodyStr);
 			List<ParsedAtom> bodyAtoms = new ArrayList<>();
 			List<ParsedComparison> comparisons = new ArrayList<>();
 			for (String rawTerm : rawBodyTerms) {
+				if (rawTerm.isEmpty()) {
+					throw new IllegalArgumentException("PARSE_ERROR: empty body term in '" + trimmed + "'");
+				}
 				ParsedComparison cmp = tryParseComparison(rawTerm);
 				if (cmp != null) {
+					if (cmp.lhs().isEmpty() || cmp.rhs().isEmpty()) {
+						throw new IllegalArgumentException(
+								"PARSE_ERROR: malformed comparison '" + rawTerm + "' in '" + trimmed + "'");
+					}
 					// Validate expression syntax eagerly (rejects malformed literals like 1e5d)
 					ExprLowerer.parseExpr(cmp.lhs() + " " + cmp.op() + " " + cmp.rhs());
 					comparisons.add(cmp);
 				} else {
-					ParsedAtom atom = parseAtom(rawTerm);
-					if (!atom.predicate().isEmpty()) {
-						bodyAtoms.add(atom);
-					}
+					ParsedAtom atom = parseAtomStrict(rawTerm);
+					ExprLowerer.validateIdentifier(atom.predicate(), "predicate");
+					bodyAtoms.add(atom);
 				}
 			}
 			rules.add(new ParsedRule(headAtom.predicate(), headAtom.args(), bodyAtoms, comparisons));
@@ -220,18 +198,17 @@ public final class ImpLogCompiler {
 				continue;
 			}
 			if (trimmed.startsWith("?-")) {
-				String q = trimmed.substring(2).trim();
-				while (q.endsWith(".")) {
-					q = q.substring(0, q.length() - 1).trim();
+				String qStr = trimmed.substring(2).trim();
+				while (qStr.endsWith(".")) {
+					qStr = qStr.substring(0, qStr.length() - 1).trim();
 				}
-				ParsedAtom qAtom = parseAtom(q);
-				if (!qAtom.predicate().isEmpty()) {
-					explicitQueryTarget = qAtom.predicate();
-				}
+				ParsedAtom qAtom = parseAtomStrict(qStr);
+				ExprLowerer.validateIdentifier(qAtom.predicate(), "predicate");
+				explicitQueryTarget = qAtom.predicate();
 				continue;
 			}
 			if (!trimmed.contains(":-")) {
-				parseFactOrDirective(trimmed, seeds, groupPairs, denyNodes);
+				parseFactOrDirectiveStrict(trimmed, seeds, groupPairs, denyNodes);
 			}
 		}
 		if (!groupPairs.isEmpty()) {
@@ -285,29 +262,45 @@ public final class ImpLogCompiler {
 		List<String> topoOrder = topoSortReachableIdb(rulesByHead, depEdges, reachable);
 
 		Map<String, String> paramDecls = new LinkedHashMap<>();
+		Map<String, String> nodeOrFrontierHints = new LinkedHashMap<>();
 		if (explicitParamTypes != null) {
 			for (Map.Entry<String, String> e : explicitParamTypes.entrySet()) {
-				String pname = e.getKey().startsWith("$") ? e.getKey() : "$" + e.getKey();
+				if (e.getKey() == null || e.getKey().isBlank()) {
+					throw new IllegalArgumentException("PARSE_ERROR: parameter name must not be empty");
+				}
+				String rawKey = e.getKey().trim();
+				String pname = (rawKey.startsWith("$") || rawKey.startsWith("@")) ? rawKey : "$" + rawKey;
+				ExprLowerer.validateParamName(pname);
 				String rawTy = e.getValue() == null ? "" : e.getValue().trim();
 				if ("NODE".equalsIgnoreCase(rawTy) || "FRONTIER".equalsIgnoreCase(rawTy)) {
-					paramDecls.put(pname, rawTy.toUpperCase(java.util.Locale.ROOT));
+					nodeOrFrontierHints.put(pname, rawTy.toUpperCase(Locale.ROOT));
 				} else {
 					paramDecls.put(pname, ExprLowerer.normalizeParamType(rawTy));
 				}
 			}
 		}
 
-		ScmEmitCtx ctx = new ScmEmitCtx(snapshot, paramDecls, seeds, denyNodes);
+		ScmEmitCtx ctx = new ScmEmitCtx(snapshot, paramDecls, nodeOrFrontierHints, seeds, denyNodes);
 		for (String pred : topoOrder) {
 			List<ParsedRule> predRules = rulesByHead.get(pred);
 			boolean isSelfRec = StratificationValidator.isRecursive(pred, depEdges);
 			LoweredFrontier lf = isSelfRec
 					? lowerRecursivePredicate(pred, predRules, ctx)
-					: lowerNonRecursivePredicate(pred, predRules, ctx);
+					: lowerNonRecursivePredicate(pred, predRules, ctx, null);
 			ctx.idbFrontiers.put(pred, lf);
 		}
 
 		LoweredFrontier targetRes = ctx.idbFrontiers.get(targetPred);
+		String finalVar = targetRes.varName();
+		if (!denyNodes.isEmpty()) {
+			StringBuilder dsb = new StringBuilder("(seed ").append(q(targetRes.domainName()));
+			for (long id : denyNodes) {
+				dsb.append(' ').append(id);
+			}
+			dsb.append(')');
+			String denyF = ctx.bind("deny", dsb.toString());
+			finalVar = ctx.bind("diff", "(set-diff " + finalVar + " " + denyF + ")");
+		}
 		StringBuilder scm = new StringBuilder("(query\n");
 		for (Map.Entry<String, String> p : paramDecls.entrySet()) {
 			scm.append("  (param ").append(p.getKey()).append(' ').append(p.getValue()).append(")\n");
@@ -319,8 +312,7 @@ public final class ImpLogCompiler {
 			}
 			scm.append(ctx.letBindings.get(i));
 		}
-		scm.append(")\n    (collect :frontier-ids \"").append(targetPred).append("\" ").append(targetRes.varName())
-				.append(")))");
+		scm.append(")\n    (collect :frontier-ids ").append(q(targetPred)).append(' ').append(finalVar).append(")))");
 		return scm.toString();
 	}
 
@@ -373,10 +365,11 @@ public final class ImpLogCompiler {
 		return order;
 	}
 
-	private static LoweredFrontier lowerNonRecursivePredicate(String pred, List<ParsedRule> predRules, ScmEmitCtx ctx) {
+	private static LoweredFrontier lowerNonRecursivePredicate(String pred, List<ParsedRule> predRules, ScmEmitCtx ctx,
+			LoweredFrontier overrideStart) {
 		List<LoweredFrontier> branches = new ArrayList<>();
 		for (ParsedRule rule : predRules) {
-			branches.add(lowerSingleRule(rule, ctx));
+			branches.add(lowerSingleRule(rule, ctx, overrideStart));
 		}
 		LoweredFrontier acc = branches.get(0);
 		for (int i = 1; i < branches.size(); i++) {
@@ -414,9 +407,10 @@ public final class ImpLogCompiler {
 		}
 
 		// Validate recursive rules: linear transitive closure over a single relation &
-		// direction
+		// direction, tracking left-recursive vs right-recursive composition order
 		String recRel = null;
 		String recDir = null;
+		Boolean isRightRecursive = null;
 		for (ParsedRule rr : recRules) {
 			if (!rr.comparisons().isEmpty() || rr.headArgs().size() != 2 || rr.body().size() != 2) {
 				throw new UnsupportedOperationException("Unsupported recursive Datalog rule shape for '" + pred + "'");
@@ -448,26 +442,42 @@ public final class ImpLogCompiler {
 			String sB = selfAtom.args().get(1);
 			String eA = stepAtom.args().get(0);
 			String eB = stepAtom.args().get(1);
+			ExprLowerer.validateIdentifier(hSrc, "variable");
+			ExprLowerer.validateIdentifier(hTgt, "variable");
+			ExprLowerer.validateIdentifier(sA, "variable");
+			ExprLowerer.validateIdentifier(sB, "variable");
+			ExprLowerer.validateIdentifier(eA, "variable");
+			ExprLowerer.validateIdentifier(eB, "variable");
+
+			ResolvedRelation stepResolved = resolveRelation(stepAtom.predicate(), ctx.snapshot);
+			if (stepResolved == null) {
+				throw new IllegalArgumentException("Required relation '" + stepAtom.predicate()
+						+ "' not found in snapshot for recursive rule '" + pred + "'");
+			}
+			boolean atomRev = isAtomReversed(stepAtom, stepResolved);
 
 			boolean stepRev;
+			boolean ruleRightRec;
 			// Left-recursive: head(X, Z) :- pred(X, Y), rel(Y, Z) [or rel(Z, Y) for :rev]
 			if (sA.equals(hSrc) && !sB.equals(hSrc) && !sB.equals(hTgt)) {
+				ruleRightRec = false;
 				String mid = sB;
 				if (eA.equals(mid) && eB.equals(hTgt)) {
-					stepRev = stepAtom.reverseDirection();
+					stepRev = atomRev;
 				} else if (eB.equals(mid) && eA.equals(hTgt)) {
-					stepRev = !stepAtom.reverseDirection();
+					stepRev = !atomRev;
 				} else {
 					throw new UnsupportedOperationException(
 							"Recursive rule for '" + pred + "' does not form a linear transitive chain");
 				}
 			} else if (sB.equals(hTgt) && !sA.equals(hSrc) && !sA.equals(hTgt)) {
 				// Right-recursive: head(X, Z) :- rel(X, Y), pred(Y, Z) [or rel(Y, X) for :rev]
+				ruleRightRec = true;
 				String mid = sA;
 				if (eA.equals(hSrc) && eB.equals(mid)) {
-					stepRev = stepAtom.reverseDirection();
+					stepRev = atomRev;
 				} else if (eB.equals(hSrc) && eA.equals(mid)) {
-					stepRev = !stepAtom.reverseDirection();
+					stepRev = !atomRev;
 				} else {
 					throw new UnsupportedOperationException(
 							"Recursive rule for '" + pred + "' does not form a linear transitive chain");
@@ -477,18 +487,18 @@ public final class ImpLogCompiler {
 						"Recursive rule for '" + pred + "' does not form a linear transitive chain");
 			}
 
-			String matchedRel = findMatchingRelation(stepAtom.predicate(), ctx.snapshot);
-			if (matchedRel == null) {
-				throw new IllegalArgumentException("Required relation '" + stepAtom.predicate()
-						+ "' not found in snapshot for recursive rule '" + pred + "'");
-			}
+			String matchedRel = stepResolved.name();
 			String dir = stepRev ? ":rev" : ":fwd";
 			if (recRel == null) {
 				recRel = matchedRel;
 				recDir = dir;
+				isRightRecursive = ruleRightRec;
 			} else if (!recRel.equals(matchedRel) || !recDir.equals(dir)) {
 				throw new UnsupportedOperationException(
 						"Recursive predicate '" + pred + "' with multiple distinct relations is not supported");
+			} else if (isRightRecursive != ruleRightRec) {
+				throw new UnsupportedOperationException(
+						"Mixed left- and right-recursive rules for '" + pred + "' are not supported");
 			}
 		}
 
@@ -498,49 +508,82 @@ public final class ImpLogCompiler {
 			ParsedRule base = baseRules.get(0);
 			if (base.comparisons().isEmpty() && base.body().size() == 1 && !base.body().get(0).negated()
 					&& base.headArgs().size() == 2 && base.body().get(0).args().size() == 2) {
-				ParsedAtom bAtom = base.body().get(0);
-				String bRel = findMatchingRelation(bAtom.predicate(), ctx.snapshot);
-				if (recRel.equals(bRel)) {
-					String h0 = base.headArgs().get(0);
-					String h1 = base.headArgs().get(1);
-					String b0 = bAtom.args().get(0);
-					String b1 = bAtom.args().get(1);
-					String bDir = null;
-					if (b0.equals(h0) && b1.equals(h1)) {
-						bDir = bAtom.reverseDirection() ? ":rev" : ":fwd";
-					} else if (b1.equals(h0) && b0.equals(h1)) {
-						bDir = bAtom.reverseDirection() ? ":fwd" : ":rev";
-					}
-					if (recDir.equals(bDir)) {
-						String startDom = ":rev".equals(recDir)
-								? resolveRelTgtDom(recRel, ctx.snapshot)
-								: resolveRelSrcDom(recRel, ctx.snapshot);
-						String outDom = ":rev".equals(recDir)
-								? resolveRelSrcDom(recRel, ctx.snapshot)
-								: resolveRelTgtDom(recRel, ctx.snapshot);
-						String srcF = emitStartFrontier(ctx, startDom, null);
-						String res = ctx.bind("tc",
-								"(walk " + recDir + " \"" + recRel + "\" " + srcF + " :transitive+)");
-						return new LoweredFrontier(res, outDom);
+				String h0 = base.headArgs().get(0);
+				String h1 = base.headArgs().get(1);
+				if (parseLongOpt(h0).isEmpty() && parseLongOpt(h1).isEmpty()) {
+					ParsedAtom bAtom = base.body().get(0);
+					ResolvedRelation bResolved = resolveRelation(bAtom.predicate(), ctx.snapshot);
+					if (bResolved != null && recRel.equals(bResolved.name())) {
+						boolean bAtomRev = isAtomReversed(bAtom, bResolved);
+						String b0 = bAtom.args().get(0);
+						String b1 = bAtom.args().get(1);
+						String bDir = null;
+						if (b0.equals(h0) && b1.equals(h1)) {
+							bDir = bAtomRev ? ":rev" : ":fwd";
+						} else if (b1.equals(h0) && b0.equals(h1)) {
+							bDir = bAtomRev ? ":fwd" : ":rev";
+						}
+						if (recDir.equals(bDir)) {
+							String startDom = ":rev".equals(recDir)
+									? resolveRelTgtDom(recRel, ctx.snapshot)
+									: resolveRelSrcDom(recRel, ctx.snapshot);
+							String outDom = ":rev".equals(recDir)
+									? resolveRelSrcDom(recRel, ctx.snapshot)
+									: resolveRelTgtDom(recRel, ctx.snapshot);
+							String srcF = emitStartFrontier(ctx, startDom, null).varName();
+							String res = ctx.bind("tc",
+									"(walk " + recDir + " " + q(recRel) + " " + srcF + " :transitive+)");
+							return new LoweredFrontier(res, outDom);
+						}
 					}
 				}
 			}
 		}
 
-		// General base case + :transitive*
-		LoweredFrontier baseF = lowerNonRecursivePredicate(pred + "_base", baseRules, ctx);
-		String outDom = ":rev".equals(recDir)
+		String recStartDom = ":rev".equals(recDir)
+				? resolveRelTgtDom(recRel, ctx.snapshot)
+				: resolveRelSrcDom(recRel, ctx.snapshot);
+		String recOutDom = ":rev".equals(recDir)
 				? resolveRelSrcDom(recRel, ctx.snapshot)
 				: resolveRelTgtDom(recRel, ctx.snapshot);
-		String res = ctx.bind("tc", "(walk " + recDir + " \"" + recRel + "\" " + baseF.varName() + " :transitive*)");
-		return new LoweredFrontier(res, outDom);
+
+		if (Boolean.TRUE.equals(isRightRecursive)) {
+			// Right-recursive: rel* o base -> walk recRel :transitive* BEFORE feeding into
+			// baseRules
+			if (!recStartDom.equals(recOutDom)) {
+				throw new UnsupportedOperationException(
+						"Right-recursive rule '" + pred + "' requires endo-domain relation '" + recRel + "'");
+			}
+			String seedF = emitStartFrontier(ctx, recStartDom, null).varName();
+			String preF = ctx.bind("tc_pre", "(walk " + recDir + " " + q(recRel) + " " + seedF + " :transitive*)");
+			return lowerNonRecursivePredicate(pred + "_base", baseRules, ctx, new LoweredFrontier(preF, recOutDom));
+		}
+
+		// Left-recursive: base o rel* -> lower baseRules first, then walk recRel
+		// :transitive*
+		LoweredFrontier baseF = lowerNonRecursivePredicate(pred + "_base", baseRules, ctx, null);
+		if (!baseF.domainName().equals(recStartDom)) {
+			throw new IllegalArgumentException("DOMAIN_MISMATCH: recursive step '" + recRel
+					+ "' expects source domain '" + recStartDom + "', got '" + baseF.domainName() + "'");
+		}
+		if (!recStartDom.equals(recOutDom)) {
+			throw new UnsupportedOperationException(
+					"Left-recursive rule '" + pred + "' requires endo-domain relation '" + recRel + "'");
+		}
+		String res = ctx.bind("tc", "(walk " + recDir + " " + q(recRel) + " " + baseF.varName() + " :transitive*)");
+		return new LoweredFrontier(res, recOutDom);
 	}
 
-	private static LoweredFrontier lowerSingleRule(ParsedRule rule, ScmEmitCtx ctx) {
+	private static LoweredFrontier lowerSingleRule(ParsedRule rule, ScmEmitCtx ctx, LoweredFrontier overrideStart) {
 		int headArity = rule.headArgs().size();
 		if (headArity < 1 || headArity > 2) {
 			throw new UnsupportedOperationException(
 					"Unsupported Datalog head arity " + headArity + " for '" + rule.headPredicate() + "'");
+		}
+		for (String ha : rule.headArgs()) {
+			if (parseLongOpt(ha).isEmpty()) {
+				ExprLowerer.validateIdentifier(ha, "variable");
+			}
 		}
 		List<ParsedAtom> posAtoms = new ArrayList<>();
 		List<ParsedAtom> negAtoms = new ArrayList<>();
@@ -561,7 +604,7 @@ public final class ImpLogCompiler {
 		List<ParsedAtom> domainAtoms = new ArrayList<>();
 		List<ParsedAtom> idbAtoms = new ArrayList<>();
 		for (ParsedAtom a : posAtoms) {
-			if (findMatchingRelation(a.predicate(), ctx.snapshot) != null) {
+			if (resolveRelation(a.predicate(), ctx.snapshot) != null) {
 				if (a.args().size() < 2 || a.args().size() > 3) {
 					throw new UnsupportedOperationException(
 							"Edge relation atom '" + a.predicate() + "' must have 2 or 3 arguments");
@@ -584,7 +627,15 @@ public final class ImpLogCompiler {
 		// Pure node-domain rule (no edge hops, e.g. `rich(X) :- account(X, Bal), Bal >=
 		// 1000.00d.`)
 		if (edgeAtoms.isEmpty()) {
+			if (overrideStart != null) {
+				throw new UnsupportedOperationException("Node-only base rule in right-recursive predicate '"
+						+ rule.headPredicate() + "' is not supported");
+			}
 			return lowerNodeOnlyRule(rule, domainAtoms, idbAtoms, negAtoms, ctx);
+		}
+		if (overrideStart != null && headArity != 2) {
+			throw new UnsupportedOperationException(
+					"Base rule of right-recursive predicate '" + rule.headPredicate() + "' must have binary head");
 		}
 
 		// Edge / multi-hop chain rule
@@ -607,6 +658,8 @@ public final class ImpLogCompiler {
 		String curF = null;
 		String curDom = null;
 		String startF = null;
+		String startDom = null;
+		boolean startIsSingleton = false;
 
 		while (!remEdges.isEmpty()) {
 			// Find the unique edge atom connected to curVar
@@ -635,18 +688,48 @@ public final class ImpLogCompiler {
 			}
 
 			ParsedAtom hop = remEdges.remove(matchIdx);
-			String rel = findMatchingRelation(hop.predicate(), ctx.snapshot);
-			boolean effectiveRev = reverseHop ^ hop.reverseDirection();
+			ResolvedRelation resolvedRel = resolveRelation(hop.predicate(), ctx.snapshot);
+			String rel = resolvedRel.name();
+			boolean effectiveRev = reverseHop ^ isAtomReversed(hop, resolvedRel);
 			String dir = effectiveRev ? ":rev" : ":fwd";
 			String hopSrcDom = effectiveRev ? resolveRelTgtDom(rel, ctx.snapshot) : resolveRelSrcDom(rel, ctx.snapshot);
 			String hopTgtDom = effectiveRev ? resolveRelSrcDom(rel, ctx.snapshot) : resolveRelTgtDom(rel, ctx.snapshot);
 			String nextVar = reverseHop ? hop.args().get(0) : hop.args().get(1);
 
-			if (curF == null) {
-				curDom = hopSrcDom;
-				Long constSeed = parseLongOpt(curVar).orElse(null);
-				curF = emitStartFrontier(ctx, curDom, constSeed);
-				startF = curF;
+			if (parseLongOpt(curVar).isEmpty()) {
+				ExprLowerer.validateIdentifier(curVar, "variable");
+			}
+			if (parseLongOpt(nextVar).isEmpty()) {
+				ExprLowerer.validateIdentifier(nextVar, "variable");
+			}
+
+			boolean isFirstHop = (curF == null);
+			if (isFirstHop) {
+				if (overrideStart != null) {
+					if (parseLongOpt(curVar).isPresent()) {
+						throw new UnsupportedOperationException(
+								"Constant start node '" + curVar + "' in base rule of right-recursive predicate");
+					}
+					if (!overrideStart.domainName().equals(hopSrcDom)) {
+						throw new IllegalArgumentException(
+								"DOMAIN_MISMATCH: base rule hop '" + rel + "' expects source domain '" + hopSrcDom
+										+ "', got '" + overrideStart.domainName() + "'");
+					}
+					curDom = overrideStart.domainName();
+					curF = overrideStart.varName();
+					startIsSingleton = false;
+				} else {
+					curDom = hopSrcDom;
+					Long constSeed = parseLongOpt(curVar).orElse(null);
+					if (constSeed != null && constSeed < 0) {
+						throw new IllegalArgumentException(
+								"PARSE_ERROR: node ID constant must be non-negative: " + constSeed);
+					}
+					StartFrontierInfo startInfo = emitStartFrontier(ctx, curDom, constSeed);
+					curF = startInfo.varName();
+					startIsSingleton = startInfo.singleton();
+				}
+				startDom = curDom;
 			} else if (!curDom.equals(hopSrcDom)) {
 				throw new IllegalArgumentException("DOMAIN_MISMATCH: hop '" + rel + "' expects source domain '"
 						+ hopSrcDom + "', got '" + curDom + "'");
@@ -654,12 +737,20 @@ public final class ImpLogCompiler {
 
 			// Apply any domain/IDB filters on curVar before traversing this hop
 			curF = applyVarConstraints(curVar, curDom, curF, remDom, remIdb, remCmps, ctx);
+			// Capture startF AFTER start-variable constraints so negated walks apply them
+			// too
+			if (isFirstHop) {
+				startF = curF;
+			}
 
 			// Edge attribute comparisons on this hop (if 3-arg edge atom)
 			String edgeAttrVar = hop.args().size() >= 3 ? hop.args().get(2) : null;
+			if (edgeAttrVar != null) {
+				ExprLowerer.validateIdentifier(edgeAttrVar, "attribute variable");
+			}
 			List<ParsedComparison> hopCmps = extractComparisonsReferencing(remCmps, edgeAttrVar);
 			if (hopCmps.isEmpty()) {
-				curF = ctx.bind("w", "(walk " + dir + " \"" + rel + "\" " + curF + ")");
+				curF = ctx.bind("w", "(walk " + dir + " " + q(rel) + " " + curF + ")");
 			} else {
 				String edgeAttrName = resolveEdgeAttrName(rel, edgeAttrVar, ctx.snapshot);
 				int[] edgeDecPS = lookupEdgeDecimalPS(ctx.snapshot, rel, edgeAttrName);
@@ -668,17 +759,25 @@ public final class ImpLogCompiler {
 						inferParamFromComparison(cmp, edgeAttrVar, edgeDecPS, ctx.paramDecls);
 					}
 				}
-				List<String> hoistBindings = new ArrayList<>();
-				String whereExpr = lowerEdgeComparisons(hopCmps, edgeAttrVar, edgeAttrName, edgeDecPS, hoistBindings);
-				for (String hb : hoistBindings) {
-					ctx.letBindings.add(hb);
-				}
-				String outF = ctx.bind("out", "(seed \"" + hopTgtDom + "\")");
-				String streamSrc = curVar.matches("-?\\d+") ? "__s" : curVar;
-				String streamTgt = nextVar.matches("-?\\d+") ? "__t" : nextVar;
+				String whereExpr = lowerEdgeComparisons(hopCmps, edgeAttrVar, edgeAttrName, edgeDecPS, ctx);
+				String outF = ctx.bind("out", "(seed " + q(hopTgtDom) + ")");
+				String streamSrc = parseLongOpt(curVar).isPresent() ? "__s" : curVar;
+				String streamTgt = parseLongOpt(nextVar).isPresent() ? "__t" : nextVar;
 				curF = ctx.bind("es",
-						"(edge-stream " + dir + " \"" + rel + "\" " + curF + " (lambda (" + streamSrc + " " + streamTgt
+						"(edge-stream " + dir + " " + q(rel) + " " + curF + " (lambda (" + streamSrc + " " + streamTgt
 								+ " __e) (where " + whereExpr + ") (yield-frontier " + outF + " " + streamTgt + ")))");
+			}
+
+			// Intersect constant target IDs (e.g. TRANSFER(X, 42)) so they are never
+			// silently dropped
+			Optional<Long> constTgt = parseLongOpt(nextVar);
+			if (constTgt.isPresent()) {
+				long tgtId = constTgt.get();
+				if (tgtId < 0) {
+					throw new IllegalArgumentException("PARSE_ERROR: node ID constant must be non-negative: " + tgtId);
+				}
+				String constTgtF = ctx.bind("ctgt", "(seed " + q(hopTgtDom) + " " + tgtId + ")");
+				curF = ctx.bind("isect", "(set-intersect " + curF + " " + constTgtF + ")");
 			}
 
 			curVar = nextVar;
@@ -702,7 +801,7 @@ public final class ImpLogCompiler {
 
 		// Apply stratified negation via set-diff
 		for (ParsedAtom neg : negAtoms) {
-			curF = applyNegatedAtom(neg, startVar, curVar, startF, curF, curDom, ctx);
+			curF = applyNegatedAtom(neg, startVar, curVar, startF, startDom, startIsSingleton, curF, curDom, ctx);
 		}
 
 		return new LoweredFrontier(curF, curDom);
@@ -715,12 +814,14 @@ public final class ImpLogCompiler {
 					"Node-only Datalog rule '" + rule.headPredicate() + "' must have unary head");
 		}
 		String targetVar = rule.headArgs().get(0);
+		ExprLowerer.validateIdentifier(targetVar, "variable");
 		List<ParsedAtom> remDom = new ArrayList<>(domainAtoms);
 		List<ParsedAtom> remIdb = new ArrayList<>(idbAtoms);
 		List<ParsedComparison> remCmps = new ArrayList<>(rule.comparisons());
 
 		String curDom;
 		String curF;
+		boolean startIsSingleton = false;
 		if (!remDom.isEmpty()) {
 			ParsedAtom primary = remDom.get(0);
 			if (!primary.args().get(0).equals(targetVar)) {
@@ -728,7 +829,9 @@ public final class ImpLogCompiler {
 						+ "' does not match head variable '" + targetVar + "'");
 			}
 			curDom = findMatchingDomain(primary.predicate(), ctx.snapshot);
-			curF = emitStartFrontier(ctx, curDom, null);
+			StartFrontierInfo startInfo = emitStartFrontier(ctx, curDom, null);
+			curF = startInfo.varName();
+			startIsSingleton = startInfo.singleton();
 		} else if (!remIdb.isEmpty()) {
 			ParsedAtom firstIdb = remIdb.remove(0);
 			if (firstIdb.args().size() != 1 || !firstIdb.args().get(0).equals(targetVar)) {
@@ -748,7 +851,7 @@ public final class ImpLogCompiler {
 					"Unlowerable body terms in node-only Datalog rule '" + rule.headPredicate() + "'");
 		}
 		for (ParsedAtom neg : negAtoms) {
-			curF = applyNegatedAtom(neg, targetVar, targetVar, curF, curF, curDom, ctx);
+			curF = applyNegatedAtom(neg, targetVar, targetVar, curF, curDom, startIsSingleton, curF, curDom, ctx);
 		}
 		return new LoweredFrontier(curF, curDom);
 	}
@@ -793,6 +896,7 @@ public final class ImpLogCompiler {
 			}
 			String attrVar = da.args().size() >= 2 ? da.args().get(1) : null;
 			if (attrVar != null) {
+				ExprLowerer.validateIdentifier(attrVar, "attribute variable");
 				String nodeAttrName = resolveNodeAttrName(dom, attrVar, ctx.snapshot);
 				List<ParsedComparison> attrCmps = extractComparisonsReferencing(remCmps, attrVar);
 				int[] decPS = lookupNodeDecimalPS(ctx.snapshot, dom, nodeAttrName);
@@ -801,11 +905,21 @@ public final class ImpLogCompiler {
 						inferParamFromComparison(cmp, attrVar, decPS, ctx.paramDecls);
 					}
 				}
-				for (ParsedComparison cmp : attrCmps) {
-					String lowered = ExprLowerer.lowerExpr(cmp.lhs() + " " + cmp.op() + " " + cmp.rhs(),
-							id -> id.equals(attrVar) ? "(attr " + var + " \"" + nodeAttrName + "\")" : id,
-							(v, m) -> "(attr " + v + " \"" + m + "\")");
-					curF = ctx.bind("f", "(node-filter " + curF + " (lambda (" + var + ") " + lowered + "))");
+				if (!attrCmps.isEmpty()) {
+					ExprLowerer.validateIdentifier(var, "variable");
+					for (ParsedComparison cmp : attrCmps) {
+						String lowered = ExprLowerer.lowerExpr(cmp.lhs() + " " + cmp.op() + " " + cmp.rhs(), id -> {
+							if (id.equals(attrVar)) {
+								return "(attr " + var + " " + q(nodeAttrName) + ")";
+							}
+							ExprLowerer.validateIdentifier(id, "variable");
+							return id;
+						}, (v, m) -> {
+							ExprLowerer.validateIdentifier(v, "variable");
+							return "(attr " + v + " " + q(m) + ")";
+						});
+						curF = ctx.bind("f", "(node-filter " + curF + " (lambda (" + var + ") " + lowered + "))");
+					}
 				}
 			}
 		}
@@ -828,16 +942,20 @@ public final class ImpLogCompiler {
 		return curF;
 	}
 
-	private static String applyNegatedAtom(ParsedAtom neg, String startVar, String curVar, String startF, String curF,
-			String curDom, ScmEmitCtx ctx) {
+	private static String applyNegatedAtom(ParsedAtom neg, String startVar, String curVar, String startF,
+			String startDom, boolean startIsSingleton, String curF, String curDom, ScmEmitCtx ctx) {
 		String pred = neg.predicate();
 		if (neg.args().size() == 1 && neg.args().get(0).equals(curVar)) {
 			if (ctx.idbFrontiers.containsKey(pred)) {
 				LoweredFrontier lf = ctx.idbFrontiers.get(pred);
+				if (!curDom.equals(lf.domainName())) {
+					throw new IllegalArgumentException("DOMAIN_MISMATCH: negated IDB '" + pred + "' has domain '"
+							+ lf.domainName() + "', expected '" + curDom + "'");
+				}
 				return ctx.bind("diff", "(set-diff " + curF + " " + lf.varName() + ")");
 			}
 			if ((pred.equalsIgnoreCase("denied") || pred.equalsIgnoreCase("deny")) && !ctx.denyNodes.isEmpty()) {
-				StringBuilder sb = new StringBuilder("(seed \"").append(curDom).append("\"");
+				StringBuilder sb = new StringBuilder("(seed ").append(q(curDom));
 				for (long id : ctx.denyNodes) {
 					sb.append(' ').append(id);
 				}
@@ -847,7 +965,7 @@ public final class ImpLogCompiler {
 			}
 			String negDom = findMatchingDomain(pred, ctx.snapshot);
 			if (negDom != null && negDom.equals(curDom)) {
-				String allF = ctx.bind("negdom", "(domain-all \"" + negDom + "\")");
+				String allF = ctx.bind("negdom", "(domain-all " + q(negDom) + ")");
 				return ctx.bind("diff", "(set-diff " + curF + " " + allF + ")");
 			}
 			throw new UnsupportedOperationException(
@@ -856,21 +974,45 @@ public final class ImpLogCompiler {
 		if (neg.args().size() == 2) {
 			String a0 = neg.args().get(0);
 			String a1 = neg.args().get(1);
-			String negRel = findMatchingRelation(pred, ctx.snapshot);
+			ResolvedRelation negRel = resolveRelation(pred, ctx.snapshot);
 			if (negRel != null) {
+				boolean negAtomRev = isAtomReversed(neg, negRel);
 				String dir = null;
 				if (a0.equals(startVar) && a1.equals(curVar)) {
-					dir = neg.reverseDirection() ? ":rev" : ":fwd";
+					dir = negAtomRev ? ":rev" : ":fwd";
 				} else if (a1.equals(startVar) && a0.equals(curVar)) {
-					dir = neg.reverseDirection() ? ":fwd" : ":rev";
+					dir = negAtomRev ? ":fwd" : ":rev";
 				}
 				if (dir != null) {
-					String negF = ctx.bind("negw", "(walk " + dir + " \"" + negRel + "\" " + startF + ")");
+					if (!startIsSingleton) {
+						throw new UnsupportedOperationException(
+								"Binary negation over non-singleton frontier is not supported");
+					}
+					String negSrcDom = ":rev".equals(dir)
+							? resolveRelTgtDom(negRel.name(), ctx.snapshot)
+							: resolveRelSrcDom(negRel.name(), ctx.snapshot);
+					String negTgtDom = ":rev".equals(dir)
+							? resolveRelSrcDom(negRel.name(), ctx.snapshot)
+							: resolveRelTgtDom(negRel.name(), ctx.snapshot);
+					if (!startDom.equals(negSrcDom) || !curDom.equals(negTgtDom)) {
+						throw new IllegalArgumentException(
+								"DOMAIN_MISMATCH: negated relation '" + negRel.name() + "' maps '" + negSrcDom
+										+ "' -> '" + negTgtDom + "', expected '" + startDom + "' -> '" + curDom + "'");
+					}
+					String negF = ctx.bind("negw", "(walk " + dir + " " + q(negRel.name()) + " " + startF + ")");
 					return ctx.bind("diff", "(set-diff " + curF + " " + negF + ")");
 				}
 			}
 			if (ctx.idbFrontiers.containsKey(pred) && a0.equals(startVar) && a1.equals(curVar)) {
+				if (!startIsSingleton) {
+					throw new UnsupportedOperationException(
+							"Binary negation over non-singleton frontier is not supported");
+				}
 				LoweredFrontier lf = ctx.idbFrontiers.get(pred);
+				if (!curDom.equals(lf.domainName())) {
+					throw new IllegalArgumentException("DOMAIN_MISMATCH: negated IDB '" + pred + "' has domain '"
+							+ lf.domainName() + "', expected '" + curDom + "'");
+				}
 				return ctx.bind("diff", "(set-diff " + curF + " " + lf.varName() + ")");
 			}
 		}
@@ -878,28 +1020,33 @@ public final class ImpLogCompiler {
 				"Unsupported negated Datalog atom '!" + pred + "(" + String.join(", ", neg.args()) + ")'");
 	}
 
-	private static String emitStartFrontier(ScmEmitCtx ctx, String dom, Long constSeed) {
+	private static StartFrontierInfo emitStartFrontier(ScmEmitCtx ctx, String dom, Long constSeed) {
 		if (constSeed != null) {
-			return ctx.bind("src", "(seed \"" + dom + "\" " + constSeed + ")");
+			return new StartFrontierInfo(ctx.bind("src", "(seed " + q(dom) + " " + constSeed + ")"), true);
 		}
 		if (!ctx.seeds.isEmpty()) {
-			StringBuilder sb = new StringBuilder("(seed \"").append(dom).append("\"");
+			StringBuilder sb = new StringBuilder("(seed ").append(q(dom));
 			for (long id : ctx.seeds) {
 				sb.append(' ').append(id);
 			}
 			sb.append(')');
-			return ctx.bind("src", sb.toString());
+			return new StartFrontierInfo(ctx.bind("src", sb.toString()), ctx.seeds.size() == 1);
 		}
-		if (ctx.paramDecls.containsKey("$seed")) {
-			String seedDecl = ctx.paramDecls.get("$seed");
-			if ("FRONTIER".equals(seedDecl) || seedDecl.startsWith("(frontier ")) {
-				ctx.paramDecls.put("$seed", "(frontier \"" + dom + "\")");
-				return ctx.bind("src", "$seed");
+		if (ctx.nodeOrFrontierHints.containsKey("$seed")) {
+			if (ctx.seedDomain != null && !ctx.seedDomain.equals(dom)) {
+				throw new IllegalArgumentException("DOMAIN_MISMATCH: $seed cannot bind to conflicting domains '"
+						+ ctx.seedDomain + "' and '" + dom + "'");
 			}
-			ctx.paramDecls.put("$seed", "(id \"" + dom + "\")");
-			return ctx.bind("src", "(seed \"" + dom + "\" $seed)");
+			ctx.seedDomain = dom;
+			String seedHint = ctx.nodeOrFrontierHints.get("$seed");
+			if ("FRONTIER".equals(seedHint)) {
+				ctx.paramDecls.put("$seed", "(frontier " + q(dom) + ")");
+				return new StartFrontierInfo(ctx.bind("src", "$seed"), false);
+			}
+			ctx.paramDecls.put("$seed", "(id " + q(dom) + ")");
+			return new StartFrontierInfo(ctx.bind("src", "(seed " + q(dom) + " $seed)"), true);
 		}
-		return ctx.bind("src", "(domain-all \"" + dom + "\")");
+		return new StartFrontierInfo(ctx.bind("src", "(domain-all " + q(dom) + ")"), false);
 	}
 
 	private static List<ParsedComparison> extractComparisonsReferencing(List<ParsedComparison> remCmps,
@@ -910,7 +1057,7 @@ public final class ImpLogCompiler {
 		}
 		for (int i = 0; i < remCmps.size();) {
 			ParsedComparison cmp = remCmps.get(i);
-			if (containsIdent(cmp.lhs(), varName) || containsIdent(cmp.rhs(), varName)) {
+			if (exprContainsIdent(cmp.lhs(), varName) || exprContainsIdent(cmp.rhs(), varName)) {
 				matched.add(remCmps.remove(i));
 			} else {
 				i++;
@@ -919,18 +1066,22 @@ public final class ImpLogCompiler {
 		return matched;
 	}
 
-	private static boolean containsIdent(String expr, String ident) {
-		int idx = expr.indexOf(ident);
-		while (idx >= 0) {
-			boolean leftOk = idx == 0 || !(Character.isLetterOrDigit(expr.charAt(idx - 1))
-					|| expr.charAt(idx - 1) == '_' || expr.charAt(idx - 1) == '$');
-			int end = idx + ident.length();
-			boolean rightOk = end >= expr.length()
-					|| !(Character.isLetterOrDigit(expr.charAt(end)) || expr.charAt(end) == '_');
-			if (leftOk && rightOk) {
+	private static boolean exprContainsIdent(String expr, String ident) {
+		CelAstNode ast = ExprLowerer.parseExpr(expr);
+		return astContainsIdent(ast, ident);
+	}
+
+	private static boolean astContainsIdent(CelAstNode node, String ident) {
+		if (node == null) {
+			return false;
+		}
+		if (node.kind() == CelAstNode.Kind.IDENTIFIER && ident.equals(node.text())) {
+			return true;
+		}
+		for (CelAstNode child : node.children()) {
+			if (astContainsIdent(child, ident)) {
 				return true;
 			}
-			idx = expr.indexOf(ident, idx + 1);
 		}
 		return false;
 	}
@@ -954,24 +1105,43 @@ public final class ImpLogCompiler {
 	}
 
 	private static String lowerEdgeComparisons(List<ParsedComparison> comparisons, String attrVar, String edgeAttrName,
-			int[] edgeDecPS, List<String> hoistBindings) {
-		java.util.function.Function<String, String> identResolver = id -> id.equals(attrVar)
-				? "(edge-attr __e \"" + edgeAttrName + "\")"
-				: id;
-		List<String> parts = new ArrayList<>();
-		int hoistIdx = 0;
-		for (ParsedComparison cmp : comparisons) {
-			String lhsScm = ExprLowerer.lowerExpr(cmp.lhs(), identResolver, (v, m) -> "(attr " + v + " \"" + m + "\")");
-			String rhsScm = ExprLowerer.lowerExpr(cmp.rhs(), identResolver, (v, m) -> "(attr " + v + " \"" + m + "\")");
-			if (!rhsScm.contains("(edge-attr ") && !rhsScm.contains("(attr ") && !rhsScm.startsWith("$")) {
-				String hoistVar = "__ek" + (++hoistIdx);
-				if (edgeDecPS != null && cmp.lhs().trim().equals(attrVar) && rhsScm.matches("-?\\d+")) {
-					hoistBindings.add("[" + hoistVar + " (cast " + rhsScm + " (decimal 18 " + edgeDecPS[1] + "))]");
-				} else {
-					hoistBindings.add("[" + hoistVar + " " + rhsScm + "]");
-				}
-				rhsScm = hoistVar;
+			int[] edgeDecPS, ScmEmitCtx ctx) {
+		java.util.function.Function<String, String> identResolver = id -> {
+			if (id.equals(attrVar)) {
+				return "(edge-attr __e " + q(edgeAttrName) + ")";
 			}
+			ExprLowerer.validateIdentifier(id, "variable");
+			return id;
+		};
+		java.util.function.BiFunction<String, String, String> memberResolver = (v, m) -> {
+			ExprLowerer.validateIdentifier(v, "variable");
+			return "(attr " + v + " " + q(m) + ")";
+		};
+		List<String> parts = new ArrayList<>();
+		for (ParsedComparison cmp : comparisons) {
+			CelAstNode lhsAst = ExprLowerer.parseExpr(cmp.lhs());
+			CelAstNode rhsAst = ExprLowerer.parseExpr(cmp.rhs());
+			boolean lhsIsBareAttr = lhsAst.kind() == CelAstNode.Kind.IDENTIFIER && attrVar.equals(lhsAst.text());
+			boolean rhsIsBareAttr = rhsAst.kind() == CelAstNode.Kind.IDENTIFIER && attrVar.equals(rhsAst.text());
+
+			String lhsScm;
+			if (edgeDecPS != null && rhsIsBareAttr && isPureIntegerLiteral(lhsAst)) {
+				String intScm = ExprLowerer.toImpScheme(lhsAst, identResolver, memberResolver);
+				lhsScm = ctx.bind("ek", "(cast " + intScm + " (decimal 18 " + edgeDecPS[1] + "))");
+			} else {
+				CelAstNode hoistedLhs = hoistMorselConstants(lhsAst, attrVar, ctx);
+				lhsScm = ExprLowerer.toImpScheme(hoistedLhs, identResolver, memberResolver);
+			}
+
+			String rhsScm;
+			if (edgeDecPS != null && lhsIsBareAttr && isPureIntegerLiteral(rhsAst)) {
+				String intScm = ExprLowerer.toImpScheme(rhsAst, identResolver, memberResolver);
+				rhsScm = ctx.bind("ek", "(cast " + intScm + " (decimal 18 " + edgeDecPS[1] + "))");
+			} else {
+				CelAstNode hoistedRhs = hoistMorselConstants(rhsAst, attrVar, ctx);
+				rhsScm = ExprLowerer.toImpScheme(hoistedRhs, identResolver, memberResolver);
+			}
+
 			String scmOp = switch (cmp.op()) {
 				case "==" -> "=";
 				case "<>" -> "!=";
@@ -989,35 +1159,140 @@ public final class ImpLogCompiler {
 		return acc;
 	}
 
-	private static final java.util.regex.Pattern PARAM_IDENT_PATTERN = java.util.regex.Pattern
-			.compile("\\$[A-Za-z_][A-Za-z0-9_]*");
+	private static boolean isPureIntegerLiteral(CelAstNode node) {
+		if (node == null) {
+			return false;
+		}
+		if (node.kind() == CelAstNode.Kind.LITERAL_INT) {
+			return true;
+		}
+		return node.kind() == CelAstNode.Kind.UNARY_OP && "-".equals(node.text()) && node.children().size() == 1
+				&& node.children().get(0).kind() == CelAstNode.Kind.LITERAL_INT;
+	}
+
+	private static boolean astContainsEdgeOrNodeAttr(CelAstNode node, String attrVar) {
+		if (node == null) {
+			return false;
+		}
+		if (node.kind() == CelAstNode.Kind.IDENTIFIER && attrVar.equals(node.text())) {
+			return true;
+		}
+		if (node.kind() == CelAstNode.Kind.MEMBER_ACCESS) {
+			return true;
+		}
+		for (CelAstNode child : node.children()) {
+			if (astContainsEdgeOrNodeAttr(child, attrVar)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static CelAstNode hoistMorselConstants(CelAstNode node, String attrVar, ScmEmitCtx ctx) {
+		if (!astContainsEdgeOrNodeAttr(node, attrVar)) {
+			if (node.kind() == CelAstNode.Kind.PARAMETER_REF) {
+				ExprLowerer.validateParamName(node.text());
+				return node;
+			}
+			String lowered = ExprLowerer.toImpScheme(node, id -> {
+				ExprLowerer.validateIdentifier(id, "variable");
+				return id;
+			}, (v, m) -> {
+				ExprLowerer.validateIdentifier(v, "variable");
+				return "(attr " + v + " " + q(m) + ")";
+			});
+			return CelAstNode.makeIdent(ctx.bind("ek", lowered));
+		}
+		return switch (node.kind()) {
+			case UNARY_OP ->
+				CelAstNode.makeUnary(node.text(), hoistMorselConstants(node.children().get(0), attrVar, ctx));
+			case BINARY_OP ->
+				CelAstNode.makeBinary(node.text(), hoistMorselConstants(node.children().get(0), attrVar, ctx),
+						hoistMorselConstants(node.children().get(1), attrVar, ctx));
+			case TERNARY_OP -> CelAstNode.makeTernary(hoistMorselConstants(node.children().get(0), attrVar, ctx),
+					hoistMorselConstants(node.children().get(1), attrVar, ctx),
+					hoistMorselConstants(node.children().get(2), attrVar, ctx));
+			case FUNCTION_CALL -> {
+				List<CelAstNode> children = node.children();
+				List<CelAstNode> hoistedArgs = new ArrayList<>(children.size());
+				boolean isCastDecimal = "cast_decimal".equalsIgnoreCase(node.text()) && children.size() == 3;
+				for (int i = 0; i < children.size(); i++) {
+					if (isCastDecimal && i > 0) {
+						hoistedArgs.add(children.get(i));
+					} else {
+						hoistedArgs.add(hoistMorselConstants(children.get(i), attrVar, ctx));
+					}
+				}
+				yield CelAstNode.makeCall(node.text(), hoistedArgs);
+			}
+			default -> node;
+		};
+	}
 
 	private static void inferParamFromComparison(ParsedComparison cmp, String attrVar, int[] decPS,
 			Map<String, String> paramDecls) {
 		String decType = "(decimal " + decPS[0] + " " + decPS[1] + ")";
-		if (cmp.lhs().trim().equals(attrVar) && cmp.rhs().contains("$")) {
-			java.util.regex.Matcher m = PARAM_IDENT_PATTERN.matcher(cmp.rhs());
-			while (m.find()) {
-				paramDecls.putIfAbsent(m.group(), decType);
+		CelAstNode lhsAst = ExprLowerer.parseExpr(cmp.lhs());
+		CelAstNode rhsAst = ExprLowerer.parseExpr(cmp.rhs());
+		if (lhsAst.kind() == CelAstNode.Kind.IDENTIFIER && attrVar.equals(lhsAst.text())) {
+			Set<String> params = new LinkedHashSet<>();
+			collectParamRefs(rhsAst, params);
+			for (String p : params) {
+				paramDecls.putIfAbsent(p, decType);
 			}
-		} else if (cmp.rhs().trim().equals(attrVar) && cmp.lhs().contains("$")) {
-			java.util.regex.Matcher m = PARAM_IDENT_PATTERN.matcher(cmp.lhs());
-			while (m.find()) {
-				paramDecls.putIfAbsent(m.group(), decType);
+		} else if (rhsAst.kind() == CelAstNode.Kind.IDENTIFIER && attrVar.equals(rhsAst.text())) {
+			Set<String> params = new LinkedHashSet<>();
+			collectParamRefs(lhsAst, params);
+			for (String p : params) {
+				paramDecls.putIfAbsent(p, decType);
 			}
 		}
 	}
 
-	private static String findMatchingRelation(String predName, ImpulseGraphSnapshot snapshot) {
-		if (snapshot == null || snapshot.getRelationNames() == null) {
+	private static void collectParamRefs(CelAstNode node, Set<String> out) {
+		if (node == null) {
+			return;
+		}
+		if (node.kind() == CelAstNode.Kind.PARAMETER_REF) {
+			out.add(ExprLowerer.validateParamName(node.text()));
+			return;
+		}
+		for (CelAstNode child : node.children()) {
+			collectParamRefs(child, out);
+		}
+	}
+
+	private static ResolvedRelation resolveRelation(String predName, ImpulseGraphSnapshot snapshot) {
+		if (snapshot == null || snapshot.getRelationNames() == null || predName == null) {
 			return null;
 		}
 		for (String rel : snapshot.getRelationNames()) {
 			if (rel.equalsIgnoreCase(predName)) {
-				return rel;
+				return new ResolvedRelation(rel, false);
+			}
+		}
+		if (predName.length() > 4 && predName.regionMatches(true, predName.length() - 4, "_rev", 0, 4)) {
+			String base = predName.substring(0, predName.length() - 4);
+			for (String rel : snapshot.getRelationNames()) {
+				if (rel.equalsIgnoreCase(base)) {
+					return new ResolvedRelation(rel, true);
+				}
 			}
 		}
 		return null;
+	}
+
+	private static boolean isAtomReversed(ParsedAtom atom, ResolvedRelation resolved) {
+		if (resolved.strippedRevSuffix()) {
+			return true;
+		}
+		if (atom.predicate().length() > 4
+				&& atom.predicate().regionMatches(true, atom.predicate().length() - 4, "_rev", 0, 4)) {
+			// Literal relation named "*_rev" exists verbatim in snapshot -> forward on that
+			// relation
+			return false;
+		}
+		return atom.reverseDirection();
 	}
 
 	/**
@@ -1212,147 +1487,6 @@ public final class ImpLogCompiler {
 		return null;
 	}
 
-	private static ScmProgram compile(String source, List<Long> explicitSeeds, List<Long> explicitGroupPairs,
-			int explicitNumGroups, List<Long> explicitDenyNodes) {
-		Objects.requireNonNull(source, "source must not be null");
-
-		List<Long> seeds = new ArrayList<>(explicitSeeds);
-		List<Long> groupPairs = new ArrayList<>(explicitGroupPairs);
-		List<Long> denyNodes = new ArrayList<>(explicitDenyNodes);
-		int maxGroup = explicitNumGroups - 1;
-
-		List<ParsedRule> rules = new ArrayList<>();
-		List<DependencyEdge> edges = new ArrayList<>();
-
-		String[] lines = source.split("\\r?\\n");
-		for (String rawLine : lines) {
-			String trimmed = stripInlineComment(rawLine).trim();
-			if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("%") || trimmed.startsWith("#")
-					|| trimmed.startsWith(".decl") || trimmed.startsWith("?-")) {
-				continue;
-			}
-
-			int arrowPos = trimmed.indexOf(":-");
-			if (arrowPos < 0) {
-				parseFactOrDirective(trimmed, seeds, groupPairs, denyNodes);
-				continue;
-			}
-
-			String headStr = trimmed.substring(0, arrowPos).trim();
-			String bodyStr = trimmed.substring(arrowPos + 2).trim();
-			while (bodyStr.endsWith(".") || bodyStr.endsWith(" ") || bodyStr.endsWith("\t")) {
-				bodyStr = bodyStr.substring(0, bodyStr.length() - 1).trim();
-			}
-
-			ParsedAtom headAtom = parseAtom(headStr);
-			if (headAtom.predicate().isEmpty()) {
-				continue;
-			}
-
-			List<String> rawBodyTerms = splitTopLevelAtoms(bodyStr);
-			List<ParsedAtom> bodyAtoms = new ArrayList<>();
-			List<ParsedComparison> comparisons = new ArrayList<>();
-			for (String rawTerm : rawBodyTerms) {
-				ParsedComparison cmp = tryParseComparison(rawTerm);
-				if (cmp != null) {
-					ExprLowerer.parseExpr(cmp.lhs() + " " + cmp.op() + " " + cmp.rhs());
-					comparisons.add(cmp);
-				} else {
-					ParsedAtom atom = parseAtom(rawTerm);
-					if (!atom.predicate().isEmpty()) {
-						bodyAtoms.add(atom);
-						edges.add(new DependencyEdge(headAtom.predicate(), atom.predicate(), atom.negated()));
-					}
-				}
-			}
-			rules.add(new ParsedRule(headAtom.predicate(), headAtom.args(), bodyAtoms, comparisons));
-		}
-
-		StratificationValidator.validate(edges);
-
-		for (int i = 1; i < groupPairs.size(); i += 2) {
-			maxGroup = Math.max(maxGroup, groupPairs.get(i).intValue());
-		}
-		int numGroups = Math.max(explicitNumGroups, maxGroup + 1);
-		boolean multiLane = !seeds.isEmpty() || !groupPairs.isEmpty();
-
-		Map<String, List<ParsedRule>> rulesByHead = new LinkedHashMap<>();
-		for (ParsedRule r : rules) {
-			rulesByHead.computeIfAbsent(r.headPredicate(), k -> new ArrayList<>()).add(r);
-		}
-
-		List<ImpScmNode> steps = new ArrayList<>();
-		if (!groupPairs.isEmpty()) {
-			steps.add(ScmLaneInitGroups.fromInlinePairs(groupPairs, Math.max(1, numGroups)));
-		} else if (!seeds.isEmpty()) {
-			steps.add(ScmLaneInitSeeds.fromInlineSeeds(seeds));
-		}
-
-		Set<String> recursivePreds = new LinkedHashSet<>();
-		for (String headPred : rulesByHead.keySet()) {
-			if (StratificationValidator.isRecursive(headPred, edges)) {
-				recursivePreds.add(headPred);
-			}
-		}
-
-		Set<String> emittedBaseRels = new LinkedHashSet<>();
-		List<String> negatedPreds = new ArrayList<>();
-
-		for (ParsedRule rule : rules) {
-			boolean ruleIsRecursive = recursivePreds.contains(rule.headPredicate());
-			for (ParsedAtom atom : rule.body()) {
-				if (atom.negated()) {
-					negatedPreds.add(atom.predicate());
-					continue;
-				}
-				if (atom.predicate().equals(rule.headPredicate())) {
-					continue;
-				}
-				if (rulesByHead.containsKey(atom.predicate()) && !recursivePreds.contains(atom.predicate())) {
-					continue;
-				}
-				ScmWalk.Direction dir = atom.reverseDirection()
-						? ScmWalk.Direction.REVERSE_CSC
-						: ScmWalk.Direction.FORWARD_CSR;
-				if (multiLane) {
-					if (!ruleIsRecursive || emittedBaseRels.add(atom.predicate())) {
-						steps.add(new ScmLaneWalk(atom.predicate(), -1, dir, ruleIsRecursive));
-					}
-				} else {
-					if (ruleIsRecursive) {
-						if (emittedBaseRels.add(atom.predicate())) {
-							steps.add(new ScmFixpoint(atom.predicate(), -1, dir, 100,
-									List.of(new ScmWalk(atom.predicate(), -1, dir))));
-						}
-					} else {
-						steps.add(new ScmWalk(atom.predicate(), -1, dir));
-					}
-				}
-			}
-		}
-
-		if (multiLane) {
-			if (!denyNodes.isEmpty()) {
-				steps.add(ScmLanePruneMask.fromInlineDeny(denyNodes));
-			} else if (!negatedPreds.isEmpty()) {
-				steps.add(ScmLanePruneMask.fromRegister(0, 0));
-			}
-		} else if (!negatedPreds.isEmpty() && !steps.isEmpty()) {
-			ImpScmNode posNode = steps.size() == 1 ? steps.get(0) : new ScmProgram(new ArrayList<>(steps));
-			steps.clear();
-			for (String negPred : negatedPreds) {
-				posNode = ScmSetOp.diff(posNode, ScmWalk.forward(negPred));
-			}
-			steps.add(posNode);
-		}
-
-		if (steps.isEmpty()) {
-			steps.add(ScmWalk.forward("default"));
-		}
-		steps.add(ScmCollect.bitset());
-		return new ScmProgram(steps);
-	}
-
 	private static String stripInlineComment(String line) {
 		boolean inStr = false;
 		char quote = 0;
@@ -1377,42 +1511,68 @@ public final class ImpLogCompiler {
 		return line;
 	}
 
-	private static void parseFactOrDirective(String line, List<Long> seeds, List<Long> groupPairs,
+	private static void parseFactOrDirectiveStrict(String line, List<Long> seeds, List<Long> groupPairs,
 			List<Long> denyNodes) {
-		String s = line;
+		String s = line.trim();
 		while (s.endsWith(".")) {
 			s = s.substring(0, s.length() - 1).trim();
 		}
 		if (s.startsWith(".")) {
 			s = s.substring(1).trim();
 		}
-		ParsedAtom atom = parseAtom(s);
-		String pred = atom.predicate().toLowerCase();
+		int lp = s.indexOf('(');
+		int rp = s.lastIndexOf(')');
+		if (lp <= 0 || rp != s.length() - 1) {
+			throw new IllegalArgumentException(
+					"PARSE_ERROR: malformed Datalog line (expected 'head :- body' or directive): '" + line + "'");
+		}
+		ParsedAtom atom = parseAtomStrict(s);
+		String pred = atom.predicate().toLowerCase(Locale.ROOT);
 		if (pred.equals("seed") || pred.equals("seeds")) {
+			if (atom.args().isEmpty()) {
+				throw new IllegalArgumentException("PARSE_ERROR: empty ." + pred + " directive: '" + line + "'");
+			}
 			for (String arg : atom.args()) {
-				parseLongOpt(arg).ifPresent(seeds::add);
+				long id = parseNonNegativeLong(arg, line);
+				seeds.add(id);
 			}
 		} else if (pred.equals("group") || pred.equals("groups")) {
-			if (atom.args().size() >= 2) {
-				var u = parseLongOpt(atom.args().get(0));
-				var g = parseLongOpt(atom.args().get(1));
-				if (u.isPresent() && g.isPresent()) {
-					groupPairs.add(u.get());
-					groupPairs.add(g.get());
-				}
+			if (atom.args().size() != 2) {
+				throw new IllegalArgumentException(
+						"PARSE_ERROR: ." + pred + " directive requires 2 integer arguments: '" + line + "'");
 			}
+			long u = parseNonNegativeLong(atom.args().get(0), line);
+			long g = parseNonNegativeLong(atom.args().get(1), line);
+			groupPairs.add(u);
+			groupPairs.add(g);
 		} else if (pred.equals("denied") || pred.equals("deny")) {
-			for (String arg : atom.args()) {
-				parseLongOpt(arg).ifPresent(denyNodes::add);
+			if (atom.args().isEmpty()) {
+				throw new IllegalArgumentException("PARSE_ERROR: empty ." + pred + " directive: '" + line + "'");
 			}
+			for (String arg : atom.args()) {
+				long id = parseNonNegativeLong(arg, line);
+				denyNodes.add(id);
+			}
+		} else {
+			throw new IllegalArgumentException(
+					"PARSE_ERROR: unrecognized Datalog fact/directive (missing ':-'): '" + line + "'");
 		}
 	}
 
-	private static java.util.Optional<Long> parseLongOpt(String token) {
+	private static long parseNonNegativeLong(String token, String line) {
+		Optional<Long> val = parseLongOpt(token);
+		if (val.isEmpty() || val.get() < 0L) {
+			throw new IllegalArgumentException(
+					"PARSE_ERROR: expected non-negative integer argument '" + token + "' in '" + line + "'");
+		}
+		return val.get();
+	}
+
+	private static Optional<Long> parseLongOpt(String token) {
 		try {
-			return java.util.Optional.of(Long.parseLong(token.trim()));
+			return Optional.of(Long.parseLong(token.trim()));
 		} catch (NumberFormatException e) {
-			return java.util.Optional.empty();
+			return Optional.empty();
 		}
 	}
 
@@ -1450,7 +1610,7 @@ public final class ImpLogCompiler {
 		return out;
 	}
 
-	private static ParsedAtom parseAtom(String raw) {
+	private static ParsedAtom parseAtomStrict(String raw) {
 		String t = raw.trim();
 		boolean neg = false;
 		if (t.startsWith("!")) {
@@ -1462,20 +1622,33 @@ public final class ImpLogCompiler {
 		}
 		int lp = t.indexOf('(');
 		int rp = t.lastIndexOf(')');
+		if (lp >= 0 && (rp < lp || rp != t.length() - 1)) {
+			throw new IllegalArgumentException("PARSE_ERROR: malformed Datalog atom '" + raw + "'");
+		}
+		if (lp < 0 && rp >= 0) {
+			throw new IllegalArgumentException("PARSE_ERROR: unmatched ')' in Datalog atom '" + raw + "'");
+		}
 		String pred;
 		List<String> args = new ArrayList<>();
-		if (lp >= 0 && rp > lp) {
-			pred = t.substring(0, lp).replaceAll("\\s+", "");
+		if (lp >= 0) {
+			pred = t.substring(0, lp).trim();
 			String inside = t.substring(lp + 1, rp).trim();
 			if (!inside.isEmpty()) {
 				for (String part : splitTopLevelAtoms(inside)) {
-					args.add(part.trim());
+					String arg = part.trim();
+					if (arg.isEmpty()) {
+						throw new IllegalArgumentException("PARSE_ERROR: empty argument in Datalog atom '" + raw + "'");
+					}
+					args.add(arg);
 				}
 			}
 		} else {
-			pred = t.replaceAll("\\s+", "");
+			pred = t.trim();
 		}
-		boolean rev = pred.endsWith("_rev") || pred.endsWith("^T");
+		if (pred.isEmpty()) {
+			throw new IllegalArgumentException("PARSE_ERROR: empty predicate in Datalog atom '" + raw + "'");
+		}
+		boolean rev = pred.toLowerCase(Locale.ROOT).endsWith("_rev") || pred.endsWith("^T");
 		if (pred.endsWith("^T")) {
 			pred = pred.substring(0, pred.length() - 2);
 		}

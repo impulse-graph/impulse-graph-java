@@ -9,7 +9,6 @@ import org.impulsegraph.api.{
   ReturnType
 }
 import org.impulsegraph.api.bitset.ImpulseBitSet
-import org.impulsegraph.compiler.ast.ImpScmNode
 import scala.annotation.targetName
 import scala.jdk.CollectionConverters.*
 
@@ -20,10 +19,12 @@ private[scala] final class SeededImpulseGraphQuery[R](
   override def execute(snapshot: ImpulseGraphSnapshot, input: AnyRef): R =
     val effectiveInput: AnyRef = if input == null then java.lang.Long.valueOf(defaultSeed) else input
     delegate.execute(snapshot, effectiveInput)
-  override def getAst: ImpScmNode = delegate.getAst
+  override def toImpScheme(): String = delegate.toImpScheme()
   override def getOperationName: String = delegate.getOperationName
   override def getParameters: java.util.Map[String, AnyRef] = delegate.getParameters
+  override def getSteps(): java.util.List[String] = delegate.getSteps
   override def exportAst(): String = delegate.exportAst()
+  override def disassemble(snapshot: ImpulseGraphSnapshot): String = delegate.disassemble(snapshot)
 
 class ImpulseQueryDsl[R](private val builder: ImpulseQueryBuilder[R] = new ImpulseQueryBuilder[R]()):
   private var boundSeed: Option[Long] = None
@@ -236,10 +237,8 @@ class ImpulseQueryDsl[R](private val builder: ImpulseQueryBuilder[R] = new Impul
   def reduceArgMin(): ImpulseGraphQuery[Integer] = wrapSeed(builder.reduceArgMin())
 
   def collect(returnType: ReturnType): ImpulseGraphQuery[R] = wrapSeed(builder.collect[R](returnType))
-  def collectBitSet(): ImpulseGraphQuery[ImpulseBitSet] = wrapSeed(
-    builder.collect[ImpulseBitSet](ReturnType.DENSE_BITSET)
-  )
-  def collectCount(): ImpulseGraphQuery[java.lang.Long] = wrapSeed(builder.collect[java.lang.Long](ReturnType.COUNT))
+  def collectBitSet(): ImpulseGraphQuery[ImpulseBitSet] = wrapSeed(builder.collectBitSet())
+  def collectCount(): ImpulseGraphQuery[java.lang.Long] = wrapSeed(builder.collectCount())
 
   def build(): ImpulseQueryBuilder[R] = builder
 

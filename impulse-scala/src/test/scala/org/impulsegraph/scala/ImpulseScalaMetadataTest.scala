@@ -1,10 +1,13 @@
 package org.impulsegraph.scala
 
+import org.impulsegraph.api.{ImpulseGraphQuery, ImpulseGraphSnapshot, RelationSnapshot => ApiRelationSnapshot}
+import org.impulsegraph.api.memory.{OffHeapArena, OffHeapSlice}
+import org.impulsegraph.api.schema.GraphSchema
+import org.impulsegraph.api.stats.GraphStatistics
 import org.impulsegraph.storage.csr.{BinarySnapshotLoader, DefaultSnapshotBuilder, GraphSnapshot, RelationSnapshot}
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
-import java.lang.foreign.Arena
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.file.Files
 import java.security.MessageDigest
@@ -21,7 +24,7 @@ class ImpulseScalaMetadataTest:
       Array(10L, 20L, 30L, 40L).foreach(tierBuf.putLong)
 
       val bytes =
-        val buildArena = Arena.ofConfined()
+        val buildArena = OffHeapArena.ofConfined()
         try
           val rel = new RelationSnapshot(buildArena, 4, 2, Array(0, 1, 2, 2, 2), Array(1, 2))
           val graph = new GraphSnapshot(buildArena, util.Map.of("transfer", rel))
@@ -94,7 +97,7 @@ class ImpulseScalaMetadataTest:
       }
       result.get
 
-      val memArena = Arena.ofConfined()
+      val memArena = OffHeapArena.ofConfined()
       try
         val rel = new RelationSnapshot(memArena, 2, 1, Array(0, 1, 1), Array(1))
         rel.setCatalogMetadata(5, 0, 1, 0.toByte, 0x04L, Array(1, 2))
@@ -114,5 +117,47 @@ class ImpulseScalaMetadataTest:
         assertTrue(memSnap.domains.isEmpty)
         assertTrue(memSnap.secondaryIndices.isEmpty)
         assertEquals("", memSnap.sha256Checksum)
+        assertFalse(memSnap.containsRelation(null))
+        assertEquals(None, memSnap.edgeCountOption(null))
       finally memArena.close()
     finally Files.deleteIfExists(tmp)
+
+  @Test
+  def testNullGuardsOnDomainNamesRelationNamesAndQuerySteps(): Unit =
+    val nullReturningSnap: ImpulseGraphSnapshot = new ImpulseGraphSnapshot:
+      override def getRelationCount: Int = 0
+      override def getRelationNames: util.Set[String] = null
+      override def getNodeCount(domainName: String): Long = 0L
+      override def getEdgeCount(relationName: String): Long = 0L
+      override def getRelationTargetsSegment(relationName: String): OffHeapSlice = OffHeapSlice.NULL
+      override def getRelationSnapshot(relationName: String): ApiRelationSnapshot = null
+      override def getAllRelationSnapshots: util.Map[String, ApiRelationSnapshot] = null
+      override def getDomainNames: util.Set[String] = null
+      override def getDomainName(domainId: Int): String = null
+      override def getSchema(domainName: String): GraphSchema = null
+      override def getGraphStatistics: GraphStatistics = null
+      override def enterQuery(): Unit = ()
+      override def exitQuery(): Unit = ()
+      override def getOffHeapMemorySizeBytes: Long = 0L
+      override def getSha256Checksum: String = null
+      override def getMetadata(key: String): String = null
+      override def getMetadataMap: util.Map[String, String] = null
+      override def close(): Unit = ()
+
+    assertEquals(Set.empty[String], nullReturningSnap.domainNames)
+    assertEquals(Set.empty[String], nullReturningSnap.relationNames)
+    assertFalse(nullReturningSnap.containsRelation("follows"))
+    assertFalse(nullReturningSnap.containsRelation(null))
+    assertEquals(None, nullReturningSnap.edgeCountOption("follows"))
+    assertEquals(None, nullReturningSnap.edgeCountOption(null))
+    assertEquals(Map.empty[String, ApiRelationSnapshot], nullReturningSnap.relations)
+    assertEquals(Map.empty[String, String], nullReturningSnap.metadataMap)
+    assertEquals("", nullReturningSnap.sha256Checksum)
+
+    val nullStepsQuery: ImpulseGraphQuery[AnyRef] = new ImpulseGraphQuery[AnyRef]:
+      override def execute(snapshot: ImpulseGraphSnapshot, input: AnyRef): AnyRef = null
+      override def toImpScheme(): String = "(program)"
+      override def getOperationName: String = "nullSteps"
+      override def getSteps(): util.List[String] = null
+
+    assertEquals(Seq.empty[String], nullStepsQuery.steps)

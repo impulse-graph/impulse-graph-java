@@ -11,7 +11,7 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -102,7 +102,7 @@ class ImpScmConjunctiveFilterTest {
 	 * </ul>
 	 */
 	private static Path buildSnapshot(Path dir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			long[] idxA = {5L, 10L, 20L, 20L, 30L, 50L};
 			long[] idxB = {50L, 10L, 100L, 200L, 150L, 50L};
 			// Node 4 has raw value 1L but validity bit 4 = 0 (NULL)
@@ -145,7 +145,7 @@ class ImpScmConjunctiveFilterTest {
 	@Test
 	void mixedIndexedAndUnindexedUsesIndexScanAndNodeFilter(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -171,7 +171,7 @@ class ImpScmConjunctiveFilterTest {
 	@Test
 	void indexedBetweenPlusUnindexedResidualThreeWayAndNestedAnd(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -207,7 +207,7 @@ class ImpScmConjunctiveFilterTest {
 	@Test
 	void multiIndexIntersectionUsesTwoIndexScansAndSetOpIntersect(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -234,7 +234,7 @@ class ImpScmConjunctiveFilterTest {
 	@Test
 	void nonDomainAllFrontierChainsNodeFiltersWithoutLoadColumn(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -261,7 +261,7 @@ class ImpScmConjunctiveFilterTest {
 	@Test
 	void mixedIndexedAndGeneralVectorPredicateUsesIndexScanAndIntersect(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -306,7 +306,7 @@ class ImpScmConjunctiveFilterTest {
 	@Test
 	void threeValuedNullSoundnessAndConstantFalseDceElimination(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -349,7 +349,7 @@ class ImpScmConjunctiveFilterTest {
 	@Test
 	void flippedComparisonsFoldToIndexedBetween(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -376,7 +376,7 @@ class ImpScmConjunctiveFilterTest {
 	@Test
 	void mixedIndexedAndScalarBoolNonConstAndConstFolded(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);

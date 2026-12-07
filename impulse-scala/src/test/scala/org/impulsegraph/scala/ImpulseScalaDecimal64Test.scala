@@ -2,12 +2,12 @@ package org.impulsegraph.scala
 
 import org.impulsegraph.api.{ArgType, Decimal64}
 import org.impulsegraph.api.bitset.ImpulseBitSet
+import org.impulsegraph.api.memory.OffHeapArena
 import org.impulsegraph.compiler.cel.CelCompiler
 import org.impulsegraph.storage.csr.{BinarySnapshotLoader, DefaultSnapshotBuilder, GraphSnapshot, RelationSnapshot}
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
-import java.lang.foreign.{Arena, ValueLayout}
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.file.Files
 import java.util
@@ -111,7 +111,7 @@ class ImpulseScalaDecimal64Test:
             notBuf.putLong(0L)
       notValidity(0) = mask.toByte
 
-      val arena = Arena.ofConfined()
+      val arena = OffHeapArena.ofConfined()
       try
         val rel = new RelationSnapshot(arena, 4, 2, Array(0, 1, 2, 2, 2), Array(1, 2))
         val relMap = new util.HashMap[String, RelationSnapshot]()
@@ -142,7 +142,7 @@ class ImpulseScalaDecimal64Test:
         val dom = loaded.getDomain("Account")
         assertNotNull(dom)
         assertTrue(dom.getAttribute("notional").isNullable)
-        assertEquals(0x0d, dom.getValiditySegment("notional").get(ValueLayout.JAVA_BYTE, 0L) & 0xff)
+        assertEquals(0x0d, dom.getValiditySegment("notional").getByte(0L) & 0xff)
       finally arena.close()
 
       val minBalance = "100.00".toDecimal64(10, 2)
@@ -156,9 +156,10 @@ class ImpulseScalaDecimal64Test:
       }.collectBitSet()
 
       assertEquals(minNotional, filterQuery.getParameters.get("@minNotional"))
-      val ast = filterQuery.exportAst()
-      assertTrue(ast.contains("""node.balance >= decimal("100.00", 10, 2)"""))
-      assertTrue(ast.contains("""edge.fee <= decimal("1.25", 10, 2)"""))
+      val scm = filterQuery.toImpScheme()
+      assertEquals(scm, filterQuery.exportAst())
+      assertTrue(scm.contains("""node.balance >= decimal(\"100.00\", 10, 2)"""))
+      assertTrue(scm.contains("""edge.fee <= decimal(\"1.25\", 10, 2)"""))
 
       val compiledNodeCel = CelCompiler.compileToImpScheme("""node.balance >= decimal("100.00", 10, 2)""")
       assertTrue(compiledNodeCel.contains("""(dec "100.00" 10 2)"""))

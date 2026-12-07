@@ -2,11 +2,11 @@ package org.impulsegraph.scala
 
 import org.impulsegraph.api.{ArgType, ImpulseGraphSnapshot, ReturnType}
 import org.impulsegraph.api.bitset.ImpulseBitSet
+import org.impulsegraph.api.memory.{OffHeapArena, OffHeapSlice}
 import org.impulsegraph.storage.csr.{DefaultSnapshotBuilder, GraphSnapshot, RelationSnapshot}
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
-import java.lang.foreign.{Arena, ValueLayout}
 import java.nio.file.Files
 import java.util
 import scala.concurrent.Await
@@ -15,12 +15,12 @@ import scala.concurrent.duration.DurationInt
 
 class ImpulseScalaDslTest:
 
-  private def allocInts(arena: Arena, values: Int*) =
-    val seg = arena.allocate(ValueLayout.JAVA_INT.byteSize() * values.length, ValueLayout.JAVA_INT.byteAlignment())
-    for (v, i) <- values.zipWithIndex do seg.setAtIndex(ValueLayout.JAVA_INT, i.toLong, v)
+  private def allocInts(arena: OffHeapArena, values: Int*): OffHeapSlice =
+    val seg = arena.allocate(4L * values.length, 4L)
+    for (v, i) <- values.zipWithIndex do seg.setIntAtIndexLE(i.toLong, v)
     seg
 
-  private def createSyntheticGraph(arena: Arena): GraphSnapshot =
+  private def createSyntheticGraph(arena: OffHeapArena): GraphSnapshot =
     // follows: 0 -> 1, 1 -> 2, 2 -> 3
     val fRow = allocInts(arena, 0, 1, 2, 3, 3)
     val fCol = allocInts(arena, 1, 2, 3)
@@ -58,6 +58,7 @@ class ImpulseScalaDslTest:
     val querySteps = query.steps
     assertEquals(3, querySteps.size)
     val ast = query.exportAst()
+    assertEquals(query.toImpScheme(), ast)
     assertTrue(ast.contains("userToGroup"))
     assertTrue(ast.contains("GROUP"))
 
@@ -72,10 +73,11 @@ class ImpulseScalaDslTest:
 
     assertNotNull(query)
     val ast = query.exportAst()
+    assertEquals(query.toImpScheme(), ast)
     assertTrue(ast.contains("powerLine"))
     assertTrue(ast.contains("voltage"))
     assertTrue(ast.contains("current"))
-    assertTrue(ast.contains("reduce-sum"))
+    assertTrue(ast.contains("(reduce :sum)"))
 
   @Test
   def testRepeatLoopDsl(): Unit =
@@ -99,13 +101,19 @@ class ImpulseScalaDslTest:
 
   @Test
   def testExplicitParameterAndSeededExecution(): Unit =
-    val arena = Arena.ofConfined()
+    val arena = OffHeapArena.ofConfined()
     try
       val snap: ImpulseGraphSnapshot = createSyntheticGraph(arena)
       val seededQuery = impulseQuery[ImpulseBitSet] { (dsl: ImpulseQueryDsl[ImpulseBitSet]) ?=>
         dsl.input("User", NodeId(0L))
         dsl.walkEdge(RelationName("follows"))
       }.collectBitSet()
+
+      assertEquals(seededQuery.toImpScheme(), seededQuery.exportAst())
+      assertEquals(2, seededQuery.steps.size)
+      val disasm = seededQuery.disassemble(snap)
+      assertNotNull(disasm)
+      assertTrue(disasm.nonEmpty)
 
       val res = snap.execute(seededQuery)
       assertEquals(Set(1), res.toScalaSet)
@@ -114,7 +122,7 @@ class ImpulseScalaDslTest:
 
   @Test
   def testSnapshotExecutionAsyncWalkBothAndDomainView(): Unit =
-    val arena = Arena.ofShared()
+    val arena = OffHeapArena.ofShared()
     try
       val snap: ImpulseGraphSnapshot = createSyntheticGraph(arena)
       assertEquals(Some(3L), snap.edgeCountOption("follows"))
@@ -153,7 +161,7 @@ class ImpulseScalaDslTest:
   def testWithSnapshotFileLoadAndClose(): Unit =
     val tmp = Files.createTempFile("scala-snap-test", ".imps")
     try
-      val writeArena = Arena.ofConfined()
+      val writeArena = OffHeapArena.ofConfined()
       try
         val bytes = DefaultSnapshotBuilder.writeSnapshotBytes(createSyntheticGraph(writeArena))
         Files.write(tmp, bytes)

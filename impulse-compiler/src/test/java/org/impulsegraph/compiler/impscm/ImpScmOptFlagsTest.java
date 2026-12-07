@@ -12,7 +12,7 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -59,7 +59,7 @@ class ImpScmOptFlagsTest {
 	}
 
 	private static Path buildSnapshot(Path dir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			long[] idxA = {5L, 10L, 20L, 20L, 30L, 50L};
 			long[] unidxC = {1L, 1L, 1L, 2L, 1L, 1L};
 			byte[] unidxCValid = new byte[]{(byte) 0b0010_1111}; // node 4 is NULL
@@ -102,7 +102,7 @@ class ImpScmOptFlagsTest {
 		assertEquals((1L << 7) - 1L, OPT_DEFAULT);
 
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			String q = """
 					(query
@@ -124,7 +124,7 @@ class ImpScmOptFlagsTest {
 	@Test
 	void all32CombinationsProduceIdenticalValidResults(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -194,7 +194,7 @@ class ImpScmOptFlagsTest {
 	@Test
 	void optCsePeepholeTogglesLoadColumnDedup(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -227,7 +227,7 @@ class ImpScmOptFlagsTest {
 	@Test
 	void optIndexPushdownTogglesAutoPushdownButPreservesExplicitIndexScan(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -271,7 +271,7 @@ class ImpScmOptFlagsTest {
 	@Test
 	void optConjunctiveSplitAndIndexPushdownAreOrthogonal(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -324,7 +324,7 @@ class ImpScmOptFlagsTest {
 	@Test
 	void optDceTogglesDeadMorselAndDeadConstRemoval(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);

@@ -1,7 +1,5 @@
 package org.impulsegraph.compiler.datalog;
 
-import org.impulsegraph.compiler.ast.ScmLaneInitSeeds;
-
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -21,11 +19,6 @@ public final class MagicSetsTransformation {
 		String magicName = "m_" + predicate + "_b";
 		String magicAst = "(magic:seed " + magicName + " \"" + boundVal + "\")";
 		return Map.entry(magicName, magicAst);
-	}
-
-	public static ScmLaneInitSeeds transformMultiSeed(List<Long> seeds) {
-		Objects.requireNonNull(seeds, "seeds must not be null");
-		return ScmLaneInitSeeds.fromInlineSeeds(seeds);
 	}
 
 	public static java.util.Set<String> computeReachablePredicates(String queryPredicate,

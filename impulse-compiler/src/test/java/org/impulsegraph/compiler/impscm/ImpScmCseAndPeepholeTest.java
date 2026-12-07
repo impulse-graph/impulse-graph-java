@@ -12,7 +12,7 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -65,7 +65,7 @@ class ImpScmCseAndPeepholeTest {
 	}
 
 	private static Path buildSnapshot(Path dir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			long[] xVals = {10L, 20L, 30L, 40L, 50L};
 			double[] yVals = {1.5, 2.5, 3.5, 4.5, 5.5};
 			RelationSnapshot rel = new RelationSnapshot(arena, 5, 4, new int[]{0, 1, 2, 3, 4, 4},
@@ -85,7 +85,7 @@ class ImpScmCseAndPeepholeTest {
 	@Test
 	void duplicateLoadNodeAttrDeduplicatedWithIdenticalResults(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -118,7 +118,7 @@ class ImpScmCseAndPeepholeTest {
 	@Test
 	void duplicateLoadConstDeduplicatedForBoth32BitAnd64BitExtended(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -157,7 +157,7 @@ class ImpScmCseAndPeepholeTest {
 	@Test
 	void overwriteSafetyPreventsClobberingAliasedConst(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);

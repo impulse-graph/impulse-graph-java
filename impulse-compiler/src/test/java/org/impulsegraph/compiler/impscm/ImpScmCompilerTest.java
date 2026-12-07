@@ -1,14 +1,13 @@
 package org.impulsegraph.compiler.impscm;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.impulsegraph.storage.csr.GraphSnapshot;
 import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.impulsegraph.vm.*;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -30,23 +29,23 @@ class ImpScmCompilerTest {
 		return Path.of("/Users/jesse/impulse/impulse-graph-spec/test-fixtures/impscm-v11");
 	}
 
-	private static GraphSnapshot buildRebacSnapshot(Arena arena) {
+	private static GraphSnapshot buildRebacSnapshot(OffHeapArena arena) {
 		// Domains: 0=User (2), 1=Group (3), 2=Resource (2)
 		// MEMBER_OF (rel 0, 0->1): u0 -> g0
 		// GROUP_INCLUDES (rel 1, 1->1): g0 -> g1 -> g2
 		// CAN_ACCESS (rel 2, 1->2): g2 -> r1
-		MemorySegment mOff = allocInts(arena, 0, 1, 1);
-		MemorySegment mTgt = allocInts(arena, 0);
+		OffHeapSlice mOff = allocInts(arena, 0, 1, 1);
+		OffHeapSlice mTgt = allocInts(arena, 0);
 		RelationSnapshot rMember = new RelationSnapshot(arena, 2, 1, mOff, mTgt);
 		rMember.setCatalogMetadata(0, 0, 1, (byte) 1, 0L, null);
 
-		MemorySegment gOff = allocInts(arena, 0, 1, 2, 2);
-		MemorySegment gTgt = allocInts(arena, 1, 2);
+		OffHeapSlice gOff = allocInts(arena, 0, 1, 2, 2);
+		OffHeapSlice gTgt = allocInts(arena, 1, 2);
 		RelationSnapshot rGroup = new RelationSnapshot(arena, 3, 2, gOff, gTgt);
 		rGroup.setCatalogMetadata(1, 1, 1, (byte) 1, 0L, null);
 
-		MemorySegment aOff = allocInts(arena, 0, 0, 0, 1);
-		MemorySegment aTgt = allocInts(arena, 1);
+		OffHeapSlice aOff = allocInts(arena, 0, 0, 0, 1);
+		OffHeapSlice aTgt = allocInts(arena, 1);
 		RelationSnapshot rAccess = new RelationSnapshot(arena, 3, 1, aOff, aTgt);
 		rAccess.setCatalogMetadata(2, 1, 2, (byte) 1, 0L, null);
 
@@ -58,9 +57,9 @@ class ImpScmCompilerTest {
 				Map.of(), Map.of(), doms);
 	}
 
-	private static GraphSnapshot buildChainSnapshot(Arena arena) {
-		MemorySegment off = allocInts(arena, 0, 1, 2, 3, 4, 4);
-		MemorySegment tgt = allocInts(arena, 1, 2, 3, 4);
+	private static GraphSnapshot buildChainSnapshot(OffHeapArena arena) {
+		OffHeapSlice off = allocInts(arena, 0, 1, 2, 3, 4, 4);
+		OffHeapSlice tgt = allocInts(arena, 1, 2, 3, 4);
 		RelationSnapshot rel = new RelationSnapshot(arena, 5, 4, off, tgt);
 		rel.setCatalogMetadata(0, 0, 0, (byte) 1, 0L, null);
 		Map<String, BinarySnapshotLoader.LoadedDomain> doms = Map.of("Node",
@@ -68,17 +67,17 @@ class ImpScmCompilerTest {
 		return new GraphSnapshot(arena, Map.of("NEXT", rel), Map.of(), Map.of(), doms);
 	}
 
-	private static MemorySegment allocInts(Arena arena, int... vals) {
-		MemorySegment seg = arena.allocate((long) vals.length * Integer.BYTES);
+	private static OffHeapSlice allocInts(OffHeapArena arena, int... vals) {
+		OffHeapSlice seg = arena.allocate((long) vals.length * Integer.BYTES, Integer.BYTES);
 		for (int i = 0; i < vals.length; i++)
-			seg.setAtIndex(ValueLayout.JAVA_INT, i, vals[i]);
+			seg.setIntAtIndexLE(i, vals[i]);
 		return seg;
 	}
 
 	@Test
 	void testRebacFixturePositiveAndOptParity() throws Exception {
 		String src = Files.readString(specFixtureDir().resolve("01_rebac_reachability.impscm"));
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = buildRebacSnapshot(arena);
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 
@@ -109,7 +108,7 @@ class ImpScmCompilerTest {
 	void testChainFixturesPositive() throws Exception {
 		String src2 = Files.readString(specFixtureDir().resolve("02_two_hop_and_set_algebra.impscm"));
 		String src3 = Files.readString(specFixtureDir().resolve("03_fixpoint_reach_count.impscm"));
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = buildChainSnapshot(arena);
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding binding = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -137,7 +136,7 @@ class ImpScmCompilerTest {
 		String negDom = Files.readString(specFixtureDir().resolve("04_negative_domain_mismatch.impscm"));
 		String negMix = Files.readString(specFixtureDir().resolve("05_negative_mixed_int_float.impscm"));
 		String negEndo = Files.readString(specFixtureDir().resolve("06_negative_non_endo_transitive.impscm"));
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = buildRebacSnapshot(arena);
 			var e1 = assertThrows(IllegalArgumentException.class, () -> ImpScmCompiler.compile(negDom, snap, true));
 			assertTrue(e1.getMessage().startsWith("DOMAIN_MISMATCH"), e1.getMessage());

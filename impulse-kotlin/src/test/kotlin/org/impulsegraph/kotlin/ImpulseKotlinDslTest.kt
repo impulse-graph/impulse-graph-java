@@ -4,6 +4,8 @@ import kotlinx.coroutines.test.runTest
 import org.impulsegraph.api.ArgType
 import org.impulsegraph.api.ReturnType
 import org.impulsegraph.api.bitset.ImpulseBitSet
+import org.impulsegraph.api.memory.OffHeapArena
+import org.impulsegraph.api.memory.OffHeapSlice
 import org.impulsegraph.storage.csr.DefaultSnapshotBuilder
 import org.impulsegraph.storage.csr.GraphSnapshot
 import org.impulsegraph.storage.csr.RelationSnapshot
@@ -14,23 +16,21 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import java.lang.foreign.Arena
-import java.lang.foreign.ValueLayout
 import java.nio.file.Files
 
 class ImpulseKotlinDslTest {
     private fun allocInts(
-        arena: Arena,
+        arena: OffHeapArena,
         vararg values: Int,
-    ): java.lang.foreign.MemorySegment {
-        val seg = arena.allocate(values.size.toLong() * ValueLayout.JAVA_INT.byteSize(), ValueLayout.JAVA_INT.byteAlignment())
+    ): OffHeapSlice {
+        val slice = arena.allocate(values.size.toLong() * 4L, 4L)
         for (i in values.indices) {
-            seg.setAtIndex(ValueLayout.JAVA_INT, i.toLong(), values[i])
+            slice.setIntAtIndexLE(i.toLong(), values[i])
         }
-        return seg
+        return slice
     }
 
-    private fun createSyntheticGraph(arena: Arena): GraphSnapshot {
+    private fun createSyntheticGraph(arena: OffHeapArena): GraphSnapshot {
         val fRow = allocInts(arena, 0, 1, 2, 3, 3)
         val fCol = allocInts(arena, 1, 2, 3)
         val fCscRow = allocInts(arena, 0, 0, 1, 2, 3)
@@ -86,11 +86,12 @@ class ImpulseKotlinDslTest {
             }.reduceSum()
 
         assertNotNull(query)
-        val ast = query.exportAst()
+        val ast = query.toImpScheme()
+        assertEquals(ast, query.exportAst())
         assertTrue(ast.contains("powerLine"))
         assertTrue(ast.contains("voltage"))
         assertTrue(ast.contains("current"))
-        assertTrue(ast.contains("reduce-sum"))
+        assertTrue(ast.contains("(reduce :sum)"))
     }
 
     @Test
@@ -150,7 +151,7 @@ class ImpulseKotlinDslTest {
 
     @Test
     fun testSeededExecutionSnapshotOperatorsAndBitSetExtensions() {
-        Arena.ofConfined().use { arena ->
+        OffHeapArena.ofConfined().use { arena ->
             val snap = createSyntheticGraph(arena)
             assertEquals(3L, snap["follows"])
             assertNull(snap["nonExistent"])
@@ -194,7 +195,7 @@ class ImpulseKotlinDslTest {
         runTest {
             val tmp = Files.createTempFile("kotlin-snap-test", ".imps")
             try {
-                Arena.ofConfined().use { writeArena ->
+                OffHeapArena.ofConfined().use { writeArena ->
                     Files.write(tmp, DefaultSnapshotBuilder.writeSnapshotBytes(createSyntheticGraph(writeArena)))
                 }
 

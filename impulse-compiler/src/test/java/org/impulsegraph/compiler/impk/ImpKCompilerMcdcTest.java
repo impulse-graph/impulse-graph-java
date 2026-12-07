@@ -1,9 +1,14 @@
 package org.impulsegraph.compiler.impk;
 
-import org.impulsegraph.compiler.ast.*;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
+import org.impulsegraph.storage.csr.BinarySnapshotLoader;
+import org.impulsegraph.storage.csr.GraphSnapshot;
+import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -114,34 +119,41 @@ class ImpKCompilerMcdcTest {
 	@Test
 	void testLoweringBranchesAndErrors() {
 		// Empty script fails fast (CRIT-29)
-		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.compile(""));
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.lowerToImpScheme("", null));
 
-		// Unfused ANN search lowers to collect vector
-		ScmProgram vecProg = ImpKCompiler.compile("a = ann_search(q, 5);");
-		ScmCollect col = (ScmCollect) vecProg.steps().get(vecProg.steps().size() - 1);
-		assertEquals(ScmCollect.vector(), col);
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			RelationSnapshot rel = new RelationSnapshot(arena, 3, 2, new int[]{0, 1, 2, 2}, new int[]{1, 2});
+			OffHeapSlice embSeg = arena.allocate(6L * Float.BYTES, Float.BYTES);
+			BinarySnapshotLoader.LoadedAttribute embAttr = new BinarySnapshotLoader.LoadedAttribute("emb", (byte) 12, 2,
+					0L, 0L, 0L, 6L * Float.BYTES, 0L, 0L);
+			BinarySnapshotLoader.LoadedDomain dom = new BinarySnapshotLoader.LoadedDomain(0, "Node", (byte) 0, (byte) 4,
+					3L, 0xFFFF, List.of(embAttr), List.of(embSeg), List.of(OffHeapSlice.NULL),
+					List.of(OffHeapSlice.NULL));
+			GraphSnapshot snap = new GraphSnapshot(arena, Map.of("A", rel), Map.of(), Map.of(), Map.of("Node", dom));
 
-		// Terminal reduce / rerank / lane_reduce_attr skips extra ScmCollect
-		ScmProgram reduceProg = ImpKCompiler.compile("t = topk(v, 3);");
-		assertEquals(1, reduceProg.steps().size());
-		assertInstanceOf(ScmReduce.class, reduceProg.steps().get(0));
+			// Unfused ANN search lowers to collect :vec
+			String annScm = ImpKCompiler.lowerToImpScheme("a = ann_search($q, 5);", snap);
+			assertTrue(annScm.contains("(vector-ann \"Node\" \"emb\" $q 5)"));
+			assertTrue(annScm.contains("(collect :vec \"a\" a)"));
 
-		ScmProgram rerankProg = ImpKCompiler.compile("r = rerank(c, [1.0], \"hamming\");");
-		assertEquals(1, rerankProg.steps().size());
-		assertInstanceOf(ScmVectorRerankDot.class, rerankProg.steps().get(0));
+			// TopK lowers to (top-k :desc 3 $v)
+			String topkScm = ImpKCompiler.lowerToImpScheme("t = topk($v, 3);", snap, Map.of("v", "VEC<F64>"));
+			assertTrue(topkScm.contains("(top-k :desc 3 $v)"));
+			assertTrue(topkScm.contains("(collect :vec \"t\" t)"));
 
-		ScmProgram laneReduceProg = ImpKCompiler.compile("r = lane_reduce_attr(f, 1);");
-		assertEquals(1, laneReduceProg.steps().size());
-		assertInstanceOf(ScmLaneReduceAttr.class, laneReduceProg.steps().get(0));
+			// Lane reduce attr lowers to (lane-reduce-attr ...)
+			String laneReduceScm = ImpKCompiler
+					.lowerToImpScheme("s = lane_seeds([0, 1]); r = lane_reduce_attr(s, 0, 2);", snap);
+			assertTrue(laneReduceScm.contains("(lane-reduce-attr s (load-node-attr \"Node\" \"emb\") :max)"));
 
-		// Lowering register-backed seeds and lane_prune_mask with empty intList
-		List<ImpKStatement> manual = List.of(
-				new ImpKStatement("s", ImpKOpType.LANE_INIT_SEEDS, "", "", "", 0.0, 0, 0, 0, false, List.of(),
-						List.of()),
-				new ImpKStatement("p", ImpKOpType.LANE_PRUNE_MASK, "", "s", "", 0.0, 0, 1, 2, false, List.of(),
-						List.of()),
-				new ImpKStatement("v", ImpKOpType.VECTOR_ADD, "", "a", "b", 0.0, 0, 0, 0, false, List.of(), List.of()));
-		assertNotNull(ImpKCompiler.toImpScheme(manual));
+			// Unsupported metric code in v0.11 rerank throws UnsupportedOperationException
+			assertThrows(UnsupportedOperationException.class,
+					() -> ImpKCompiler.lowerToImpScheme("r = rerank($c, [1.0], \"hamming\");", snap));
+
+			// Unsupported v0.11 lane ops fail fast
+			assertThrows(UnsupportedOperationException.class,
+					() -> ImpKCompiler.lowerToImpScheme("g = lane_groups([0, 1], 2);", snap));
+		}
 
 		// Malformed syntax throws IllegalArgumentException
 		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.parse("a = degree(edge"));

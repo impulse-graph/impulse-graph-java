@@ -1,26 +1,31 @@
 package org.impulsegraph.api;
 
-import org.impulsegraph.compiler.ast.ImpScmNode;
+import org.impulsegraph.api.context.QueryLanguage;
+import org.impulsegraph.api.spi.ImpulseCompilerRegistry;
+import org.impulsegraph.api.spi.ImpulseQueryCompiler;
 
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Strongly-typed, serializable representation of a graph query (e.g.
  * reachability, transitive closure, set algebra, neighborhood extraction).
  *
  * <p>
- * Queries are pure, immutable ImpScheme AST values with no reference to any
+ * Queries are immutable ImpScheme v0.11 pipelines with no reference to any
  * graph instance.
  * </p>
  *
  * @param <R>
- *            Return type of the query result (e.g. RoaringBitmap, long[],
- *            Boolean, Long)
+ *            Return type of the query result (e.g. ImpulseBitSet, long[],
+ *            Double, Long)
  */
 public interface ImpulseGraphQuery<R> {
 
 	/**
-	 * Obtains a new {@link ImpulseQueryBuilder} instance to construct a query AST.
+	 * Obtains a new {@link ImpulseQueryBuilder} instance to construct a query
+	 * pipeline.
 	 */
 	static <R> ImpulseQueryBuilder<R> builder() {
 		return new ImpulseQueryBuilder<>();
@@ -28,54 +33,54 @@ public interface ImpulseGraphQuery<R> {
 
 	/**
 	 * Executes this query against a target {@link ImpulseGraphSnapshot} with the
-	 * specified input parameters.
+	 * specified input seed or frontier.
 	 */
 	R execute(ImpulseGraphSnapshot snapshot, Object input);
 
 	/**
-	 * Returns the underlying ImpScheme S-Expression AST program representing this
-	 * query.
+	 * Returns the canonical ImpScheme ({@code .impscm}) S-expression text
+	 * representing this query.
 	 */
-	ImpScmNode getAst();
+	String toImpScheme();
 
 	/**
-	 * Returns the string name or structural operation description of this query
-	 * root node.
+	 * Returns the string name or structural operation description of this query.
 	 */
 	String getOperationName();
 
 	/**
-	 * Returns the map of bound parameters for this query.
+	 * Returns the immutable map of bound parameters for this query.
 	 */
 	default Map<String, Object> getParameters() {
 		return Map.of();
 	}
 
 	/**
-	 * Returns a human-readable ImpScheme S-expression text representation of the
-	 * query AST.
+	 * Returns the immutable ordered list of canonical S-expression step strings in
+	 * this query pipeline.
 	 */
-	default String exportAst() {
-		ImpScmNode ast = getAst();
-		return ast != null ? ast.toScmString() : "()";
+	default List<String> getSteps() {
+		return List.of();
 	}
 
 	/**
-	 * Disassembles the query into Impulse VM bytecode assembly format.
+	 * Returns a human-readable ImpScheme S-expression text representation of this
+	 * query.
+	 */
+	default String exportAst() {
+		String scm = toImpScheme();
+		return scm != null ? scm : "()";
+	}
+
+	/**
+	 * Compiles and disassembles this query into Impulse VM v0.11 bytecode assembly
+	 * format ({@code .impas}) via {@link ImpulseCompilerRegistry}.
 	 */
 	default String disassemble(ImpulseGraphSnapshot snapshot) {
-		try {
-			Class<?> explainerCls = Class.forName("org.impulsegraph.compiler.explain.QueryExplainer");
-			var method = explainerCls.getMethod("explainAssembly", ImpulseGraphQuery.class, ImpulseGraphSnapshot.class);
-			return (String) method.invoke(null, this, snapshot);
-		} catch (Exception e) {
-			try {
-				Class<?> evalCls = Class.forName("org.impulsegraph.vm.DefaultImpulseQueryEvaluator");
-				var method = evalCls.getMethod("disassembleQuery", ImpulseGraphQuery.class, ImpulseGraphSnapshot.class);
-				return (String) method.invoke(null, this, snapshot);
-			} catch (Exception ex) {
-				return exportAst();
-			}
-		}
+		Objects.requireNonNull(snapshot, "snapshot must not be null");
+		ImpulseQueryCompiler compiler = ImpulseCompilerRegistry.getCompiler();
+		ImpulseQueryCompiler.CompiledPlanSpec plan = compiler.compile(QueryLanguage.IMPSCHEME, toImpScheme(), snapshot,
+				Map.of());
+		return compiler.disassemble(plan.impbBytes());
 	}
 }

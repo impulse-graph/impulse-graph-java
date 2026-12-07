@@ -2,12 +2,11 @@ package org.impulsegraph.scala
 
 import org.impulsegraph.api.{ImpulseGraphQuery, ImpulseGraphSnapshot, RelationSnapshot}
 import org.impulsegraph.api.bitset.ImpulseBitSet
+import org.impulsegraph.api.memory.OffHeapArena
 import org.impulsegraph.api.meta.{AttributeMeta, DomainMeta, IndexMeta, SnapshotHeader}
 import org.impulsegraph.api.spi.ImpulseEngineRegistry
 import org.impulsegraph.api.statement.ImpulseStatement
 import org.impulsegraph.api.traversal.DomainView
-import org.impulsegraph.compiler.ast.ImpScmNode
-import java.lang.foreign.Arena
 import java.nio.file.Path
 import scala.concurrent.{ExecutionContext, Future, blocking}
 import scala.jdk.CollectionConverters.*
@@ -17,11 +16,11 @@ object ImpulseSnapshots:
   def load(path: Path): ImpulseGraphSnapshot =
     ImpulseGraphSnapshot.load(path)
 
-  def load(path: Path, arena: Arena): ImpulseGraphSnapshot =
+  def load(path: Path, arena: OffHeapArena): ImpulseGraphSnapshot =
     ImpulseEngineRegistry.getProvider.loadSnapshot(path, arena)
 
   def withSnapshot[T](path: Path)(fn: ImpulseGraphSnapshot => T): Try[T] = Try {
-    val arena = Arena.ofShared()
+    val arena = OffHeapArena.ofShared()
     val snap =
       try load(path, arena)
       catch
@@ -36,7 +35,7 @@ extension (snapshot: ImpulseGraphSnapshot)
   def apply(relationName: String): Long = snapshot.getEdgeCount(relationName)
 
   def edgeCountOption(relationName: String): Option[Long] =
-    if snapshot.getRelationNames.contains(relationName) then Some(snapshot.getEdgeCount(relationName))
+    if containsRelation(relationName) then Some(snapshot.getEdgeCount(relationName))
     else None
 
   def metadataOption(key: String): Option[String] =
@@ -85,10 +84,10 @@ extension (snapshot: ImpulseGraphSnapshot)
     Option(snapshot.getAllRelationSnapshots).map(_.asScala.toMap).getOrElse(Map.empty)
 
   def domainNames: Set[String] =
-    snapshot.getDomainNames.asScala.toSet
+    Option(snapshot.getDomainNames).map(_.asScala.toSet).getOrElse(Set.empty)
 
   def relationNames: Set[String] =
-    snapshot.getRelationNames.asScala.toSet
+    Option(snapshot.getRelationNames).map(_.asScala.toSet).getOrElse(Set.empty)
 
   def domainView(domainName: String): DomainView =
     snapshot.domain(domainName)
@@ -99,7 +98,8 @@ extension (snapshot: ImpulseGraphSnapshot)
   def apply[R](query: ImpulseGraphQuery[R]): R = query.execute(snapshot, null)
   def apply[R](query: ImpulseGraphQuery[R], input: Any): R = query.execute(snapshot, boxValue(input))
 
-  def containsRelation(relationName: String): Boolean = snapshot.getRelationNames.contains(relationName)
+  def containsRelation(relationName: String): Boolean =
+    relationName != null && Option(snapshot.getRelationNames).exists(_.contains(relationName))
 
   def size: Int = snapshot.getRelationCount
 
@@ -130,10 +130,8 @@ extension (domain: DomainMeta)
 extension [R](query: ImpulseGraphQuery[R])
   def apply(snapshot: ImpulseGraphSnapshot): R = query.execute(snapshot, null)
   def apply(snapshot: ImpulseGraphSnapshot, input: Any): R = query.execute(snapshot, boxValue(input))
-  def steps: Seq[ImpScmNode] =
-    query.getAst match
-      case p: org.impulsegraph.compiler.ast.ScmProgram => p.steps.asScala.toSeq
-      case _                                           => Seq.empty
+  def steps: Seq[String] =
+    Option(query.getSteps).map(_.asScala.toSeq).getOrElse(Seq.empty)
 
 extension (bitset: ImpulseBitSet)
   def toScalaSeq: Seq[Int] =

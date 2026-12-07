@@ -1,7 +1,5 @@
 package org.impulsegraph.compiler.cel;
 
-import org.impulsegraph.compiler.ast.algebra.AlgebraicSignature;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -9,8 +7,6 @@ import java.util.Objects;
 
 /**
  * Abstract Syntax Tree (AST) node for Google Common Expression Language (CEL).
- * Optionally annotated with {@link AlgebraicSignature} containing domain bounds
- * and algebraic properties.
  */
 public final class CelAstNode {
 
@@ -29,15 +25,9 @@ public final class CelAstNode {
 	private final boolean boolVal;
 	private final String strVal;
 	private final List<CelAstNode> children;
-	private final AlgebraicSignature signature;
 
 	public CelAstNode(Kind kind, String text, long intVal, double floatVal, boolean boolVal, String strVal,
 			List<CelAstNode> children) {
-		this(kind, text, intVal, floatVal, boolVal, strVal, children, null);
-	}
-
-	public CelAstNode(Kind kind, String text, long intVal, double floatVal, boolean boolVal, String strVal,
-			List<CelAstNode> children, AlgebraicSignature signature) {
 		this.kind = Objects.requireNonNull(kind, "kind must not be null");
 		this.text = text != null ? text : "";
 		this.intVal = intVal;
@@ -45,7 +35,6 @@ public final class CelAstNode {
 		this.boolVal = boolVal;
 		this.strVal = strVal != null ? strVal : "";
 		this.children = children != null ? Collections.unmodifiableList(new ArrayList<>(children)) : List.of();
-		this.signature = signature;
 	}
 
 	public Kind kind() {
@@ -69,18 +58,13 @@ public final class CelAstNode {
 	public List<CelAstNode> children() {
 		return children;
 	}
-	public AlgebraicSignature signature() {
-		return signature;
-	}
 
 	public static CelAstNode makeInt(long val) {
-		return new CelAstNode(Kind.LITERAL_INT, String.valueOf(val), val, 0.0, false, "", List.of(),
-				AlgebraicSignature.ofConstantInt(val));
+		return new CelAstNode(Kind.LITERAL_INT, String.valueOf(val), val, 0.0, false, "", List.of());
 	}
 
 	public static CelAstNode makeFloat(double val) {
-		return new CelAstNode(Kind.LITERAL_FLOAT, String.valueOf(val), 0, val, false, "", List.of(),
-				AlgebraicSignature.ofConstantFloat(val));
+		return new CelAstNode(Kind.LITERAL_FLOAT, String.valueOf(val), 0, val, false, "", List.of());
 	}
 
 	public static CelAstNode makeDecimal(String digits) {
@@ -88,8 +72,7 @@ public final class CelAstNode {
 	}
 
 	public static CelAstNode makeBool(boolean val) {
-		return new CelAstNode(Kind.LITERAL_BOOL, String.valueOf(val), 0, 0.0, val, "", List.of(),
-				AlgebraicSignature.ofConstantBool(val));
+		return new CelAstNode(Kind.LITERAL_BOOL, String.valueOf(val), 0, 0.0, val, "", List.of());
 	}
 
 	public static CelAstNode makeString(String val) {
@@ -129,11 +112,7 @@ public final class CelAstNode {
 	}
 
 	public CelAstNode withChildren(List<CelAstNode> newChildren) {
-		return new CelAstNode(kind, text, intVal, floatVal, boolVal, strVal, newChildren, signature);
-	}
-
-	public CelAstNode withSignature(AlgebraicSignature newSig) {
-		return new CelAstNode(kind, text, intVal, floatVal, boolVal, strVal, children, newSig);
+		return new CelAstNode(kind, text, intVal, floatVal, boolVal, strVal, newChildren);
 	}
 
 	@Override

@@ -11,7 +11,7 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -76,7 +76,7 @@ class ImpScmBackwardDceAndIndexPushdownTest {
 	}
 
 	private static Path buildIndexedSnapshot(Path dir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// 5 Item nodes: chain 0 -> 1 -> 2 -> 3 -> 4
 			long[] i64Vals = {10L, 20L, 30L, 40L, 50L};
 			double[] f64Vals = {5.5, 15.5, 25.5, 35.5, 45.5};
@@ -105,7 +105,7 @@ class ImpScmBackwardDceAndIndexPushdownTest {
 	@Test
 	void constantFalseNodeFilterCollapsesMultiWalkToEmptySeed(@TempDir Path tempDir) throws Exception {
 		Path path = buildIndexedSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -117,10 +117,12 @@ class ImpScmBackwardDceAndIndexPushdownTest {
 			var cr1 = ImpScmCompiler.compile(qEqFalse, snap, true);
 			assertEquals(0, countOpcode(cr1.codeWords(), OP_WALK), "Dead walks must be stripped");
 			assertEquals(0, countOpcode(cr1.codeWords(), OP_NODE_FILTER), "Constant-false filter must be folded");
-			assertEquals(0, countOpcode(cr1.codeWords(), OP_LOAD_PARAM), "Dead param load must be stripped");
+			assertEquals(1, countOpcode(cr1.codeWords(), OP_LOAD_PARAM),
+					"OP_LOAD_PARAM can trap on missing/mismatched param and must be preserved by DCE");
 			assertEquals(0, countOpcode(cr1.codeWords(), OP_SCALAR_3VL), "Constant cmp must not emit runtime CMP");
 			assertEquals(1, countOpcode(cr1.codeWords(), OP_FSEED), "Must collapse to single OP_FSEED.empty");
-			assertEquals(3, cr1.codeWords().length, "Must collapse to OP_FSEED.empty + OP_COLLECT + OP_HALT");
+			assertEquals(4, cr1.codeWords().length,
+					"Must collapse to OP_LOAD_PARAM + OP_FSEED.empty + OP_COLLECT + OP_HALT");
 
 			ImpulseWorkspace ws1 = new ImpulseWorkspace(16);
 			ws1.params.put(0, new ImpulseWorkspace.ParamScalar(SCALAR_U64, true, 0L));
@@ -135,8 +137,8 @@ class ImpScmBackwardDceAndIndexPushdownTest {
 			var cr2 = ImpScmCompiler.compile(qLitFalse, snap, true);
 			assertEquals(0, countOpcode(cr2.codeWords(), OP_WALK));
 			assertEquals(0, countOpcode(cr2.codeWords(), OP_NODE_FILTER));
-			assertEquals(0, countOpcode(cr2.codeWords(), OP_LOAD_PARAM));
-			assertEquals(3, cr2.codeWords().length);
+			assertEquals(1, countOpcode(cr2.codeWords(), OP_LOAD_PARAM));
+			assertEquals(4, cr2.codeWords().length);
 
 			// Case 3: seed -> walk A -> walk B -> node-filter(price = 19.995) -> collect
 			String qDecFalse = "(query (param $seed (id \"Item\")) " + "(let ([f0 (seed \"Item\" $seed)] "
@@ -146,8 +148,8 @@ class ImpScmBackwardDceAndIndexPushdownTest {
 			var cr3 = ImpScmCompiler.compile(qDecFalse, snap, true);
 			assertEquals(0, countOpcode(cr3.codeWords(), OP_WALK), "Dead walks before ALWAYS_FALSE must be stripped");
 			assertEquals(0, countOpcode(cr3.codeWords(), OP_NODE_FILTER));
-			assertEquals(0, countOpcode(cr3.codeWords(), OP_LOAD_PARAM));
-			assertEquals(3, cr3.codeWords().length);
+			assertEquals(1, countOpcode(cr3.codeWords(), OP_LOAD_PARAM));
+			assertEquals(4, cr3.codeWords().length);
 
 			ImpulseWorkspace ws3 = new ImpulseWorkspace(16);
 			ws3.params.put(0, new ImpulseWorkspace.ParamScalar(SCALAR_U64, true, 0L));
@@ -160,7 +162,7 @@ class ImpScmBackwardDceAndIndexPushdownTest {
 	@Test
 	void constantTrueNodeFilterElidesFilterAndPreservesWalk(@TempDir Path tempDir) throws Exception {
 		Path path = buildIndexedSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -184,7 +186,7 @@ class ImpScmBackwardDceAndIndexPushdownTest {
 	@Test
 	void unusedLetBoundWalksStrippedAndLiveMultiWalkPreserved(@TempDir Path tempDir) throws Exception {
 		Path path = buildIndexedSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -212,7 +214,7 @@ class ImpScmBackwardDceAndIndexPushdownTest {
 	@Test
 	void domainAllNodeFilterAutoPushdownAndIndexTypeGuard(@TempDir Path tempDir) throws Exception {
 		Path path = buildIndexedSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);

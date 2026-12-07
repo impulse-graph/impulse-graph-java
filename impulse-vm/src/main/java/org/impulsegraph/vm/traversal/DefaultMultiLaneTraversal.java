@@ -3,70 +3,78 @@ package org.impulsegraph.vm.traversal;
 import org.impulsegraph.api.ImpulseGraphSnapshot;
 import org.impulsegraph.api.RelationSnapshot;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
-import org.impulsegraph.api.traversal.DomainView;
+import org.impulsegraph.api.context.GraphContext;
+import org.impulsegraph.api.context.QueryLanguage;
+import org.impulsegraph.api.context.QueryParams;
+import org.impulsegraph.api.context.QueryResult;
 import org.impulsegraph.api.traversal.MultiLaneResult;
 import org.impulsegraph.api.traversal.MultiLaneTraversal;
 import org.impulsegraph.api.traversal.SteinerSubgraph;
-import org.impulsegraph.api.traversal.SteinerSubgraph.SteinerEdge;
-import org.impulsegraph.api.traversal.SteinerSubgraph.SteinerTripleKey;
 import org.impulsegraph.api.traversal.Traversal;
-import org.impulsegraph.compiler.ast.ImpScmNode;
-import org.impulsegraph.compiler.ast.ScmLaneFilterQuorum;
-import org.impulsegraph.compiler.ast.ScmLaneInitGroups;
-import org.impulsegraph.compiler.ast.ScmLaneInitSeeds;
-import org.impulsegraph.compiler.ast.ScmLanePruneMask;
-import org.impulsegraph.compiler.ast.ScmLaneSetCover;
-import org.impulsegraph.compiler.ast.ScmLaneSetEdgeMask;
-import org.impulsegraph.compiler.ast.ScmLaneWalk;
-import org.impulsegraph.compiler.ast.ScmList;
-import org.impulsegraph.compiler.ast.ScmLiteral;
-import org.impulsegraph.compiler.ast.ScmProgram;
-import org.impulsegraph.compiler.ast.ScmSymbol;
-import org.impulsegraph.compiler.ast.ScmWalk;
-import org.impulsegraph.vm.CompiledQuery;
-import org.impulsegraph.vm.DefaultImpulseQueryEvaluator;
-import org.impulsegraph.vm.VmLaneFrontier;
 
-import org.impulsegraph.api.memory.OffHeapArena;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
 /**
- * Default implementation of {@link MultiLaneTraversal} compiling 64-lane
- * bit-sliced steps into ImpulseVM `0xC0`..`0xC9` instructions.
+ * Default implementation of {@link MultiLaneTraversal} lowering 64-lane
+ * bit-sliced pipelines directly to canonical ImpScheme v0.11 ({@code .impscm})
+ * and executing through {@link GraphContext}.
  */
 public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 
+	private enum InitKind {
+		SEEDS, GROUPS, OUTAGES
+	}
+
+	private enum StepKind {
+		WALK_FWD, WALK_REV, WALK_BOTH, OUT_UNION, IN_UNION, FIXPOINT_OUT, REPEAT_UNTIL_STABLE, PRUNE_MASK, QUORUM_INPLACE
+	}
+
+	private record Step(StepKind kind, String rel, List<String> rels, int arg0, long reqMask, long forbidMask) {
+		Step {
+			rels = rels != null ? List.copyOf(rels) : List.of();
+		}
+	}
+
 	private final ImpulseGraphSnapshot snapshot;
+	private final String startDomain;
 	private String domainName;
 	private int domainId;
 	private long domainNodeCount;
 	private final int laneCount;
 	private final List<String> laneKeys;
-	private final List<Long> initialSeeds;
-	private final List<ImpScmNode> steps = new ArrayList<>();
-	private final List<String> traversedRelations = new ArrayList<>();
+
+	private final InitKind initKind;
+	private final long[] initSeeds;
+	private final long[] initGroupNodes;
+	private final long[] initGroupLanes;
+	private final String outageRelation;
+	private final List<List<Integer>> trippedEdgeIdsPerLane;
+
+	private final List<Step> steps = new ArrayList<>();
 	private int minQuorumFilter = 0;
 
-	public DefaultMultiLaneTraversal(ImpulseGraphSnapshot snapshot, String domainName, int domainId,
-			long domainNodeCount, int laneCount, List<String> laneKeys, ImpScmNode initStep) {
-		this(snapshot, domainName, domainId, domainNodeCount, laneCount, laneKeys, List.of(), initStep);
-	}
-
 	private DefaultMultiLaneTraversal(ImpulseGraphSnapshot snapshot, String domainName, int domainId,
-			long domainNodeCount, int laneCount, List<String> laneKeys, List<Long> initialSeeds, ImpScmNode initStep) {
+			long domainNodeCount, int laneCount, List<String> laneKeys, InitKind initKind, long[] initSeeds,
+			long[] initGroupNodes, long[] initGroupLanes, String outageRelation,
+			List<List<Integer>> trippedEdgeIdsPerLane) {
 		this.snapshot = Objects.requireNonNull(snapshot, "snapshot must not be null");
-		this.domainName = domainName != null ? domainName : "node";
+		this.startDomain = (domainName != null && !domainName.isBlank()) ? domainName : "node";
+		this.domainName = this.startDomain;
 		this.domainId = domainId;
 		this.domainNodeCount = domainNodeCount;
 		this.laneCount = Math.max(0, Math.min(64, laneCount));
 		this.laneKeys = laneKeys != null ? List.copyOf(laneKeys) : List.of();
-		this.initialSeeds = initialSeeds != null ? List.copyOf(initialSeeds) : List.of();
-		this.steps.add(Objects.requireNonNull(initStep, "initStep must not be null"));
+		this.initKind = initKind;
+		this.initSeeds = initSeeds != null ? initSeeds.clone() : new long[0];
+		this.initGroupNodes = initGroupNodes != null ? initGroupNodes.clone() : new long[0];
+		this.initGroupLanes = initGroupLanes != null ? initGroupLanes.clone() : new long[0];
+		this.outageRelation = outageRelation;
+		this.trippedEdgeIdsPerLane = trippedEdgeIdsPerLane;
 	}
 
 	private void updateDomainAfterWalk(String relation, boolean isReverse) {
@@ -95,73 +103,62 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 
 	public static DefaultMultiLaneTraversal ofSeeds(ImpulseGraphSnapshot snapshot, String domainName, int domainId,
 			long domainNodeCount, List<Long> seeds, List<String> laneKeys) {
-		if (snapshot instanceof org.impulsegraph.storage.csr.GraphSnapshot gs && domainName != null
-				&& gs.getDomain(domainName) != null) {
-			List<ImpScmNode> elems = new ArrayList<>(2 + Math.min(64, seeds.size()));
-			elems.add(new ScmSymbol("lane-init-domain-seeds"));
-			elems.add(ScmLiteral.ofStr(domainName));
-			int k = Math.min(64, seeds.size());
-			for (int i = 0; i < k; i++) {
-				elems.add(ScmLiteral.ofInt(seeds.get(i)));
-			}
-			return new DefaultMultiLaneTraversal(snapshot, domainName, domainId, domainNodeCount, k, laneKeys, seeds,
-					new ScmList(elems));
+		Objects.requireNonNull(seeds, "seeds must not be null");
+		int k = Math.min(64, seeds.size());
+		long[] arr = new long[k];
+		for (int i = 0; i < k; i++) {
+			arr[i] = seeds.get(i);
 		}
-		return new DefaultMultiLaneTraversal(snapshot, domainName, domainId, domainNodeCount, Math.max(1, seeds.size()),
-				laneKeys, seeds, ScmLaneInitSeeds.fromInlineSeeds(seeds));
+		return new DefaultMultiLaneTraversal(snapshot, domainName, domainId, domainNodeCount, k, laneKeys,
+				InitKind.SEEDS, arr, null, null, null, null);
 	}
 
 	public static DefaultMultiLaneTraversal ofGroups(ImpulseGraphSnapshot snapshot, String domainName, int domainId,
 			long domainNodeCount, Map<String, List<Long>> conceptGroups) {
+		Objects.requireNonNull(conceptGroups, "conceptGroups must not be null");
 		List<String> keys = new ArrayList<>(conceptGroups.keySet());
-		List<Long> pairs = new ArrayList<>();
+		List<Long> nodesList = new ArrayList<>();
+		List<Long> lanesList = new ArrayList<>();
 		int g = 0;
 		for (Map.Entry<String, List<Long>> entry : conceptGroups.entrySet()) {
 			if (g >= 64) {
 				break;
 			}
 			for (Long nodeId : entry.getValue()) {
-				pairs.add(nodeId);
-				pairs.add((long) g);
+				nodesList.add(nodeId);
+				lanesList.add((long) g);
 			}
 			g++;
 		}
-		if (snapshot instanceof org.impulsegraph.storage.csr.GraphSnapshot gs && domainName != null
-				&& gs.getDomain(domainName) != null) {
-			int numGroups = Math.min(64, conceptGroups.size());
-			List<ImpScmNode> elems = new ArrayList<>(3 + pairs.size());
-			elems.add(new ScmSymbol("lane-init-domain-groups"));
-			elems.add(ScmLiteral.ofStr(domainName));
-			elems.add(ScmLiteral.ofInt(numGroups));
-			for (Long v : pairs) {
-				elems.add(ScmLiteral.ofInt(v));
-			}
-			return new DefaultMultiLaneTraversal(snapshot, domainName, domainId, domainNodeCount, numGroups, keys,
-					List.of(), new ScmList(elems));
+		long[] gNodes = new long[nodesList.size()];
+		long[] gLanes = new long[lanesList.size()];
+		for (int i = 0; i < gNodes.length; i++) {
+			gNodes[i] = nodesList.get(i);
+			gLanes[i] = lanesList.get(i);
 		}
-		return new DefaultMultiLaneTraversal(snapshot, domainName, domainId, domainNodeCount,
-				Math.max(1, conceptGroups.size()), keys, List.of(),
-				ScmLaneInitGroups.fromInlinePairs(pairs, Math.max(1, conceptGroups.size())));
+		int numGroups = Math.min(64, conceptGroups.size());
+		return new DefaultMultiLaneTraversal(snapshot, domainName, domainId, domainNodeCount, numGroups, keys,
+				InitKind.GROUPS, null, gNodes, gLanes, null, null);
 	}
 
 	public static DefaultMultiLaneTraversal ofOutages(ImpulseGraphSnapshot snapshot, String domainName, int domainId,
 			long domainNodeCount, String relation, List<List<Integer>> trippedEdgeIdsPerLane) {
+		Objects.requireNonNull(relation, "relation must not be null");
+		Objects.requireNonNull(trippedEdgeIdsPerLane, "trippedEdgeIdsPerLane must not be null");
 		int k = Math.max(1, Math.min(64, trippedEdgeIdsPerLane.size()));
-		List<Long> seeds = new ArrayList<>(k);
+		long[] seeds = new long[k];
 		List<String> keys = new ArrayList<>(k);
-		List<Long> edgeLanePairs = new ArrayList<>();
+		List<List<Integer>> copied = new ArrayList<>(k);
 		for (int b = 0; b < k; b++) {
-			seeds.add(0L);
+			seeds[b] = 0L;
 			keys.add("lane_" + b);
-			for (Integer edgeId : trippedEdgeIdsPerLane.get(b)) {
-				edgeLanePairs.add(edgeId.longValue());
-				edgeLanePairs.add((long) b);
-			}
+			List<Integer> laneTrips = b < trippedEdgeIdsPerLane.size() && trippedEdgeIdsPerLane.get(b) != null
+					? List.copyOf(trippedEdgeIdsPerLane.get(b))
+					: List.of();
+			copied.add(laneTrips);
 		}
-		DefaultMultiLaneTraversal trav = new DefaultMultiLaneTraversal(snapshot, domainName, domainId, domainNodeCount,
-				k, keys, ScmLaneInitSeeds.fromInlineSeeds(seeds));
-		trav.steps.add(ScmLaneSetEdgeMask.fromInlinePairs(relation, edgeLanePairs));
-		return trav;
+		return new DefaultMultiLaneTraversal(snapshot, domainName, domainId, domainNodeCount, k, keys, InitKind.OUTAGES,
+				seeds, null, null, relation, List.copyOf(copied));
 	}
 
 	public String activeDomain() {
@@ -170,17 +167,15 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 
 	@Override
 	public MultiLaneTraversal filter(String celPredicate) {
-		Objects.requireNonNull(celPredicate, "celPredicate must not be null");
-		steps.add(new ScmList(List.of(new ScmSymbol("lane-filter-cel"), ScmLiteral.ofStr(domainName),
-				ScmLiteral.ofStr(celPredicate))));
-		return this;
+		throw new UnsupportedOperationException(
+				"MultiLaneTraversal.filter(celPredicate) is not natively supported on 64-lane frontiers in ImpulseVM v0.11; "
+						+ "use toQuorumTraversal(...) followed by Traversal.filter(...) or ImpScheme directly");
 	}
 
 	@Override
 	public MultiLaneTraversal out(String relation) {
 		Objects.requireNonNull(relation, "relation must not be null");
-		traversedRelations.add(relation);
-		steps.add(ScmLaneWalk.forward(relation, false));
+		steps.add(new Step(StepKind.WALK_FWD, relation, null, 0, 0L, 0L));
 		updateDomainAfterWalk(relation, false);
 		return this;
 	}
@@ -194,34 +189,25 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 		if (relations.length == 1) {
 			return out(relations[0]);
 		}
-		List<ImpScmNode> elems = new ArrayList<>(2 + relations.length);
-		elems.add(new ScmSymbol("lane-walk-union"));
-		elems.add(ScmLiteral.ofStr("out"));
+		List<String> list = new ArrayList<>(relations.length);
 		for (String r : relations) {
-			traversedRelations.add(r);
-			elems.add(ScmLiteral.ofStr(r));
+			list.add(Objects.requireNonNull(r, "relation must not be null"));
 		}
-		steps.add(new ScmList(elems));
-		updateDomainAfterWalk(relations[0], false);
+		steps.add(new Step(StepKind.OUT_UNION, list.get(0), list, 0, 0L, 0L));
+		updateDomainAfterWalk(list.get(0), false);
 		return this;
 	}
 
 	@Override
 	public MultiLaneTraversal outWhere(String relation, String edgeCelPredicate) {
-		Objects.requireNonNull(relation, "relation must not be null");
-		Objects.requireNonNull(edgeCelPredicate, "edgeCelPredicate must not be null");
-		traversedRelations.add(relation);
-		steps.add(new ScmList(List.of(new ScmSymbol("lane-walk-where"), ScmLiteral.ofStr("out"),
-				ScmLiteral.ofStr(relation), ScmLiteral.ofStr(edgeCelPredicate))));
-		updateDomainAfterWalk(relation, false);
-		return this;
+		throw new UnsupportedOperationException(
+				"MultiLaneTraversal.outWhere(relation, edgeCelPredicate) is not natively supported on 64-lane frontiers in ImpulseVM v0.11");
 	}
 
 	@Override
 	public MultiLaneTraversal in(String relation) {
 		Objects.requireNonNull(relation, "relation must not be null");
-		traversedRelations.add(relation);
-		steps.add(ScmLaneWalk.reverse(relation, false));
+		steps.add(new Step(StepKind.WALK_REV, relation, null, 0, 0L, 0L));
 		updateDomainAfterWalk(relation, true);
 		return this;
 	}
@@ -235,34 +221,25 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 		if (relations.length == 1) {
 			return in(relations[0]);
 		}
-		List<ImpScmNode> elems = new ArrayList<>(2 + relations.length);
-		elems.add(new ScmSymbol("lane-walk-union"));
-		elems.add(ScmLiteral.ofStr("in"));
+		List<String> list = new ArrayList<>(relations.length);
 		for (String r : relations) {
-			traversedRelations.add(r);
-			elems.add(ScmLiteral.ofStr(r));
+			list.add(Objects.requireNonNull(r, "relation must not be null"));
 		}
-		steps.add(new ScmList(elems));
-		updateDomainAfterWalk(relations[0], true);
+		steps.add(new Step(StepKind.IN_UNION, list.get(0), list, 0, 0L, 0L));
+		updateDomainAfterWalk(list.get(0), true);
 		return this;
 	}
 
 	@Override
 	public MultiLaneTraversal inWhere(String relation, String edgeCelPredicate) {
-		Objects.requireNonNull(relation, "relation must not be null");
-		Objects.requireNonNull(edgeCelPredicate, "edgeCelPredicate must not be null");
-		traversedRelations.add(relation);
-		steps.add(new ScmList(List.of(new ScmSymbol("lane-walk-where"), ScmLiteral.ofStr("in"),
-				ScmLiteral.ofStr(relation), ScmLiteral.ofStr(edgeCelPredicate))));
-		updateDomainAfterWalk(relation, true);
-		return this;
+		throw new UnsupportedOperationException(
+				"MultiLaneTraversal.inWhere(relation, edgeCelPredicate) is not natively supported on 64-lane frontiers in ImpulseVM v0.11");
 	}
 
 	@Override
 	public MultiLaneTraversal both(String relation) {
 		Objects.requireNonNull(relation, "relation must not be null");
-		traversedRelations.add(relation);
-		steps.add(new ScmList(List.of(new ScmSymbol("lane-walk-both"), ScmLiteral.ofStr(relation))));
+		steps.add(new Step(StepKind.WALK_BOTH, relation, null, 0, 0L, 0L));
 		return this;
 	}
 
@@ -278,23 +255,20 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 	@Override
 	public MultiLaneTraversal fixpointOut(String relation, int maxHops) {
 		Objects.requireNonNull(relation, "relation must not be null");
-		traversedRelations.add(relation);
-		steps.add(new ScmList(List.of(new ScmSymbol("lane-fixpoint-max-hops"), ScmLiteral.ofStr(relation),
-				ScmLiteral.ofInt(maxHops))));
+		steps.add(new Step(StepKind.FIXPOINT_OUT, relation, null, maxHops, 0L, 0L));
 		return this;
 	}
 
 	@Override
 	public MultiLaneTraversal repeatUntilStable(String relation) {
 		Objects.requireNonNull(relation, "relation must not be null");
-		traversedRelations.add(relation);
-		steps.add(ScmLaneWalk.forward(relation, true));
+		steps.add(new Step(StepKind.REPEAT_UNTIL_STABLE, relation, null, 0, 0L, 0L));
 		return this;
 	}
 
 	@Override
 	public MultiLaneTraversal pruneMask(int mode, int arg0, int arg1) {
-		steps.add(new ScmLanePruneMask(mode, arg0, arg1, List.of()));
+		steps.add(new Step(StepKind.PRUNE_MASK, null, null, mode, Integer.toUnsignedLong(arg0), 0L));
 		return this;
 	}
 
@@ -306,164 +280,275 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 
 	@Override
 	public MultiLaneTraversal whereQuorum(int minLanes, long reqMask, long forbidMask) {
-		steps.add(new ScmList(List.of(new ScmSymbol("lane-quorum-inplace"), ScmLiteral.ofInt(Math.max(0, minLanes)),
-				ScmLiteral.ofStr(Long.toUnsignedString(reqMask)),
-				ScmLiteral.ofStr(Long.toUnsignedString(forbidMask)))));
+		if (minLanes > 0) {
+			this.minQuorumFilter = Math.max(this.minQuorumFilter, minLanes);
+		}
+		steps.add(new Step(StepKind.QUORUM_INPLACE, null, null, Math.max(0, minLanes), reqMask, forbidMask));
 		return this;
 	}
 
 	/**
-	 * Executes greedy set cover natively in ImpulseVM (`0xC9 OP_LANE_SET_COVER`).
+	 * Executes greedy set cover over the collected multi-lane result.
 	 */
 	public List<Long> collectGreedySetCover(long targetMask, int maxNodes) {
-		if (minQuorumFilter == 0 && targetMask == -1L) {
-			List<ImpScmNode> scSteps = new ArrayList<>(steps);
-			scSteps.add(ScmLaneSetCover.greedy(Math.max(1, maxNodes), 0L));
-			ScmProgram prog = new ScmProgram(scSteps);
-			try (OffHeapArena arena = OffHeapArena.ofConfined()) {
-				CompiledQuery cq = DefaultImpulseQueryEvaluator.compileAst(prog, snapshot, arena);
-				Object raw = cq.execute(snapshot, 0L, arena);
-				if (raw instanceof int[] arr) {
-					List<Long> res = new ArrayList<>(arr.length);
-					for (int id : arr) {
-						res.add((long) id);
-					}
-					return List.copyOf(res);
-				}
-			}
-		}
 		return collect().findGreedySetCover(targetMask, maxNodes);
 	}
 
 	@Override
 	public MultiLaneResult collect() {
-		ScmProgram prog = new ScmProgram(steps);
-		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
-			CompiledQuery cq = DefaultImpulseQueryEvaluator.compileAst(prog, snapshot, arena);
-			Object raw = cq.execute(snapshot, 0L, arena);
-			org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain loadedDom = (snapshot instanceof org.impulsegraph.storage.csr.GraphSnapshot gs)
-					? gs.getDomain(domainName)
-					: null;
-			int resolvedN = (loadedDom != null)
-					? (int) Math.max(0L, loadedDom.nodeCount())
-					: (int) Math.max(1L, domainNodeCount);
-			long[] masks;
-			if (raw instanceof VmLaneFrontier lf) {
-				if (loadedDom == null) {
-					resolvedN = Math.max(resolvedN, lf.nodeCount());
-				}
-				masks = new long[resolvedN];
-				long activeMask = lf.activeMask();
-				long[] srcLanes = lf.lanes();
-				int copyLen = Math.min(resolvedN, Math.min(lf.nodeCount(), srcLanes.length));
-				for (int u = 0; u < copyLen; u++) {
-					long m = srcLanes[u] & activeMask;
-					if (minQuorumFilter > 0 && Long.bitCount(m) < minQuorumFilter) {
-						m = 0L;
-					}
-					masks[u] = m;
-				}
-			} else {
-				masks = new long[resolvedN];
-			}
-			return new DefaultMultiLaneResult(snapshot, domainName, domainId, resolvedN, laneCount, laneKeys, masks);
+		QueryParams.Builder pb = QueryParams.builder();
+		LoweredLanePipeline lowered = lowerPipeline(pb);
+		String scm = wrapQuery(lowered.paramDecls, lowered.lets, lowered.curVar);
+
+		long[] rawMasks;
+		try (GraphContext ctx = GraphContext.of(snapshot)) {
+			QueryResult qr = ctx.execute(QueryLanguage.IMPSCHEME, scm, pb.build());
+			rawMasks = qr.toLaneFrontier();
 		}
+
+		org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain loadedDom = (snapshot instanceof org.impulsegraph.storage.csr.GraphSnapshot gs)
+				? gs.getDomain(domainName)
+				: null;
+		int resolvedN = (loadedDom != null)
+				? (int) Math.max(0L, loadedDom.nodeCount())
+				: (int) Math.max(Math.max(1L, domainNodeCount), rawMasks.length);
+		long[] masks = new long[resolvedN];
+		int copyLen = Math.min(resolvedN, rawMasks.length);
+		for (int u = 0; u < copyLen; u++) {
+			long m = rawMasks[u];
+			if (minQuorumFilter > 0 && Long.bitCount(m) < minQuorumFilter) {
+				m = 0L;
+			}
+			masks[u] = m;
+		}
+		return new DefaultMultiLaneResult(snapshot, domainName, domainId, resolvedN, laneCount, laneKeys, masks);
 	}
 
 	@Override
 	public Traversal<ImpulseBitSet> toQuorumTraversal(int minLanes) {
-		List<ImpScmNode> qSteps = new ArrayList<>(steps);
-		qSteps.add(ScmLaneFilterQuorum.of(Math.max(1, minLanes)));
-		ScmProgram prog = new ScmProgram(qSteps);
-		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
-			CompiledQuery cq = DefaultImpulseQueryEvaluator.compileAst(prog, snapshot, arena);
-			Object raw = cq.execute(snapshot, 0L, arena);
-			if (raw instanceof ImpulseBitSet bs) {
-				List<Long> ids = new ArrayList<>();
-				for (int u = bs.nextSetBit(0); u >= 0; u = bs.nextSetBit(u + 1)) {
-					ids.add((long) u);
-				}
-				long[] seedArr = ids.stream().mapToLong(Long::longValue).toArray();
-				return snapshot.domain(domainName).from(seedArr);
-			}
+		QueryParams.Builder pb = QueryParams.builder();
+		LoweredLanePipeline lowered = lowerPipeline(pb);
+		lowered.paramDecls.append(" (param $__q i64)");
+		pb.bindLong("__q", Math.max(1, minLanes));
+		String body = "(collect :frontier-bitset \"result\" (lane-filter-quorum " + lowered.curVar + " $__q))";
+		String scm = wrapQuery(lowered.paramDecls, lowered.lets, body);
+		try (GraphContext ctx = GraphContext.of(snapshot)) {
+			QueryResult qr = ctx.execute(QueryLanguage.IMPSCHEME, scm, pb.build());
+			return snapshot.domain(domainName).from(qr.toBitSet());
 		}
-		MultiLaneResult res = collect();
-		long[] qIds = res.nodesWithQuorum(minLanes).stream().mapToLong(Long::longValue).toArray();
-		return snapshot.domain(domainName).from(qIds);
 	}
 
 	@Override
 	public SteinerSubgraph toSteinerSubgraph(int minConceptQuorum) {
-		MultiLaneResult res = collect();
-		List<Long> bridgeNodes = res.nodesWithQuorum(Math.max(1, minConceptQuorum));
-		List<Long> allNodes = res.nodesWithQuorum(1);
-		Set<Long> activeSet = new LinkedHashSet<>(allNodes);
-		// Include initial seeds if present
-		activeSet.addAll(initialSeeds);
-		if (!steps.isEmpty() && steps.get(0) instanceof ScmLaneInitSeeds initSeeds) {
-			activeSet.addAll(initSeeds.seeds());
+		throw new UnsupportedOperationException(
+				"Steiner subgraph edge-pair extraction is not supported natively in ImpulseVM v0.11 (AGENTS.md §3.16)");
+	}
+
+	// =========================================================================
+	// Canonical v0.11 ImpScheme Lowering
+	// =========================================================================
+
+	private record LoweredLanePipeline(StringBuilder paramDecls, StringBuilder lets, String curVar) {
+	}
+
+	private LoweredLanePipeline lowerPipeline(QueryParams.Builder pb) {
+		String resolvedStartDom = resolveStartDomain();
+		StringBuilder paramDecls = new StringBuilder();
+		StringBuilder lets = new StringBuilder();
+		int[] varSeq = {0};
+		int[] maskSeq = {0};
+		boolean[] outageMaskBound = {false};
+
+		String curVar = "lf0";
+		switch (initKind) {
+			case SEEDS, OUTAGES -> {
+				paramDecls.append(" (param $__seeds (vec i64))");
+				pb.bindLongVector("__seeds", initSeeds);
+				lets.append(" (").append(curVar).append(" (lane-init-seeds \"").append(escapeScm(resolvedStartDom))
+						.append("\" $__seeds))");
+			}
+			case GROUPS -> {
+				paramDecls.append(" (param $__gnodes (vec i64)) (param $__glanes (vec i64))");
+				pb.bindLongVector("__gnodes", initGroupNodes);
+				pb.bindLongVector("__glanes", initGroupLanes);
+				lets.append(" (").append(curVar).append(" (lane-init-groups \"").append(escapeScm(resolvedStartDom))
+						.append("\" $__gnodes $__glanes))");
+			}
 		}
 
-		DomainView dv = snapshot.domain(domainName);
-		List<SteinerEdge> edges = new ArrayList<>();
-		List<SteinerTripleKey> triples = new ArrayList<>();
-
-		Map<String, RelationSnapshot> allRels = snapshot.getAllRelationSnapshots();
-		List<String> relNamesToScan = traversedRelations.isEmpty()
-				? new ArrayList<>(allRels.keySet())
-				: new ArrayList<>(new LinkedHashSet<>(traversedRelations));
-
-		for (String relName : relNamesToScan) {
-			RelationSnapshot rel = snapshot.getRelationSnapshot(relName);
-			int relId = 0;
-			if (rel == null) {
-				int idx = 0;
-				for (Map.Entry<String, RelationSnapshot> entry : allRels.entrySet()) {
-					if (entry.getKey().equalsIgnoreCase(relName) || entry.getKey().endsWith("_" + relName)) {
-						rel = entry.getValue();
-						relId = idx;
-						break;
+		for (Step s : steps) {
+			switch (s.kind) {
+				case WALK_FWD -> {
+					String nextVar = "lf" + (++varSeq[0]);
+					String expr = buildForwardWalkExpr(s.rel, curVar, pb, paramDecls, outageMaskBound);
+					lets.append(" (").append(nextVar).append(' ').append(expr).append(')');
+					curVar = nextVar;
+				}
+				case WALK_REV -> {
+					String nextVar = "lf" + (++varSeq[0]);
+					lets.append(" (").append(nextVar).append(" (lane-walk :rev \"").append(escapeScm(s.rel))
+							.append("\" ").append(curVar).append("))");
+					curVar = nextVar;
+				}
+				case WALK_BOTH -> {
+					String nextVar = "lf" + (++varSeq[0]);
+					lets.append(" (").append(nextVar).append(" (lane-walk :both \"").append(escapeScm(s.rel))
+							.append("\" ").append(curVar).append("))");
+					curVar = nextVar;
+				}
+				case REPEAT_UNTIL_STABLE -> {
+					String nextVar = "lf" + (++varSeq[0]);
+					lets.append(" (").append(nextVar).append(" (lane-walk :fwd \"").append(escapeScm(s.rel))
+							.append("\" ").append(curVar).append(" :transitive*))");
+					curVar = nextVar;
+				}
+				case OUT_UNION -> {
+					String expr = buildForwardWalkExpr(s.rels.get(0), curVar, pb, paramDecls, outageMaskBound);
+					for (int i = 1; i < s.rels.size(); i++) {
+						String next = buildForwardWalkExpr(s.rels.get(i), curVar, pb, paramDecls, outageMaskBound);
+						expr = "(set-union " + expr + " " + next + ")";
 					}
-					idx++;
+					String nextVar = "lf" + (++varSeq[0]);
+					lets.append(" (").append(nextVar).append(' ').append(expr).append(')');
+					curVar = nextVar;
 				}
-			} else {
-				int idx = 0;
-				for (String key : allRels.keySet()) {
-					if (key.equals(relName)) {
-						relId = idx;
-						break;
+				case IN_UNION -> {
+					String expr = "(lane-walk :rev \"" + escapeScm(s.rels.get(0)) + "\" " + curVar + ")";
+					for (int i = 1; i < s.rels.size(); i++) {
+						String next = "(lane-walk :rev \"" + escapeScm(s.rels.get(i)) + "\" " + curVar + ")";
+						expr = "(set-union " + expr + " " + next + ")";
 					}
-					idx++;
+					String nextVar = "lf" + (++varSeq[0]);
+					lets.append(" (").append(nextVar).append(' ').append(expr).append(')');
+					curVar = nextVar;
 				}
-			}
-			if (rel == null) {
-				continue;
-			}
-
-			int maxU = rel.getNodeCount();
-			for (long uLong : activeSet) {
-				int u = (int) uLong;
-				if (u < 0 || u >= maxU) {
-					continue;
-				}
-				long maskU = res.laneMaskFor(u);
-				int[] targets = rel.getTargets(u);
-				if (targets == null) {
-					continue;
-				}
-				for (int v : targets) {
-					if (activeSet.contains((long) v)) {
-						long maskV = res.laneMaskFor(v);
-						long sharedMask = (maskU & maskV) != 0L ? (maskU & maskV) : (maskU | maskV);
-						if (sharedMask != 0L) {
-							edges.add(new SteinerEdge(u, v, relId, sharedMask));
-							triples.add(new SteinerTripleKey(dv.toKey(u), relName, dv.toKey(v), sharedMask));
+				case FIXPOINT_OUT -> {
+					if (s.arg0 <= 0) {
+						String nextVar = "lf" + (++varSeq[0]);
+						lets.append(" (").append(nextVar).append(" (lane-walk :fwd \"").append(escapeScm(s.rel))
+								.append("\" ").append(curVar).append(" :transitive*))");
+						curVar = nextVar;
+					} else {
+						int hops = Math.min(s.arg0, 64);
+						for (int h = 0; h < hops; h++) {
+							String stepExpr = buildForwardWalkExpr(s.rel, curVar, pb, paramDecls, outageMaskBound);
+							String nextVar = "lf" + (++varSeq[0]);
+							lets.append(" (").append(nextVar).append(" (set-union ").append(curVar).append(' ')
+									.append(stepExpr).append("))");
+							curVar = nextVar;
 						}
 					}
 				}
+				case PRUNE_MASK -> {
+					String pName = "__mask" + (maskSeq[0]++);
+					paramDecls.append(" (param $").append(pName).append(" i64)");
+					pb.bindLong(pName, s.reqMask);
+					String op = (s.arg0 == 1) ? "lane-keep-mask" : "lane-prune-mask";
+					String nextVar = "lf" + (++varSeq[0]);
+					lets.append(" (").append(nextVar).append(" (").append(op).append(' ').append(curVar).append(" $")
+							.append(pName).append("))");
+					curVar = nextVar;
+				}
+				case QUORUM_INPLACE -> {
+					if (s.forbidMask != 0L) {
+						String pName = "__mask" + (maskSeq[0]++);
+						paramDecls.append(" (param $").append(pName).append(" i64)");
+						pb.bindLong(pName, s.forbidMask);
+						String nextVar = "lf" + (++varSeq[0]);
+						lets.append(" (").append(nextVar).append(" (lane-prune-mask ").append(curVar).append(" $")
+								.append(pName).append("))");
+						curVar = nextVar;
+					}
+					if (s.reqMask != 0L) {
+						String pName = "__mask" + (maskSeq[0]++);
+						paramDecls.append(" (param $").append(pName).append(" i64)");
+						pb.bindLong(pName, s.reqMask);
+						String nextVar = "lf" + (++varSeq[0]);
+						lets.append(" (").append(nextVar).append(" (lane-keep-mask ").append(curVar).append(" $")
+								.append(pName).append("))");
+						curVar = nextVar;
+					}
+				}
 			}
 		}
 
-		return new SteinerSubgraph(bridgeNodes, new ArrayList<>(activeSet), edges, triples);
+		return new LoweredLanePipeline(paramDecls, lets, curVar);
+	}
+
+	private String buildForwardWalkExpr(String rel, String curVar, QueryParams.Builder pb, StringBuilder paramDecls,
+			boolean[] outageMaskBound) {
+		if (initKind == InitKind.OUTAGES && rel.equals(outageRelation) && trippedEdgeIdsPerLane != null) {
+			RelationSnapshot relSnap = snapshot.getRelationSnapshot(rel);
+			if (relSnap != null) {
+				if (!outageMaskBound[0]) {
+					int edgeCount = Math.toIntExact(relSnap.getEdgeCount());
+					long[] edgeMask = new long[edgeCount];
+					Arrays.fill(edgeMask, -1L);
+					for (int b = 0; b < trippedEdgeIdsPerLane.size() && b < 64; b++) {
+						long clearBit = ~(1L << b);
+						for (Integer eid : trippedEdgeIdsPerLane.get(b)) {
+							if (eid != null && eid >= 0 && eid < edgeCount) {
+								edgeMask[eid] &= clearBit;
+							}
+						}
+					}
+					paramDecls.append(" (param $__emask (vec i64))");
+					pb.bindLongVector("__emask", edgeMask);
+					outageMaskBound[0] = true;
+				}
+				return "(lane-walk-edge-masked \"" + escapeScm(rel) + "\" " + curVar + " $__emask)";
+			}
+		}
+		return "(lane-walk :fwd \"" + escapeScm(rel) + "\" " + curVar + ")";
+	}
+
+	private String resolveStartDomain() {
+		Set<String> doms = snapshot.getDomainNames();
+		if (doms == null || doms.isEmpty()) {
+			return startDomain;
+		}
+		if (doms.contains(startDomain)) {
+			return startDomain;
+		}
+		for (String d : doms) {
+			if (d.equalsIgnoreCase(startDomain)) {
+				return d;
+			}
+		}
+		if (doms.size() == 1) {
+			return doms.iterator().next();
+		}
+		return startDomain;
+	}
+
+	private static String wrapQuery(StringBuilder paramDecls, StringBuilder lets, String body) {
+		StringBuilder full = new StringBuilder("(query").append(paramDecls);
+		if (lets.length() > 0) {
+			full.append(" (let (").append(lets.toString().trim()).append(") ").append(body).append(')');
+		} else {
+			full.append(' ').append(body);
+		}
+		full.append(')');
+		return full.toString();
+	}
+
+	private static String escapeScm(String s) {
+		if (s == null || s.isEmpty()) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder(s.length() + 4);
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			switch (c) {
+				case '\\' -> sb.append("\\\\");
+				case '"' -> sb.append("\\\"");
+				case '\n' -> sb.append("\\n");
+				case '\r' -> sb.append("\\r");
+				case '\t' -> sb.append("\\t");
+				case '\0' -> sb.append("\\0");
+				default -> sb.append(c);
+			}
+		}
+		return sb.toString();
 	}
 }

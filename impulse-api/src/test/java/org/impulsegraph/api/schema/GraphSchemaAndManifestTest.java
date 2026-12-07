@@ -209,12 +209,15 @@ class GraphSchemaAndManifestTest {
 		qb.extended().motifMatch3();
 
 		assertThat(qb.getSteps()).isNotEmpty();
-		assertThat(ImpulseQueryBuilder.exportAst(null)).isEqualTo("()");
+		assertThat(qb.exportAst()).contains("(program");
 
-		// Reducers
+		// Reducers (must not mutate qb's steps list — HIGH-44)
+		int stepCountBeforeTerminals = qb.getSteps().size();
 		ImpulseGraphQuery<Double> qSum = qb.reduceSum();
 		assertThat(qSum.getOperationName()).contains("QueryPipeline[Account->");
-		assertThat(qSum.getAst()).isNotNull();
+		assertThat(qSum.toImpScheme()).contains("(reduce :sum)");
+		assertThat(qSum.getSteps()).hasSize(stepCountBeforeTerminals + 1);
+		assertThat(qb.getSteps()).hasSize(stepCountBeforeTerminals);
 		assertThat(qSum.getParameters()).isNotEmpty();
 
 		assertThat(qb.reduceArgMax()).isNotNull();
