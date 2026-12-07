@@ -8,13 +8,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.io.ByteArrayOutputStream;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,12 +69,57 @@ class MaliciousSnapshotHardeningTest {
 		}
 	}
 
-	private static void recomputeHeaderCrc(MemorySegment seg) {
+	private static void recomputeHeaderCrc(OffHeapSlice seg) {
 		if (seg.byteSize() >= 64) {
 			byte[] hdr = new byte[0x3E];
-			MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, 0, hdr, 0, 0x3E);
+			seg.copyToByteArray(0, hdr, 0, 0x3E);
 			int crc = computeCrc16(hdr, 0, 0x3E);
 			MemorySegmentHexPatcher.writeU16Le(seg, 0x3E, crc);
+		}
+	}
+
+	private static void recomputeFooterSha256(byte[] snap) {
+		if (snap.length < 20) {
+			return;
+		}
+		ByteBuffer bb = ByteBuffer.wrap(snap).order(ByteOrder.LITTLE_ENDIAN);
+		int magic = bb.getInt(snap.length - 4);
+		if (magic != BinarySnapshotLoader.SNAPSHOT_MAGIC) {
+			return;
+		}
+		long footerLen = bb.getLong(snap.length - 16);
+		if (footerLen < 20 || footerLen > snap.length) {
+			return;
+		}
+		int footerStart = (int) (snap.length - footerLen);
+		int count = bb.getInt(footerStart);
+		int pos = footerStart + 4;
+		int limit = snap.length - 16;
+		for (int i = 0; i < count && pos + 2 <= limit; i++) {
+			int klen = Short.toUnsignedInt(bb.getShort(pos));
+			pos += 2;
+			if (pos + klen + 4 > limit) {
+				return;
+			}
+			String key = new String(snap, pos, klen, StandardCharsets.UTF_8);
+			pos += klen;
+			int vlen = bb.getInt(pos);
+			pos += 4;
+			if (vlen < 0 || pos + vlen > limit) {
+				return;
+			}
+			if ("impulse.sha256".equals(key) && vlen == 64) {
+				try {
+					MessageDigest md = MessageDigest.getInstance("SHA-256");
+					md.update(snap, 0, footerStart);
+					byte[] hex = HexFormat.of().formatHex(md.digest()).getBytes(StandardCharsets.US_ASCII);
+					System.arraycopy(hex, 0, snap, pos, 64);
+				} catch (Exception e) {
+					throw new IllegalStateException(e);
+				}
+				return;
+			}
+			pos += vlen;
 		}
 	}
 
@@ -94,19 +140,19 @@ class MaliciousSnapshotHardeningTest {
 	 * </ul>
 	 */
 	private static byte[] buildRichV010Snapshot() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			RelationSnapshot likes = new RelationSnapshot(arena, 4, 4, new int[]{0, 2, 3, 4, 4}, new int[]{0, 1, 2, 1});
 			likes.setTargetNodeCount(3);
-			MemorySegment weightSeg = arena.allocate(16, 8);
+			OffHeapSlice weightSeg = arena.allocate(16, 8);
 			for (int i = 0; i < 4; i++) {
-				weightSeg.setAtIndex(ValueLayout.JAVA_FLOAT_UNALIGNED, i, 1.5f + i);
+				weightSeg.setFloatAtIndexLE(i, 1.5f + i);
 			}
 			likes.getAttributeSegments().add(weightSeg);
 			likes.setAttributeNames(List.of("weight"));
 			likes.setAttributeTypeCodes(List.of((byte) 0x06));
 
 			RelationSnapshot follows = new RelationSnapshot(arena, 4, 3, new int[]{0, 1, 2, 3, 3}, new int[]{1, 2, 0});
-			RelationSnapshot social = new RelationSnapshot(arena, 4, 0, MemorySegment.NULL, MemorySegment.NULL);
+			RelationSnapshot social = new RelationSnapshot(arena, 4, 0, OffHeapSlice.NULL, OffHeapSlice.NULL);
 			social.setCatalogMetadata(2, 0, 0, (byte) 0, 0x04L, new int[]{1});
 
 			Map<String, RelationSnapshot> relMap = new LinkedHashMap<>();
@@ -147,6 +193,7 @@ class MaliciousSnapshotHardeningTest {
 			CatalogOffsets cat = locateCatalog(raw);
 			int socialRelPos = (int) cat.relStart + 128 + 172;
 			patchInlineVirtualEntry(raw, socialRelPos, new int[]{0});
+			recomputeFooterSha256(raw);
 			return raw;
 		}
 	}
@@ -205,7 +252,7 @@ class MaliciousSnapshotHardeningTest {
 	@DisplayName("Baseline rich v0.10 snapshot passes strict audit under neverCorrupt=true")
 	void testRichBaselinePassesNeverCorruptAudit() {
 		ImpulseTestControl.setNeverCorrupt(true);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot snap = BinarySnapshotLoader.loadSnapshot(richV010Bytes, arena, true);
 			assertEquals(2, snap.domainCount());
 			assertEquals(3, snap.relationCount());
@@ -225,7 +272,7 @@ class MaliciousSnapshotHardeningTest {
 	@Test
 	@DisplayName("1. Header attacks: truncated buffers, bad magic, bad version, CRC-16, required_features, negative dataOffset & footerDirectoryOffset")
 	void testHeaderAttacks() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// Truncated headers: 0, 15, 57, 58, 63, 65 bytes
 			for (int len : new int[]{0, 15, 57, 58, 63, 65}) {
 				byte[] truncated = java.util.Arrays.copyOf(richV010Bytes, len);
@@ -239,7 +286,7 @@ class MaliciousSnapshotHardeningTest {
 			assertThrows(IllegalArgumentException.class, () -> BinarySnapshotLoader.loadSnapshot(badMagic, arena));
 
 			// Unsupported versions
-			for (short badVer : new short[]{0, 1, 8, 11, (short) 0xFFFF}) {
+			for (short badVer : new short[]{0, 1, 8, 12, (short) 0xFFFF}) {
 				byte[] snap = richV010Bytes.clone();
 				ByteBuffer.wrap(snap).order(ByteOrder.LITTLE_ENDIAN).putShort(4, badVer);
 				recomputeHeaderCrc(snap);
@@ -290,7 +337,7 @@ class MaliciousSnapshotHardeningTest {
 	@DisplayName("2. Section 2 String Pool attacks: zero/negative/overflow size, missing NUL, invalid UTF-8 sequences, out-of-bounds nameOff")
 	void testStringPoolAttacks() {
 		CatalogOffsets cat = locateCatalog(richV010Bytes);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// strPoolBytes <= 0 and strPoolBytes > remaining
 			for (int badLen : new int[]{0, -1, Integer.MIN_VALUE, Integer.MAX_VALUE, richV010Bytes.length}) {
 				byte[] snap = richV010Bytes.clone();
@@ -332,7 +379,7 @@ class MaliciousSnapshotHardeningTest {
 	@DisplayName("3. Truncated catalog tables & alignment padding rejected instead of silent break")
 	void testTruncatedCatalogLoopsRejected() {
 		CatalogOffsets cat = locateCatalog(richV010Bytes);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// Claim domainCount = 50 when buffer truncated inside domain table
 			byte[] truncDom = java.util.Arrays.copyOf(richV010Bytes, (int) cat.domStart + 40);
 			ByteBuffer.wrap(truncDom).order(ByteOrder.LITTLE_ENDIAN).putShort(10, (short) 5);
@@ -372,7 +419,7 @@ class MaliciousSnapshotHardeningTest {
 	@DisplayName("4. 64-bit integer overflow & narrowing attacks (Long.MAX_VALUE validity bitmap, > Integer.MAX_VALUE narrowing, section bounds)")
 	void testIntegerOverflowAndNarrowingAttacks() {
 		CatalogOffsets cat = locateCatalog(richV010Bytes);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// Direct helper probe for Long.MAX_VALUE bitmap math
 			assertThrows(IllegalArgumentException.class,
 					() -> BinarySnapshotLoader.computePaddedValidityBytes(Long.MAX_VALUE, "test"));
@@ -460,7 +507,7 @@ class MaliciousSnapshotHardeningTest {
 		long cscRowOff = baseBb.getLong(likesRelPos + 72);
 		long cscColIdx = baseBb.getLong(likesRelPos + 88);
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// CSR row_offsets[0] != 0
 			byte[] badCsrStart = richV010Bytes.clone();
 			ByteBuffer.wrap(badCsrStart).order(ByteOrder.LITTLE_ENDIAN).putInt((int) csrRowOff, 1);
@@ -535,7 +582,7 @@ class MaliciousSnapshotHardeningTest {
 		long varStrDataOff = baseBb.getLong((int) attr0Pos + 12);
 		long varStrOffsOff = baseBb.getLong((int) attr0Pos + 28);
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// Out-of-bounds keyAttrIndex on Domain 0 (attrCount = 3, set keyAttrIndex = 3)
 			byte[] badKeyAttrIdx = richV010Bytes.clone();
 			ByteBuffer.wrap(badKeyAttrIdx).order(ByteOrder.LITTLE_ENDIAN).putShort((int) cat.domStart + 18, (short) 3);
@@ -589,7 +636,7 @@ class MaliciousSnapshotHardeningTest {
 	@Test
 	@DisplayName("7. Virtual Super-Relation attacks: self-cycle, 2-hop cycle, 3-hop cycle, nonexistent child ID, odd overflow csrColIdxBytes")
 	void testVirtualSuperRelationAttacks() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// 7a. Direct self-cycle: R0 -> R0
 			byte[] selfCycleBytes = buildVirtualTestSnapshot(arena, new int[]{0}, null, null);
 			assertThrows(IllegalArgumentException.class,
@@ -625,10 +672,10 @@ class MaliciousSnapshotHardeningTest {
 		}
 	}
 
-	private static byte[] buildVirtualTestSnapshot(Arena arena, int[] r0Comps, int[] r1Comps, int[] r2Comps) {
-		RelationSnapshot r0 = new RelationSnapshot(arena, 2, 0, MemorySegment.NULL, MemorySegment.NULL);
-		RelationSnapshot r1 = new RelationSnapshot(arena, 2, 0, MemorySegment.NULL, MemorySegment.NULL);
-		RelationSnapshot r2 = new RelationSnapshot(arena, 2, 0, MemorySegment.NULL, MemorySegment.NULL);
+	private static byte[] buildVirtualTestSnapshot(OffHeapArena arena, int[] r0Comps, int[] r1Comps, int[] r2Comps) {
+		RelationSnapshot r0 = new RelationSnapshot(arena, 2, 0, OffHeapSlice.NULL, OffHeapSlice.NULL);
+		RelationSnapshot r1 = new RelationSnapshot(arena, 2, 0, OffHeapSlice.NULL, OffHeapSlice.NULL);
+		RelationSnapshot r2 = new RelationSnapshot(arena, 2, 0, OffHeapSlice.NULL, OffHeapSlice.NULL);
 		Map<String, RelationSnapshot> rels = new LinkedHashMap<>();
 		rels.put("r0", r0);
 		rels.put("r1", r1);
@@ -686,7 +733,7 @@ class MaliciousSnapshotHardeningTest {
 	@Test
 	@DisplayName("8. Footer Metadata attacks: vlen=-1 (NegativeArraySizeException regression), vlen=MAX_VALUE, count=-5, count=1_000_000, oversized stats integer")
 	void testFooterMetadataAttacks() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// Locate trailer at EOF - 16
 			ByteBuffer baseBb = ByteBuffer.wrap(richV010Bytes).order(ByteOrder.LITTLE_ENDIAN);
 			long footerLen = baseBb.getLong(richV010Bytes.length - 16);
@@ -727,7 +774,7 @@ class MaliciousSnapshotHardeningTest {
 	@Test
 	@DisplayName("9. Secondary Index Directory attacks: nonexistent domId/relId, out-of-bounds attrIdx, unaligned dataOff, unknown idxType")
 	void testSecondaryIndexDirectoryAttacks() throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			byte[] validWithIndex = buildSnapshotWithCustomIndex(0, 0xFFFF, 1, (byte) 1, 0L, 0L);
 			BinarySnapshotLoader.LoadedSnapshot ok = BinarySnapshotLoader.loadSnapshot(validWithIndex, arena);
 			assertEquals(1, ok.indices().size());
@@ -783,20 +830,21 @@ class MaliciousSnapshotHardeningTest {
 		bb.putLong(p + 16, dataOff);
 		bb.putLong(p + 24, dataBytes);
 		bb.putLong(p + 32, 0L);
+		recomputeFooterSha256(snap);
 		return snap;
 	}
 
 	@Test
 	@DisplayName("Defensive RelationSnapshot public constructor bounds safety against unvalidated segments")
 	void testDirectRelationSnapshotDefensiveBounds() {
-		try (Arena arena = Arena.ofConfined()) {
-			MemorySegment tinyRowOff = arena.allocate(12, 4); // too small for nodeCount=4 (needs 20B)
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			OffHeapSlice tinyRowOff = arena.allocate(12, 4); // too small for nodeCount=4 (needs 20B)
 			// Offsets: [0, 5, 2] -> non-monotonic AND exceeds tinyColTargets!
-			tinyRowOff.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, 0, 0);
-			tinyRowOff.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, 1, 5);
-			tinyRowOff.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, 2, 2);
-			MemorySegment tinyColTargets = arena.allocate(8, 4); // only 2 ints, while node 0 claims end=5!
-			MemorySegment tinyAttr = arena.allocate(4, 4);
+			tinyRowOff.setIntAtIndexLE(0, 0);
+			tinyRowOff.setIntAtIndexLE(1, 5);
+			tinyRowOff.setIntAtIndexLE(2, 2);
+			OffHeapSlice tinyColTargets = arena.allocate(8, 4); // only 2 ints, while node 0 claims end=5!
+			OffHeapSlice tinyAttr = arena.allocate(4, 4);
 
 			RelationSnapshot unvalidated = new RelationSnapshot(arena, 4, 5, tinyRowOff, tinyColTargets, tinyRowOff,
 					tinyColTargets);
@@ -846,7 +894,7 @@ class MaliciousSnapshotHardeningTest {
 		out.write(rel.array());
 
 		byte[] validLegacy = out.toByteArray();
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			assertNotNull(BinarySnapshotLoader.loadSnapshot(validLegacy, arena));
 
 			// Overflowing nameOff = Integer.MAX_VALUE, nameLen = 10 -> signed int overflow
@@ -937,8 +985,8 @@ class MaliciousSnapshotHardeningTest {
 				recomputeHeaderCrc(mutated);
 			}
 
-			try (Arena arena = Arena.ofConfined()) {
-				MemorySegment seg = MemorySegmentHexPatcher.cloneBytes(arena, mutated);
+			try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+				OffHeapSlice seg = MemorySegmentHexPatcher.cloneBytes(arena, mutated);
 				BinarySnapshotLoader.LoadedSnapshot snap = BinarySnapshotLoader.loadSnapshot(seg, arena, true);
 				acceptedCount++;
 

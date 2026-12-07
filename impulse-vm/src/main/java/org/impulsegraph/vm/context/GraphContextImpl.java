@@ -14,6 +14,7 @@ import org.impulsegraph.api.context.QueryResult;
 import org.impulsegraph.api.context.QueryWorkspace;
 import org.impulsegraph.api.context.StaleEpochException;
 import org.impulsegraph.api.context.WorkspaceAcquireTimeoutException;
+import org.impulsegraph.api.memory.OffHeapArena;
 import org.impulsegraph.api.meta.DomainMeta;
 import org.impulsegraph.api.meta.SnapshotHeader;
 import org.impulsegraph.api.spi.ImpulseCompilerRegistry;
@@ -30,13 +31,16 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.lang.foreign.Arena;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Semaphore;
@@ -51,8 +55,8 @@ import java.util.concurrent.locks.ReentrantLock;
 /**
  * Thread-safe, virtual-thread-safe {@link GraphContext} implementation with:
  * <ul>
- * <li>Lock-free bounded proc/plan cache ({@link ConcurrentHashMap} + FIFO
- * trim)</li>
+ * <li>Single-flight cold compilation and bounded access-order LRU ad-hoc plan
+ * cache</li>
  * <li>Pinned vs. ad-hoc plan separation with {@code EAGER_STRICT} blue/green
  * swap</li>
  * <li>Refcount-driven {@code ActiveEpoch} retirement and safe {@link #close()}
@@ -79,17 +83,20 @@ public final class GraphContextImpl implements GraphContext {
 	private static final class ActiveEpoch {
 		final long generation;
 		final ImpulseGraphSnapshot snapshot;
-		final Arena ownedArena; // non-null when GraphContext opened the snapshot itself
+		final OffHeapArena ownedArena; // non-null when GraphContext opened the snapshot itself
 		final AtomicBoolean closeSnapshotOnRetire;
 		final ImpulseSnapshotView view;
 		final int[] domainCards;
 		final int maxDomainCard;
 		final ImpulseInterpreter.SnapshotBinding binding;
 
-		// Lock-free proc cache: pinned plans are exempt from LRU/FIFO eviction
+		// Lock-free pinned plan cache (exempt from LRU eviction)
 		final ConcurrentHashMap<PlanKey, BoundPlan> pinnedPlans = new ConcurrentHashMap<>();
-		final ConcurrentHashMap<PlanKey, BoundPlan> adHocPlans = new ConcurrentHashMap<>();
-		final ConcurrentLinkedQueue<PlanKey> adHocOrder = new ConcurrentLinkedQueue<>();
+		// Single-flight deduplication for concurrent cold compiles
+		final ConcurrentHashMap<PlanKey, CompletableFuture<BoundPlan>> inFlightCompiles = new ConcurrentHashMap<>();
+		// Virtual-thread-safe bounded access-order LRU cache for ad-hoc plans
+		final ReentrantLock adHocLock = new ReentrantLock();
+		final LinkedHashMap<PlanKey, BoundPlan> adHocLru = new LinkedHashMap<>(16, 0.75f, true);
 
 		// Refcount-driven epoch lifecycle (ReentrantLock+Condition avoids Java 21
 		// vthread carrier pinning)
@@ -99,11 +106,12 @@ public final class GraphContextImpl implements GraphContext {
 		final ReentrantLock drainLock = new ReentrantLock();
 		final Condition drainCondition = drainLock.newCondition();
 
-		ActiveEpoch(long generation, ImpulseGraphSnapshot snapshot, Arena ownedArena, boolean closeSnapshotOnRetire) {
+		ActiveEpoch(long generation, ImpulseGraphSnapshot snapshot, OffHeapArena ownedArena,
+				boolean closeSnapshotOnRetire) {
 			this.generation = generation;
 			this.snapshot = Objects.requireNonNull(snapshot, "snapshot must not be null");
 			this.ownedArena = ownedArena;
-			this.closeSnapshotOnRetire = new AtomicBoolean(closeSnapshotOnRetire);
+			this.closeSnapshotOnRetire = new AtomicBoolean(closeSnapshotOnRetire || ownedArena != null);
 			this.view = ImpulseSnapshotAdapter.from(snapshot);
 			this.domainCards = new int[view.domainCards.length];
 			int maxCard = 64;
@@ -115,6 +123,75 @@ public final class GraphContextImpl implements GraphContext {
 			}
 			this.maxDomainCard = maxCard;
 			this.binding = new ImpulseInterpreter.SnapshotBinding(domainCards, view);
+		}
+
+		BoundPlan getAdHoc(PlanKey key) {
+			adHocLock.lock();
+			try {
+				return adHocLru.get(key);
+			} finally {
+				adHocLock.unlock();
+			}
+		}
+
+		BoundPlan removeAdHoc(PlanKey key) {
+			adHocLock.lock();
+			try {
+				return adHocLru.remove(key);
+			} finally {
+				adHocLock.unlock();
+			}
+		}
+
+		void putAdHoc(PlanKey key, BoundPlan plan, int maxCapacity) {
+			if (maxCapacity <= 0) {
+				return;
+			}
+			adHocLock.lock();
+			try {
+				if (pinnedPlans.containsKey(key)) {
+					adHocLru.remove(key);
+					return;
+				}
+				adHocLru.put(key, plan);
+				while (adHocLru.size() > maxCapacity) {
+					Iterator<PlanKey> it = adHocLru.keySet().iterator();
+					if (!it.hasNext()) {
+						break;
+					}
+					it.next();
+					it.remove();
+				}
+			} finally {
+				adHocLock.unlock();
+			}
+		}
+
+		int adHocSize() {
+			adHocLock.lock();
+			try {
+				return adHocLru.size();
+			} finally {
+				adHocLock.unlock();
+			}
+		}
+
+		void clearAdHoc() {
+			adHocLock.lock();
+			try {
+				adHocLru.clear();
+			} finally {
+				adHocLock.unlock();
+			}
+		}
+
+		List<PlanKey> snapshotAdHocKeysOldestFirst() {
+			adHocLock.lock();
+			try {
+				return new ArrayList<>(adHocLru.keySet());
+			} finally {
+				adHocLock.unlock();
+			}
 		}
 
 		boolean tryPin() {
@@ -175,7 +252,9 @@ public final class GraphContextImpl implements GraphContext {
 			if (!resourcesClosed.compareAndSet(false, true)) {
 				return;
 			}
-			if (closeSnapshotOnRetire.get()) {
+			// Always close an internally allocated arena and its snapshot so
+			// open(Path) + swap(next, false) can never leak the owned OffHeapArena.
+			if (closeSnapshotOnRetire.get() || ownedArena != null) {
 				try {
 					snapshot.close();
 				} catch (Exception ignored) {
@@ -205,7 +284,7 @@ public final class GraphContextImpl implements GraphContext {
 	public static GraphContextImpl open(Path snapshotPath, GraphContextConfig config) {
 		Objects.requireNonNull(snapshotPath, "snapshotPath must not be null");
 		Objects.requireNonNull(config, "config must not be null");
-		Arena arena = Arena.ofShared();
+		OffHeapArena arena = OffHeapArena.ofShared();
 		try {
 			ImpulseGraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(snapshotPath, arena).graph();
 			return new GraphContextImpl(snap, arena, true, config);
@@ -225,8 +304,8 @@ public final class GraphContextImpl implements GraphContext {
 		return new GraphContextImpl(snapshot, null, ownsSnapshot, config);
 	}
 
-	private GraphContextImpl(ImpulseGraphSnapshot initialSnapshot, Arena ownedArena, boolean closeSnapshotOnRetire,
-			GraphContextConfig config) {
+	private GraphContextImpl(ImpulseGraphSnapshot initialSnapshot, OffHeapArena ownedArena,
+			boolean closeSnapshotOnRetire, GraphContextConfig config) {
 		this.config = config;
 		this.workspacePermits = new Semaphore(config.maxWorkspaces());
 		this.activeEpoch = new AtomicReference<>(
@@ -347,10 +426,10 @@ public final class GraphContextImpl implements GraphContext {
 			}
 			ActiveEpoch ep = activeEpoch.get();
 			ep.pinnedPlans.computeIfAbsent(key, k -> {
-				BoundPlan existing = ep.adHocPlans.remove(k);
+				BoundPlan existing = ep.removeAdHoc(k);
 				return existing != null ? existing : compilePlan(ep, k);
 			});
-			ep.adHocPlans.remove(key);
+			ep.removeAdHoc(key);
 		} finally {
 			swapLock.unlock();
 		}
@@ -364,14 +443,13 @@ public final class GraphContextImpl implements GraphContext {
 	@Override
 	public int cachedPlanCount() {
 		ActiveEpoch ep = activeEpoch.get();
-		return ep.pinnedPlans.size() + ep.adHocPlans.size();
+		return ep.pinnedPlans.size() + ep.adHocSize();
 	}
 
 	@Override
 	public void clearPlanCache() {
 		ActiveEpoch ep = activeEpoch.get();
-		ep.adHocPlans.clear();
-		ep.adHocOrder.clear();
+		ep.clearAdHoc();
 	}
 
 	@Override
@@ -380,7 +458,7 @@ public final class GraphContextImpl implements GraphContext {
 		if (closed.get()) {
 			throw new IllegalStateException("GraphContext is closed");
 		}
-		Arena nextArena = Arena.ofShared();
+		OffHeapArena nextArena = OffHeapArena.ofShared();
 		ImpulseGraphSnapshot nextSnap;
 		try {
 			nextSnap = BinarySnapshotLoader.loadSnapshot(nextSnapshotPath, nextArena).graph();
@@ -403,7 +481,7 @@ public final class GraphContextImpl implements GraphContext {
 		swapInternal(nextSnapshot, null, false, Boolean.valueOf(closePreviousOnDrain));
 	}
 
-	private static void closeCandidate(ImpulseGraphSnapshot snap, Arena arena, boolean closeSnap) {
+	private static void closeCandidate(ImpulseGraphSnapshot snap, OffHeapArena arena, boolean closeSnap) {
 		if (closeSnap && snap != null) {
 			try {
 				snap.close();
@@ -418,7 +496,7 @@ public final class GraphContextImpl implements GraphContext {
 		}
 	}
 
-	private void swapInternal(ImpulseGraphSnapshot nextSnapshot, Arena nextOwnedArena, boolean closeNewOnRetire,
+	private void swapInternal(ImpulseGraphSnapshot nextSnapshot, OffHeapArena nextOwnedArena, boolean closeNewOnRetire,
 			Boolean overrideClosePreviousOnDrain) throws InterruptedException {
 		swapLock.lock();
 		ActiveEpoch blue;
@@ -439,7 +517,7 @@ public final class GraphContextImpl implements GraphContext {
 				throw t;
 			}
 
-			if (overrideClosePreviousOnDrain != null) {
+			if (overrideClosePreviousOnDrain != null && blue.ownedArena == null) {
 				blue.closeSnapshotOnRetire.set(overrideClosePreviousOnDrain);
 			}
 			// Atomic cutover: all subsequent queries see greenEpoch
@@ -460,19 +538,21 @@ public final class GraphContextImpl implements GraphContext {
 			green.pinnedPlans.put(key, compilePlan(green, key));
 		}
 
-		// 2. Unpinned ad-hoc plans follow SwapPolicy
-		if (config.swapPolicy() == GraphContextConfig.SwapPolicy.LAZY_EVICT) {
+		// 2. Unpinned ad-hoc plans follow SwapPolicy and maxCachedPlans cap
+		int maxCap = config.maxCachedPlans();
+		if (config.swapPolicy() == GraphContextConfig.SwapPolicy.LAZY_EVICT || maxCap <= 0) {
 			return;
 		}
-		List<PlanKey> adHocKeys = new ArrayList<>(blue.adHocPlans.keySet());
-		for (PlanKey key : adHocKeys) {
+		List<PlanKey> adHocKeys = blue.snapshotAdHocKeysOldestFirst();
+		int startIdx = Math.max(0, adHocKeys.size() - maxCap);
+		for (int i = startIdx; i < adHocKeys.size(); i++) {
+			PlanKey key = adHocKeys.get(i);
 			if (green.pinnedPlans.containsKey(key)) {
 				continue;
 			}
 			try {
 				BoundPlan recompiled = compilePlan(green, key);
-				green.adHocPlans.put(key, recompiled);
-				green.adHocOrder.offer(key);
+				green.putAdHoc(key, recompiled, maxCap);
 			} catch (RuntimeException ex) {
 				if (config.swapPolicy() == GraphContextConfig.SwapPolicy.EAGER_ALL_STRICT) {
 					throw new IllegalStateException(
@@ -534,17 +614,8 @@ public final class GraphContextImpl implements GraphContext {
 				throw new IllegalArgumentException(
 						"Unsupported QueryWorkspace implementation: " + callerWorkspace.getClass().getName());
 			}
-			if (!qwi.tryAcquireUse()) {
-				throw new IllegalStateException(
-						"QueryWorkspace is already in use by another concurrent query execution");
-			}
+			ws = qwi.acquireFor(ep.maxDomainCard);
 			acquiredCallerWs = qwi;
-			try {
-				ws = qwi.unwrapFor(ep.maxDomainCard);
-			} catch (Throwable t) {
-				qwi.releaseUse();
-				throw t;
-			}
 		}
 
 		try {
@@ -586,31 +657,51 @@ public final class GraphContextImpl implements GraphContext {
 		if (hit != null) {
 			return hit;
 		}
-		hit = ep.adHocPlans.get(key);
-		if (hit != null) {
-			return hit;
+		int maxCap = config.maxCachedPlans();
+		if (maxCap > 0) {
+			hit = ep.getAdHoc(key);
+			if (hit != null) {
+				return hit;
+			}
 		}
-		if (config.maxCachedPlans() == 0) {
-			return compilePlan(ep, key);
+
+		// Single-flight cold compilation: concurrent identical misses share one compile
+		CompletableFuture<BoundPlan> created = new CompletableFuture<>();
+		CompletableFuture<BoundPlan> inFlight = ep.inFlightCompiles.putIfAbsent(key, created);
+		if (inFlight != null) {
+			return joinCompile(inFlight);
 		}
-		BoundPlan compiled = compilePlan(ep, key);
-		BoundPlan prev = ep.adHocPlans.putIfAbsent(key, compiled);
-		if (prev != null) {
-			return prev;
+		try {
+			BoundPlan doubleCheck = ep.pinnedPlans.get(key);
+			if (doubleCheck == null && maxCap > 0) {
+				doubleCheck = ep.getAdHoc(key);
+			}
+			BoundPlan compiled = (doubleCheck != null) ? doubleCheck : compilePlan(ep, key);
+			if (doubleCheck == null && maxCap > 0 && !ep.pinnedPlans.containsKey(key)) {
+				ep.putAdHoc(key, compiled, maxCap);
+			}
+			created.complete(compiled);
+			return compiled;
+		} catch (Throwable t) {
+			created.completeExceptionally(t);
+			throw t;
+		} finally {
+			ep.inFlightCompiles.remove(key, created);
 		}
-		ep.adHocOrder.offer(key);
-		trimAdHocCache(ep);
-		return compiled;
 	}
 
-	private void trimAdHocCache(ActiveEpoch ep) {
-		int cap = config.maxCachedPlans();
-		while (ep.adHocPlans.size() > cap) {
-			PlanKey oldest = ep.adHocOrder.poll();
-			if (oldest == null) {
-				break;
+	private static BoundPlan joinCompile(CompletableFuture<BoundPlan> future) {
+		try {
+			return future.join();
+		} catch (CompletionException ce) {
+			Throwable cause = ce.getCause();
+			if (cause instanceof RuntimeException re) {
+				throw re;
 			}
-			ep.adHocPlans.remove(oldest);
+			if (cause instanceof Error err) {
+				throw err;
+			}
+			throw ce;
 		}
 	}
 
@@ -639,30 +730,125 @@ public final class GraphContextImpl implements GraphContext {
 		if (paramTypes == null || paramTypes.isEmpty()) {
 			return Map.of();
 		}
-		Map<String, String> filtered = new java.util.LinkedHashMap<>();
+		Map<String, String> filtered = new LinkedHashMap<>();
 		for (Map.Entry<String, String> e : paramTypes.entrySet()) {
 			String pname = QueryParams.normalizeName(e.getKey());
-			if (containsParamReference(source, pname) || (language == QueryLanguage.IMPLOG && "$seed".equals(pname))) {
+			if (containsParamReference(language, source, pname)
+					|| (language == QueryLanguage.IMPLOG && "$seed".equals(pname))) {
 				filtered.put(pname, e.getValue());
 			}
 		}
 		return filtered.isEmpty() ? Map.of() : filtered;
 	}
 
-	private static boolean containsParamReference(String source, String pname) {
-		int idx = 0;
+	/**
+	 * Comment- and string-literal-aware scan for parameter references
+	 * ({@code $name}) so text inside quoted literals, backticked identifiers, or
+	 * language comments does not pollute the plan cache key.
+	 */
+	static boolean containsParamReference(QueryLanguage language, String source, String pname) {
 		int pLen = pname.length();
 		int sLen = source.length();
-		while ((idx = source.indexOf(pname, idx)) >= 0) {
-			int end = idx + pLen;
-			boolean boundaryAfter = (end == sLen)
-					|| !(Character.isLetterOrDigit(source.charAt(end)) || source.charAt(end) == '_');
-			if (boundaryAfter) {
-				return true;
+		if (pLen == 0 || sLen < pLen) {
+			return false;
+		}
+		int i = 0;
+		while (i < sLen) {
+			char c = source.charAt(i);
+			// Double-quoted string literal across all 4 query languages
+			if (c == '"') {
+				i = skipQuoted(source, i, '"');
+				continue;
 			}
-			idx = end;
+			// Single-quoted string literal in Cypher, ImpK, ImpLog (ImpScheme uses ' as
+			// quote syntax)
+			if (c == '\'' && language != QueryLanguage.IMPSCHEME) {
+				i = skipQuoted(source, i, '\'');
+				continue;
+			}
+			// Backtick-quoted identifier in Cypher
+			if (c == '`' && language == QueryLanguage.IMP_CYPHER) {
+				i++;
+				while (i < sLen) {
+					if (source.charAt(i) == '`') {
+						if (i + 1 < sLen && source.charAt(i + 1) == '`') {
+							i += 2;
+							continue;
+						}
+						i++;
+						break;
+					}
+					i++;
+				}
+				continue;
+			}
+			// Language-specific comments
+			if (language == QueryLanguage.IMPSCHEME && c == ';') {
+				i = skipToEol(source, i);
+				continue;
+			}
+			if (language != QueryLanguage.IMPSCHEME && c == '/' && i + 1 < sLen) {
+				char next = source.charAt(i + 1);
+				if (next == '/') {
+					i = skipToEol(source, i + 2);
+					continue;
+				}
+				if (next == '*') {
+					int end = source.indexOf("*/", i + 2);
+					i = (end >= 0) ? end + 2 : sLen;
+					continue;
+				}
+			}
+			if ((language == QueryLanguage.IMPK || language == QueryLanguage.IMPLOG) && c == '#') {
+				i = skipToEol(source, i + 1);
+				continue;
+			}
+			if (language == QueryLanguage.IMPLOG && c == '%') {
+				i = skipToEol(source, i + 1);
+				continue;
+			}
+
+			if (c == pname.charAt(0) && source.regionMatches(i, pname, 0, pLen)) {
+				boolean boundaryBefore = (i == 0) || !isIdentChar(source.charAt(i - 1));
+				int end = i + pLen;
+				boolean boundaryAfter = (end == sLen) || !isIdentChar(source.charAt(end));
+				if (boundaryBefore && boundaryAfter) {
+					return true;
+				}
+			}
+			i++;
 		}
 		return false;
+	}
+
+	private static boolean isIdentChar(char c) {
+		return Character.isLetterOrDigit(c) || c == '_' || c == '$';
+	}
+
+	private static int skipToEol(String s, int i) {
+		int nl = s.indexOf('\n', i);
+		return nl >= 0 ? nl + 1 : s.length();
+	}
+
+	private static int skipQuoted(String s, int start, char quote) {
+		int n = s.length();
+		int i = start + 1;
+		while (i < n) {
+			char ch = s.charAt(i);
+			if (ch == '\\') {
+				i += 2;
+				continue;
+			}
+			if (ch == quote) {
+				if (quote == '\'' && i + 1 < n && s.charAt(i + 1) == '\'') {
+					i += 2;
+					continue;
+				}
+				return i + 1;
+			}
+			i++;
+		}
+		return n;
 	}
 
 	private ImpulseWorkspace borrowWorkspace(int requiredMaxDomainCard) {

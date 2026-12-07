@@ -269,21 +269,6 @@ public final class ScalarSimdBackend implements SimdBackend {
 
 	@Override
 	public int b2fExtractWords(long[] valid, long[] data, int n, int[] outIds) {
-		int vwords = (n + 63) >>> 6;
-		int cnt = 0;
-		for (int w = 0; w < vwords; w++) {
-			long m = ((valid != null) ? valid[w] : -1L) & data[w];
-			int base = w << 6;
-			int rem = n - base;
-			if (rem < 64) {
-				m &= (1L << rem) - 1L;
-			}
-			while (m != 0L) {
-				int tz = Long.numberOfTrailingZeros(m);
-				outIds[cnt++] = base + tz;
-				m &= (m - 1L);
-			}
-		}
-		return cnt;
+		return SimdBitOps.b2fExtractWords(valid, data, n, outIds);
 	}
 }

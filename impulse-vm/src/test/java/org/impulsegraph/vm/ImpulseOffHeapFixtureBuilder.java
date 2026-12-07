@@ -1,8 +1,7 @@
 package org.impulsegraph.vm;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.util.Map;
 
 /**
@@ -11,13 +10,13 @@ import java.util.Map;
  *
  * <p>
  * Packs in-memory test CSR arrays (and optionally CSC arrays when
- * {@code buildCsc} is explicitly requested) into off-heap
- * {@link MemorySegment}s so production VM opcodes maintain a single zero-copy
- * off-heap execution path with zero topology synthesis.
+ * {@code buildCsc} is explicitly requested) into off-heap {@link OffHeapSlice}s
+ * so production VM opcodes maintain a single zero-copy off-heap execution path
+ * with zero topology synthesis.
  */
 public final class ImpulseOffHeapFixtureBuilder {
 
-	private static final Arena SHARED_TEST_ARENA = Arena.ofAuto();
+	private static final OffHeapArena SHARED_TEST_ARENA = OffHeapArena.ofAuto();
 
 	private ImpulseOffHeapFixtureBuilder() {
 	}
@@ -29,9 +28,9 @@ public final class ImpulseOffHeapFixtureBuilder {
 				hasCoo, hasDense, buildCscSegments);
 	}
 
-	public static ImpulseSnapshotView.RelView buildRel(Arena arena, int relId, int srcDom, int tgtDom, int tgtDomCard,
-			int[] rowOff, long[] colTgt, Map<Integer, ImpulseVector> edgeAttrs, boolean hasCsr, boolean hasCsc,
-			boolean hasCoo, boolean hasDense, boolean buildCscSegments) {
+	public static ImpulseSnapshotView.RelView buildRel(OffHeapArena arena, int relId, int srcDom, int tgtDom,
+			int tgtDomCard, int[] rowOff, long[] colTgt, Map<Integer, ImpulseVector> edgeAttrs, boolean hasCsr,
+			boolean hasCsc, boolean hasCoo, boolean hasDense, boolean buildCscSegments) {
 		return buildRel(arena, relId, srcDom, tgtDom, tgtDomCard, rowOff, colTgt, null, null, null, (byte) 0, edgeAttrs,
 				hasCsr, hasCsc, hasCoo, hasDense, buildCscSegments);
 	}
@@ -44,25 +43,25 @@ public final class ImpulseOffHeapFixtureBuilder {
 				cooEdgeIds, cooOrder, edgeAttrs, hasCsr, hasCsc, hasCoo, hasDense, buildCscSegments);
 	}
 
-	public static ImpulseSnapshotView.RelView buildRel(Arena arena, int relId, int srcDom, int tgtDom, int tgtDomCard,
-			int[] rowOff, long[] colTgt, int[] cooSrcs, long[] cooTgts, long[] cooEdgeIds, byte cooOrder,
-			Map<Integer, ImpulseVector> edgeAttrs, boolean hasCsr, boolean hasCsc, boolean hasCoo, boolean hasDense,
-			boolean buildCscSegments) {
+	public static ImpulseSnapshotView.RelView buildRel(OffHeapArena arena, int relId, int srcDom, int tgtDom,
+			int tgtDomCard, int[] rowOff, long[] colTgt, int[] cooSrcs, long[] cooTgts, long[] cooEdgeIds,
+			byte cooOrder, Map<Integer, ImpulseVector> edgeAttrs, boolean hasCsr, boolean hasCsc, boolean hasCoo,
+			boolean hasDense, boolean buildCscSegments) {
 		int nSrc = rowOff != null && rowOff.length > 0 ? rowOff.length - 1 : 0;
 		int nEdges = colTgt != null ? colTgt.length : 0;
 
-		MemorySegment csrOffSeg = arena.allocate((long) (nSrc + 1) * 4L, 8);
+		OffHeapSlice csrOffSeg = arena.allocate((long) (nSrc + 1) * 4L, 8L);
 		for (int i = 0; i <= nSrc; i++) {
-			csrOffSeg.set(ValueLayout.JAVA_INT_UNALIGNED, (long) i * 4L, rowOff[i]);
+			csrOffSeg.setIntAtIndexLE(i, rowOff[i]);
 		}
-		MemorySegment csrColSeg = arena.allocate(Math.max(4L, (long) nEdges * 4L), 8);
+		OffHeapSlice csrColSeg = arena.allocate(Math.max(4L, (long) nEdges * 4L), 8L);
 		for (int e = 0; e < nEdges; e++) {
-			csrColSeg.set(ValueLayout.JAVA_INT_UNALIGNED, (long) e * 4L, (int) colTgt[e]);
+			csrColSeg.setIntAtIndexLE(e, (int) colTgt[e]);
 		}
 
-		MemorySegment cscOffSeg = null;
-		MemorySegment cscSrcSeg = null;
-		MemorySegment cscEidSeg = null;
+		OffHeapSlice cscOffSeg = null;
+		OffHeapSlice cscSrcSeg = null;
+		OffHeapSlice cscEidSeg = null;
 		int cscNodeCount = 0;
 		if (buildCscSegments) {
 			int nTgt = Math.max(0, tgtDomCard);
@@ -94,34 +93,34 @@ public final class ImpulseOffHeapFixtureBuilder {
 					}
 				}
 			}
-			cscOffSeg = arena.allocate((long) (nTgt + 1) * 4L, 8);
+			cscOffSeg = arena.allocate((long) (nTgt + 1) * 4L, 8L);
 			for (int i = 0; i <= nTgt; i++) {
-				cscOffSeg.set(ValueLayout.JAVA_INT_UNALIGNED, (long) i * 4L, deg[i]);
+				cscOffSeg.setIntAtIndexLE(i, deg[i]);
 			}
-			cscSrcSeg = arena.allocate(Math.max(4L, (long) nEdges * 4L), 8);
-			cscEidSeg = arena.allocate(Math.max(4L, (long) nEdges * 4L), 8);
+			cscSrcSeg = arena.allocate(Math.max(4L, (long) nEdges * 4L), 8L);
+			cscEidSeg = arena.allocate(Math.max(4L, (long) nEdges * 4L), 8L);
 			for (int e = 0; e < nEdges; e++) {
-				cscSrcSeg.set(ValueLayout.JAVA_INT_UNALIGNED, (long) e * 4L, srcs[e]);
-				cscEidSeg.set(ValueLayout.JAVA_INT_UNALIGNED, (long) e * 4L, eids[e]);
+				cscSrcSeg.setIntAtIndexLE(e, srcs[e]);
+				cscEidSeg.setIntAtIndexLE(e, eids[e]);
 			}
 		}
 
-		MemorySegment cooSrcSeg = null;
-		MemorySegment cooTgtSeg = null;
-		MemorySegment cooEidSeg = null;
+		OffHeapSlice cooSrcSeg = null;
+		OffHeapSlice cooTgtSeg = null;
+		OffHeapSlice cooEidSeg = null;
 		int cooCount = 0;
 		if (hasCoo && cooSrcs != null && cooTgts != null) {
 			cooCount = Math.min(cooSrcs.length, cooTgts.length);
-			cooSrcSeg = arena.allocate(Math.max(4L, (long) cooCount * 4L), 8);
-			cooTgtSeg = arena.allocate(Math.max(4L, (long) cooCount * 4L), 8);
+			cooSrcSeg = arena.allocate(Math.max(4L, (long) cooCount * 4L), 8L);
+			cooTgtSeg = arena.allocate(Math.max(4L, (long) cooCount * 4L), 8L);
 			for (int i = 0; i < cooCount; i++) {
-				cooSrcSeg.set(ValueLayout.JAVA_INT_UNALIGNED, (long) i * 4L, cooSrcs[i]);
-				cooTgtSeg.set(ValueLayout.JAVA_INT_UNALIGNED, (long) i * 4L, (int) cooTgts[i]);
+				cooSrcSeg.setIntAtIndexLE(i, cooSrcs[i]);
+				cooTgtSeg.setIntAtIndexLE(i, (int) cooTgts[i]);
 			}
 			if (cooEdgeIds != null && cooEdgeIds.length >= cooCount) {
-				cooEidSeg = arena.allocate(Math.max(4L, (long) cooCount * 4L), 8);
+				cooEidSeg = arena.allocate(Math.max(4L, (long) cooCount * 4L), 8L);
 				for (int i = 0; i < cooCount; i++) {
-					cooEidSeg.set(ValueLayout.JAVA_INT_UNALIGNED, (long) i * 4L, (int) cooEdgeIds[i]);
+					cooEidSeg.setIntAtIndexLE(i, (int) cooEdgeIds[i]);
 				}
 			}
 		}

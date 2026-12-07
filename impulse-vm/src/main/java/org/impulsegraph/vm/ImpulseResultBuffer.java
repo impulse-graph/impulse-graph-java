@@ -85,36 +85,122 @@ public final class ImpulseResultBuffer {
 		if (v.validBits != null) {
 			int copyW = Math.min(words, v.validBits.length);
 			vb = resultArena.allocLong(copyW);
-			System.arraycopy(v.validBits, 0, vb, 0, copyW);
+			if (copyW > 0) {
+				System.arraycopy(v.validBits, 0, vb, 0, copyW);
+			}
 		}
 		return switch (v.elemTag) {
 			case ImpulseVector.TAG_F64 -> {
 				double[] d = resultArena.allocDouble(len);
-				System.arraycopy(v.f64Data, 0, d, 0, len);
+				if (len > 0 && v.f64Data != null) {
+					System.arraycopy(v.f64Data, 0, d, 0, len);
+				}
 				yield resultArena.allocF64(d, len, vb);
 			}
 			case ImpulseVector.TAG_I64 -> {
 				long[] d = resultArena.allocLong(len);
-				System.arraycopy(v.i64Data, 0, d, 0, len);
+				if (len > 0 && v.i64Data != null) {
+					System.arraycopy(v.i64Data, 0, d, 0, len);
+				}
 				yield resultArena.allocI64(d, len, vb);
 			}
 			case ImpulseVector.TAG_U64 -> {
 				long[] d = resultArena.allocLong(len);
-				System.arraycopy(v.i64Data, 0, d, 0, len);
+				if (len > 0 && v.i64Data != null) {
+					System.arraycopy(v.i64Data, 0, d, 0, len);
+				}
 				yield resultArena.allocU64(d, len, vb);
 			}
 			case ImpulseVector.TAG_BOOL_3VL -> {
-				int copyW = Math.min(words, v.boolDataBits.length);
-				long[] b = resultArena.allocLong(copyW);
-				System.arraycopy(v.boolDataBits, 0, b, 0, copyW);
+				int copyW = (v.boolDataBits != null) ? Math.min(words, v.boolDataBits.length) : 0;
+				long[] b = resultArena.allocLongZeroed(Math.max(words, copyW));
+				if (copyW > 0) {
+					System.arraycopy(v.boolDataBits, 0, b, 0, copyW);
+				}
 				yield resultArena.allocBool3vl(len, vb, b);
 			}
 			case ImpulseVector.TAG_STR -> {
 				String[] s = resultArena.allocString(len);
-				System.arraycopy(v.strData, 0, s, 0, len);
+				if (len > 0 && v.strData != null) {
+					System.arraycopy(v.strData, 0, s, 0, len);
+				}
 				yield resultArena.allocStr(s, len);
 			}
-			default -> v;
+			case ImpulseVector.TAG_EMB -> {
+				int dim = v.embDim;
+				double[][] rows = resultArena.allocDouble2DZeroed(len);
+				if (len > 0 && v.embData != null) {
+					for (int i = 0; i < len; i++) {
+						double[] srcRow = v.embData[i];
+						if (srcRow != null) {
+							double[] dstRow = resultArena.allocDouble(Math.max(dim, srcRow.length));
+							System.arraycopy(srcRow, 0, dstRow, 0, srcRow.length);
+							rows[i] = dstRow;
+						}
+					}
+				}
+				yield resultArena.allocEmb(dim, rows, len);
+			}
+			case ImpulseVector.TAG_LANE_STATE -> {
+				ImpulseVector out = resultArena.allocVec();
+				out.elemTag = ImpulseVector.TAG_LANE_STATE;
+				out.length = len;
+				out.lsDom = v.lsDom;
+				out.lsK = v.lsK;
+				int total = Math.multiplyExact(len, Math.max(0, v.lsK));
+				if (v.lsValsFlat != null) {
+					out.lsValsFlat = resultArena.allocDouble(total);
+					if (total > 0) {
+						System.arraycopy(v.lsValsFlat, 0, out.lsValsFlat, 0, total);
+					}
+				}
+				if (v.lsValidFlat != null) {
+					out.lsValidFlat = resultArena.allocByte(total);
+					if (total > 0) {
+						System.arraycopy(v.lsValidFlat, 0, out.lsValidFlat, 0, total);
+					}
+				}
+				if (v.lsWitnessFlat != null) {
+					out.lsWitnessFlat = resultArena.allocLong(total);
+					if (total > 0) {
+						System.arraycopy(v.lsWitnessFlat, 0, out.lsWitnessFlat, 0, total);
+					}
+				}
+				if (v.lsWitnessValidFlat != null) {
+					out.lsWitnessValidFlat = resultArena.allocByte(total);
+					if (total > 0) {
+						System.arraycopy(v.lsWitnessValidFlat, 0, out.lsWitnessValidFlat, 0, total);
+					}
+				}
+				if (v.lsVals != null && out.lsValsFlat == null) {
+					out.lsValsFlat = resultArena.allocDouble(total);
+					out.lsValidFlat = resultArena.allocByteZeroed(total);
+					for (int u = 0; u < len; u++) {
+						for (int l = 0; l < v.lsK; l++) {
+							int p = u * v.lsK + l;
+							out.lsValsFlat[p] = v.lsVals[u][l];
+							if (v.lsValid == null || v.lsValid[u][l]) {
+								out.lsValidFlat[p] = 1;
+							}
+						}
+					}
+				}
+				if (v.lsWitness != null && out.lsWitnessFlat == null) {
+					out.lsWitnessFlat = resultArena.allocLong(total);
+					out.lsWitnessValidFlat = resultArena.allocByteZeroed(total);
+					for (int u = 0; u < len; u++) {
+						for (int l = 0; l < v.lsK; l++) {
+							int p = u * v.lsK + l;
+							out.lsWitnessFlat[p] = v.lsWitness[u][l];
+							if (v.lsWitnessValid == null || v.lsWitnessValid[u][l]) {
+								out.lsWitnessValidFlat[p] = 1;
+							}
+						}
+					}
+				}
+				yield out;
+			}
+			default -> throw new IllegalStateException("Unsupported vector elemTag in ResultBuffer: " + v.elemTag);
 		};
 	}
 }

@@ -3,7 +3,7 @@ package org.impulsegraph.storage.csr;
 import com.code_intelligence.jazzer.api.FuzzedDataProvider;
 import com.code_intelligence.jazzer.junit.FuzzTest;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 
 /**
  * Jazzer coverage-guided fuzz target for {@link BinarySnapshotLoader}. Ensures
@@ -16,7 +16,7 @@ class ImpsSnapshotReaderFuzzTest {
 	@FuzzTest(maxDuration = "5s")
 	void fuzzLoadSnapshot(FuzzedDataProvider data) {
 		byte[] raw = data.consumeRemainingAsBytes();
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			BinarySnapshotLoader.loadSnapshot(raw, arena, true);
 		} catch (IllegalArgumentException | IllegalStateException expected) {
 			// Expected rejection of malformed .imps snapshots

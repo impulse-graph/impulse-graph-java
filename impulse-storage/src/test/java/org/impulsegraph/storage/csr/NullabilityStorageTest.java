@@ -2,10 +2,9 @@ package org.impulsegraph.storage.csr;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -23,21 +22,21 @@ class NullabilityStorageTest {
 			return specFile;
 		}
 		Files.createDirectories(specFile.getParent());
-		try (Arena buildArena = Arena.ofConfined()) {
-			MemorySegment voltageData = buildArena.allocate(5000L * Float.BYTES);
+		try (OffHeapArena buildArena = OffHeapArena.ofConfined()) {
+			OffHeapSlice voltageData = buildArena.allocate(5000L * Float.BYTES);
 			for (int i = 0; i < 5000; i++) {
-				voltageData.setAtIndex(ValueLayout.JAVA_FLOAT_UNALIGNED, i, 1.0f);
+				voltageData.setFloatAtIndexLE(i, 1.0f);
 			}
-			MemorySegment validityBitmap = buildArena.allocate(768L);
-			validityBitmap.set(ValueLayout.JAVA_LONG_UNALIGNED, 0, 0xFFFFFFFFFFFFFFFFL);
+			OffHeapSlice validityBitmap = buildArena.allocate(768L);
+			validityBitmap.setLongLE(0, 0xFFFFFFFFFFFFFFFFL);
 
-			MemorySegment rowOffsets = buildArena.allocate(1355L * Integer.BYTES);
+			OffHeapSlice rowOffsets = buildArena.allocate(1355L * Integer.BYTES);
 			for (int i = 1; i <= 1354; i++) {
-				rowOffsets.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, i, 5000);
+				rowOffsets.setIntAtIndexLE(i, 5000);
 			}
-			MemorySegment colIndices = buildArena.allocate(5000L * Integer.BYTES);
+			OffHeapSlice colIndices = buildArena.allocate(5000L * Integer.BYTES);
 			RelationSnapshot busRel = new RelationSnapshot(buildArena, 1354, 5000, rowOffsets, colIndices,
-					MemorySegment.NULL, MemorySegment.NULL, List.of(voltageData), List.of(validityBitmap), (byte) 4,
+					OffHeapSlice.NULL, OffHeapSlice.NULL, List.of(voltageData), List.of(validityBitmap), (byte) 4,
 					(byte) 4);
 			busRel.setAttributeNames(List.of("voltage"));
 			busRel.setAttributeTypeCodes(List.of((byte) 0x86));
@@ -57,26 +56,26 @@ class NullabilityStorageTest {
 		Path specDir = ensureTc37NullableSnapshot();
 
 		byte[] snapshotBytes = Files.readAllBytes(specDir);
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotBytes, arena, false);
 			GraphSnapshot graph = (GraphSnapshot) loaded.graph();
 			RelationSnapshot rel = graph.getRelationSnapshot("Bus");
 
 			assertNotNull(rel, "Relation 'Bus' should exist");
-			List<MemorySegment> validitySegments = rel.getValiditySegments();
+			List<OffHeapSlice> validitySegments = rel.getValiditySegments();
 
 			assertNotNull(validitySegments, "Validity segments should not be null");
 			assertFalse(validitySegments.isEmpty(), "Should have at least one validity segment");
 
-			MemorySegment validity = validitySegments.get(0);
+			OffHeapSlice validity = validitySegments.get(0);
 
 			// We set the first 64 nodes to valid (0xFFFFFFFFFFFFFFFF)
-			long first64 = validity.get(ValueLayout.JAVA_LONG_UNALIGNED, 0);
+			long first64 = validity.getLongLE(0);
 			assertEquals(0xFFFFFFFFFFFFFFFFL, first64, "First 64 bits should be valid (1)");
 
 			// Node 100 should be null (0)
 			// Bit 100 is in the second long (bytes 8..15)
-			long next64 = validity.get(ValueLayout.JAVA_LONG_UNALIGNED, 8);
+			long next64 = validity.getLongLE(8);
 			assertEquals(0L, next64, "Remaining nodes should be null (0)");
 		}
 	}
@@ -84,9 +83,9 @@ class NullabilityStorageTest {
 	@Test
 	void testZeroEdgeV09RelationWithNullableAttribute() throws Exception {
 		byte[] bytes;
-		try (Arena buildArena = Arena.ofConfined()) {
-			RelationSnapshot rel = new RelationSnapshot(buildArena, 15, 0, MemorySegment.NULL, MemorySegment.NULL,
-					MemorySegment.NULL, MemorySegment.NULL, List.of(MemorySegment.NULL), List.of(MemorySegment.NULL),
+		try (OffHeapArena buildArena = OffHeapArena.ofConfined()) {
+			RelationSnapshot rel = new RelationSnapshot(buildArena, 15, 0, OffHeapSlice.NULL, OffHeapSlice.NULL,
+					OffHeapSlice.NULL, OffHeapSlice.NULL, List.of(OffHeapSlice.NULL), List.of(OffHeapSlice.NULL),
 					(byte) 4, (byte) 4);
 			rel.setAttributeNames(List.of("edge_attr"));
 			rel.setAttributeTypeCodes(List.of((byte) 0x82));
@@ -98,7 +97,7 @@ class NullabilityStorageTest {
 							(short) 9, graph, Map.of(), Map.of(), Map.of(), Map.of()));
 		}
 
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(bytes, arena, false);
 			GraphSnapshot loadedGraph = (GraphSnapshot) loaded.graph();
 			RelationSnapshot loadedRel = loadedGraph.getRelationSnapshot("R_D1_D1_1");

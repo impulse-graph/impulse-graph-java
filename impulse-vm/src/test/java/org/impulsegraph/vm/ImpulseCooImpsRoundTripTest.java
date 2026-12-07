@@ -9,10 +9,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-import java.nio.ByteOrder;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -45,30 +43,30 @@ class ImpulseCooImpsRoundTripTest {
 	@Test
 	@DisplayName("Java writes v0.11 .imps with COO-only + mixed uint16/uint32 domain widths and executes COO walks + morsels")
 	void testJavaWriteAndExecuteV11CooOnly(@TempDir Path tempDir) throws Exception {
-		try (Arena arena = Arena.ofShared()) {
-			MemorySegment cooSrc = arena.allocate(5L * 2L, 8);
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
+			OffHeapSlice cooSrc = arena.allocate(5L * 2L, 8L);
 			short[] srcs = {2, 0, 1, 0, 2};
 			for (int i = 0; i < 5; i++) {
-				cooSrc.set(ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), i * 2L, srcs[i]);
+				cooSrc.setShortAtIndexLE(i, srcs[i]);
 			}
-			MemorySegment cooTgt = arena.allocate(5L * 4L, 8);
+			OffHeapSlice cooTgt = arena.allocate(5L * 4L, 8L);
 			int[] tgts = {7, 3, 7, 5, 3};
 			for (int i = 0; i < 5; i++) {
-				cooTgt.set(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), i * 4L, tgts[i]);
+				cooTgt.setIntAtIndexLE(i, tgts[i]);
 			}
-			MemorySegment cooEids = arena.allocate(5L * 4L, 8);
+			OffHeapSlice cooEids = arena.allocate(5L * 4L, 8L);
 			int[] eids = {4, 1, 0, 3, 2};
 			for (int i = 0; i < 5; i++) {
-				cooEids.set(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), i * 4L, eids[i]);
+				cooEids.setIntAtIndexLE(i, eids[i]);
 			}
-			MemorySegment weights = arena.allocate(5L * 8L, 8);
+			OffHeapSlice weights = arena.allocate(5L * 8L, 8L);
 			double[] wArr = {1.5, 2.5, 3.0, 4.0, 10.0};
 			for (int i = 0; i < 5; i++) {
-				weights.set(ValueLayout.JAVA_DOUBLE_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), i * 8L, wArr[i]);
+				weights.setDoubleAtIndexLE(i, wArr[i]);
 			}
 
-			RelationSnapshot rel = new RelationSnapshot(arena, 6, 5, MemorySegment.NULL, MemorySegment.NULL,
-					MemorySegment.NULL, MemorySegment.NULL, List.of(weights), List.of(), (byte) 2, (byte) 4, (byte) 4);
+			RelationSnapshot rel = new RelationSnapshot(arena, 6, 5, OffHeapSlice.NULL, OffHeapSlice.NULL,
+					OffHeapSlice.NULL, OffHeapSlice.NULL, List.of(weights), List.of(), (byte) 2, (byte) 4, (byte) 4);
 			rel.setCooSegments(cooSrc, cooTgt, cooEids, ImpulseLayoutsV0_11.COO_ORDER_UNSORTED);
 			rel.setAttributeNames(List.of("weight"));
 			rel.setAttributeTypeCodes(List.of((byte) 10)); // FLOAT64
@@ -135,7 +133,7 @@ class ImpulseCooImpsRoundTripTest {
 		if (!Files.exists(cppFile)) {
 			return;
 		}
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(cppFile, arena);
 			assertEquals((short) 11, loaded.version());
 			assertEquals((byte) 2, loaded.domainsById().get(0).denseIdWidth());

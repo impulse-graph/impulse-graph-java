@@ -12,7 +12,7 @@ import org.impulsegraph.compiler.ast.ScmWalk;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
@@ -34,7 +34,7 @@ class VirtualThreadPoolAndMetricsTest {
 		exporter.setOffHeapMemoryBytes(1_234_567L);
 		DefaultImpulseQueryEvaluator.clearCache();
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			RelationSnapshot rel = new MockRelationSnapshot(arena, 3, 3L, new int[]{0, 2, 3, 3}, new int[]{1, 2, 2});
 			ImpulseGraphSnapshot snap = new MockImpulseGraphSnapshot(Map.of("testRel", rel)).withSlot(0, rel);
 			ImpScmNode ast = new ScmProgram(

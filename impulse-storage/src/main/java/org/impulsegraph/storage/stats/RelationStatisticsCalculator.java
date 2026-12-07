@@ -1,14 +1,13 @@
 package org.impulsegraph.storage.stats;
 
+import org.impulsegraph.api.RelationSnapshot;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
 import org.impulsegraph.api.bitset.OffHeapBitSet;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.api.stats.RelationStatistics;
 import org.impulsegraph.api.stats.RelationStatistics.Multiplicity;
-import org.impulsegraph.api.RelationSnapshot;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 
 /**
@@ -20,10 +19,10 @@ public class RelationStatisticsCalculator {
 	public static final double DEFAULT_SUPERNODE_ZSCORE_THRESHOLD = 3.0;
 
 	public static RelationStatistics calculate(RelationSnapshot snapshot) {
-		return calculate(snapshot, Arena.ofAuto(), DEFAULT_SUPERNODE_ZSCORE_THRESHOLD);
+		return calculate(snapshot, null, DEFAULT_SUPERNODE_ZSCORE_THRESHOLD);
 	}
 
-	public static RelationStatistics calculate(RelationSnapshot snapshot, Arena arena,
+	public static RelationStatistics calculate(RelationSnapshot snapshot, OffHeapArena arena,
 			double supernodeZScoreThreshold) {
 		if (snapshot == null)
 			return null;
@@ -32,24 +31,32 @@ public class RelationStatisticsCalculator {
 		int edgeCount = (int) snapshot.getEdgeCount();
 
 		if (nodeCount == 0) {
-			ImpulseBitSet emptyBitSet = new OffHeapBitSet(arena, 0);
+			ImpulseBitSet emptyBitSet = (arena != null) ? new OffHeapBitSet(arena, 0) : OffHeapBitSet.heapBacked(0);
 			return new RelationStatistics(0, 0, 0, 0, 0.0, 0.0, 0, 0, 0, 0.0, emptyBitSet, Multiplicity.MANY_TO_MANY, 0,
 					0.0, true, true, true);
 		}
 
-		MemorySegment rowOffsets = snapshot.getRowOffsetsSegment();
+		int targetNodeCount;
+		if (snapshot instanceof org.impulsegraph.storage.csr.RelationSnapshot csrRel) {
+			targetNodeCount = csrRel.getTargetNodeCount();
+		} else {
+			int cscCnt = snapshot.getCscNodeCount();
+			targetNodeCount = cscCnt > 0 ? cscCnt : nodeCount;
+		}
+
+		OffHeapSlice rowOffsets = snapshot.getRowOffsetsSegment();
 		int[] outDegrees = new int[nodeCount];
-		int[] inDegrees = new int[nodeCount];
+		int[] inDegrees = new int[Math.max(0, targetNodeCount)];
 
 		int uniqueSourceNodes = 0;
 		int maxOutDegree = 0;
 
-		if (rowOffsets != null && !rowOffsets.equals(MemorySegment.NULL)
-				&& rowOffsets.byteSize() >= (nodeCount + 1) * 4L) {
-			int currentOffset = rowOffsets.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, 0);
+		int offW = (snapshot.getEdgeIndexWidth() == 8) ? 8 : 4;
+		if (rowOffsets != null && !rowOffsets.isNull() && rowOffsets.byteSize() >= ((long) nodeCount + 1L) * offW) {
+			long currentOffset = snapshot.readEdgeIndex(rowOffsets, 0L);
 			for (int i = 0; i < nodeCount; i++) {
-				int nextOffset = rowOffsets.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, i + 1);
-				int deg = nextOffset - currentOffset;
+				long nextOffset = snapshot.readEdgeIndex(rowOffsets, i + 1L);
+				int deg = (int) Math.max(0L, nextOffset - currentOffset);
 				outDegrees[i] = deg;
 				if (deg > 0) {
 					uniqueSourceNodes++;
@@ -59,16 +66,36 @@ public class RelationStatisticsCalculator {
 				}
 				currentOffset = nextOffset;
 			}
+		} else if (snapshot.isFlatForward()) {
+			for (int i = 0; i < nodeCount; i++) {
+				int deg = snapshot.getDegree(i);
+				outDegrees[i] = deg;
+				if (deg > 0) {
+					uniqueSourceNodes++;
+				}
+				if (deg > maxOutDegree) {
+					maxOutDegree = deg;
+				}
+			}
 		}
 
-		// Compute In-Degrees from column targets
-		MemorySegment colTargets = snapshot.getColumnTargetsSegment();
+		// Compute In-Degrees from column targets using target domain cardinality and
+		// strict little-endian width-aware decoding.
+		OffHeapSlice colTargets = snapshot.getColumnTargetsSegment();
 		int maxInDegree = 0;
-		if (colTargets != null && !colTargets.equals(MemorySegment.NULL) && edgeCount > 0) {
-			long totalTargets = Math.min(edgeCount, colTargets.byteSize() / 4L);
-			for (long e = 0; e < totalTargets; e++) {
-				int tgt = colTargets.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, e);
-				if (tgt >= 0 && tgt < nodeCount) {
+		int tgtW = (snapshot.getNodeIdWidth() == 2) ? 2 : (snapshot.getNodeIdWidth() == 8 ? 8 : 4);
+		if (colTargets != null && !colTargets.isNull() && edgeCount > 0 && inDegrees.length > 0) {
+			long totalSlots = colTargets.byteSize() / tgtW;
+			long scanCount = snapshot.isFlatForward()
+					? Math.min(nodeCount, totalSlots)
+					: Math.min(edgeCount, totalSlots);
+			for (long e = 0; e < scanCount; e++) {
+				int tgt = snapshot.readNodeId(colTargets, e);
+				if (snapshot.isFlatForward() && org.impulsegraph.storage.csr.RelationSnapshot.isSentinelNodeId(tgt,
+						snapshot.getNodeIdWidth())) {
+					continue;
+				}
+				if (tgt >= 0 && tgt < inDegrees.length) {
 					inDegrees[tgt]++;
 					if (inDegrees[tgt] > maxInDegree) {
 						maxInDegree = inDegrees[tgt];
@@ -78,7 +105,7 @@ public class RelationStatisticsCalculator {
 		}
 
 		double avgOutDegree = nodeCount > 0 ? (double) edgeCount / nodeCount : 0.0;
-		double avgInDegree = avgOutDegree;
+		double avgInDegree = targetNodeCount > 0 ? (double) edgeCount / targetNodeCount : 0.0;
 
 		double sumSquaredDiffs = 0.0;
 		for (int deg : outDegrees) {
@@ -101,7 +128,9 @@ public class RelationStatisticsCalculator {
 		double supernodeCutoff = avgOutDegree + (supernodeZScoreThreshold * stdDevDegree);
 		double effectiveCutoff = Math.max(supernodeCutoff, 10.0);
 
-		OffHeapBitSet supernodeBs = new OffHeapBitSet(arena, nodeCount);
+		OffHeapBitSet supernodeBs = (arena != null)
+				? new OffHeapBitSet(arena, nodeCount)
+				: OffHeapBitSet.heapBacked(nodeCount);
 		for (int i = 0; i < nodeCount; i++) {
 			if (outDegrees[i] >= effectiveCutoff) {
 				supernodeBs.set(i);
@@ -121,10 +150,7 @@ public class RelationStatisticsCalculator {
 		}
 
 		return new RelationStatistics(nodeCount, edgeCount, uniqueSourceNodes, maxOutDegree, avgOutDegree, stdDevDegree,
-				p50Degree, p90Degree, p99Degree, sparsity, supernodeBs, multiplicity, maxInDegree, avgInDegree, false, // isAcyclic
-																														// default
-				false, // isSymmetric default
-				false // isTransitive default
-		);
+				p50Degree, p90Degree, p99Degree, sparsity, supernodeBs, multiplicity, maxInDegree, avgInDegree, false,
+				false, false);
 	}
 }

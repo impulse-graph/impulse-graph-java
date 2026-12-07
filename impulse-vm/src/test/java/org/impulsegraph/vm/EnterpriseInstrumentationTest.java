@@ -15,9 +15,8 @@ import org.impulsegraph.storage.csr.ImpulseHealthIndicator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
 import org.impulsegraph.api.bitset.OffHeapBitSet;
 import java.util.Map;
@@ -33,7 +32,7 @@ public class EnterpriseInstrumentationTest {
 
 	@Test
 	public void testZeroOverheadNoopRegistryDefault() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot graph = new GraphSnapshot(arena, Map.of());
 			ImpulseGraphQuery<ImpulseBitSet> query = ImpulseGraphQuery.<ImpulseBitSet>builder()
 					.input("USER", ArgType.SINGLE_NODE).collect(ReturnType.ROARING_BITSET);
@@ -49,9 +48,9 @@ public class EnterpriseInstrumentationTest {
 	public void testOptInPrometheusMetricsExporter() {
 		PrometheusMetricsExporter exporter = PrometheusMetricsExporter.enable();
 
-		try (Arena arena = Arena.ofShared()) {
-			MemorySegment offsets = TestSegmentHelper.allocateInts(arena, 0, 1, 1);
-			MemorySegment targets = TestSegmentHelper.allocateInts(arena, 10);
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
+			OffHeapSlice offsets = TestSegmentHelper.allocateInts(arena, 0, 1, 1);
+			OffHeapSlice targets = TestSegmentHelper.allocateInts(arena, 10);
 			RelationSnapshot rel = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 2, 1, offsets, targets);
 			ImpulseGraphSnapshot graph = new GraphSnapshot(arena, Map.of("userToGroup", rel));
 
@@ -73,9 +72,9 @@ public class EnterpriseInstrumentationTest {
 
 	@Test
 	public void testEnterpriseJmxMBeanRegistration() {
-		try (Arena arena = Arena.ofShared()) {
-			MemorySegment offsets = TestSegmentHelper.allocateInts(arena, 0, 1, 1);
-			MemorySegment targets = TestSegmentHelper.allocateInts(arena, 10);
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
+			OffHeapSlice offsets = TestSegmentHelper.allocateInts(arena, 0, 1, 1);
+			OffHeapSlice targets = TestSegmentHelper.allocateInts(arena, 10);
 			RelationSnapshot rel = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 2, 1, offsets, targets);
 			ImpulseGraphSnapshot graph = new GraphSnapshot(arena, Map.of("userToGroup", rel));
 
@@ -88,7 +87,7 @@ public class EnterpriseInstrumentationTest {
 
 	@Test
 	public void testKubernetesHealthIndicator() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot graph = new GraphSnapshot(arena, Map.of());
 			ImpulseHealthIndicator indicator = new ImpulseHealthIndicator(
 					(org.impulsegraph.storage.csr.GraphSnapshot) graph);

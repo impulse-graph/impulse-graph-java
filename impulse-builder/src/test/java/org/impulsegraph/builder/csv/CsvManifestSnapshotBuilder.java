@@ -1,5 +1,6 @@
 package org.impulsegraph.builder.csv;
 
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.builder.api.CompressionScheme;
 import org.impulsegraph.builder.api.DomainDefinition;
 import org.impulsegraph.builder.api.PrimitiveWidth;
@@ -11,8 +12,6 @@ import org.impulsegraph.builder.spi.RelationDataSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -854,12 +853,12 @@ public final class CsvManifestSnapshotBuilder {
 				}
 
 				@Override
-				public int nextChunk(MemorySegment srcIds, MemorySegment tgtIds, int limit) {
+				public int nextChunk(OffHeapSlice srcIds, OffHeapSlice tgtIds, int limit) {
 					int count = 0;
 					while (index < edges.size() && count < limit) {
 						EdgeRow e = edges.get(index++);
-						srcIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, count, e.srcDenseId());
-						tgtIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, count, e.tgtDenseId());
+						srcIds.setIntAtIndexLE(count, e.srcDenseId());
+						tgtIds.setIntAtIndexLE(count, e.tgtDenseId());
 						count++;
 					}
 					return count;

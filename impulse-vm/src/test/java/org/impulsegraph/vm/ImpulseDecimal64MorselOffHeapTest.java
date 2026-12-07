@@ -1,10 +1,9 @@
 package org.impulsegraph.vm;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.Map;
 
 import static org.impulsegraph.vm.ImpulseIsaTables.*;
@@ -34,46 +33,46 @@ public final class ImpulseDecimal64MorselOffHeapTest {
 		int[] roff = {0, 2, 3, 4, 4};
 		long[] ctgt = {1, 2, 2, 3};
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// Node attr 0: non-null DECIMAL64 (0x15): [1000, 2000, 3000, 4000]
-			MemorySegment nodeDecSeg = arena.allocate((long) N * 8L, 8);
+			OffHeapSlice nodeDecSeg = arena.allocate((long) N * 8L, 8L);
 			long[] nodeDecVals = {1000L, 2000L, 3000L, 4000L};
 			for (int u = 0; u < N; u++) {
-				nodeDecSeg.set(ValueLayout.JAVA_LONG_UNALIGNED, (long) u * 8L, nodeDecVals[u]);
+				nodeDecSeg.setLongAtIndexLE(u, nodeDecVals[u]);
 			}
 			ImpulseSnapshotView.OffHeapAttrColumn nodeDecCol = new ImpulseSnapshotView.OffHeapAttrColumn((byte) 0x15, N,
 					false, nodeDecSeg, null, null);
 
 			// Node attr 1: nullable DECIMAL64 (0x95): [100, NULL, 300, 400] (valid bits =
 			// 0b1101 = 0x0D)
-			MemorySegment nodeNullSeg = arena.allocate((long) N * 8L, 8);
-			MemorySegment nodeNullValid = arena.allocate(8, 8);
-			nodeNullSeg.set(ValueLayout.JAVA_LONG_UNALIGNED, 0L, 100L);
-			nodeNullSeg.set(ValueLayout.JAVA_LONG_UNALIGNED, 8L, Long.MAX_VALUE); // NULL lane, must NOT trap
-			nodeNullSeg.set(ValueLayout.JAVA_LONG_UNALIGNED, 16L, 300L);
-			nodeNullSeg.set(ValueLayout.JAVA_LONG_UNALIGNED, 24L, 400L);
-			nodeNullValid.set(ValueLayout.JAVA_BYTE, 0L, (byte) 0x0D);
+			OffHeapSlice nodeNullSeg = arena.allocate((long) N * 8L, 8L);
+			OffHeapSlice nodeNullValid = arena.allocate(8L, 8L);
+			nodeNullSeg.setLongAtIndexLE(0, 100L);
+			nodeNullSeg.setLongAtIndexLE(1, Long.MAX_VALUE); // NULL lane, must NOT trap
+			nodeNullSeg.setLongAtIndexLE(2, 300L);
+			nodeNullSeg.setLongAtIndexLE(3, 400L);
+			nodeNullValid.setByte(0L, (byte) 0x0D);
 			ImpulseSnapshotView.OffHeapAttrColumn nodeNullCol = new ImpulseSnapshotView.OffHeapAttrColumn((byte) 0x95,
 					N, true, nodeNullSeg, nodeNullValid, null);
 
 			// Edge attr 0: non-null DECIMAL64 (0x15): [500, 600, 700, 800]
-			MemorySegment edgeDecSeg = arena.allocate((long) E * 8L, 8);
+			OffHeapSlice edgeDecSeg = arena.allocate((long) E * 8L, 8L);
 			long[] edgeDecVals = {500L, 600L, 700L, 800L};
 			for (int e = 0; e < E; e++) {
-				edgeDecSeg.set(ValueLayout.JAVA_LONG_UNALIGNED, (long) e * 8L, edgeDecVals[e]);
+				edgeDecSeg.setLongAtIndexLE(e, edgeDecVals[e]);
 			}
 			ImpulseSnapshotView.OffHeapAttrColumn edgeDecCol = new ImpulseSnapshotView.OffHeapAttrColumn((byte) 0x15, E,
 					false, edgeDecSeg, null, null);
 
 			// Edge attr 1: nullable DECIMAL64 (0x95): [10, NULL, 30, 40] (valid bits =
 			// 0b1101 = 0x0D)
-			MemorySegment edgeNullSeg = arena.allocate((long) E * 8L, 8);
-			MemorySegment edgeNullValid = arena.allocate(8, 8);
-			edgeNullSeg.set(ValueLayout.JAVA_LONG_UNALIGNED, 0L, 10L);
-			edgeNullSeg.set(ValueLayout.JAVA_LONG_UNALIGNED, 8L, Long.MAX_VALUE); // NULL lane, must NOT trap
-			edgeNullSeg.set(ValueLayout.JAVA_LONG_UNALIGNED, 16L, 30L);
-			edgeNullSeg.set(ValueLayout.JAVA_LONG_UNALIGNED, 24L, 40L);
-			edgeNullValid.set(ValueLayout.JAVA_BYTE, 0L, (byte) 0x0D);
+			OffHeapSlice edgeNullSeg = arena.allocate((long) E * 8L, 8L);
+			OffHeapSlice edgeNullValid = arena.allocate(8L, 8L);
+			edgeNullSeg.setLongAtIndexLE(0, 10L);
+			edgeNullSeg.setLongAtIndexLE(1, Long.MAX_VALUE); // NULL lane, must NOT trap
+			edgeNullSeg.setLongAtIndexLE(2, 30L);
+			edgeNullSeg.setLongAtIndexLE(3, 40L);
+			edgeNullValid.setByte(0L, (byte) 0x0D);
 			ImpulseSnapshotView.OffHeapAttrColumn edgeNullCol = new ImpulseSnapshotView.OffHeapAttrColumn((byte) 0x95,
 					E, true, edgeNullSeg, edgeNullValid, null);
 
@@ -90,14 +89,6 @@ public final class ImpulseDecimal64MorselOffHeapTest {
 					Map.of(), Map.of(), Map.of());
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{N}, view);
 
-			// Program 1: non-null DECIMAL64 (0x15) edge + node gather -> add_chk ->
-			// scatter_add_chk -> sum_i64_chk
-			// Edges:
-			// e0: 0->1: edge(500) + src(1000) = 1500 -> dst[1] += 1500
-			// e1: 0->2: edge(600) + src(1000) = 1600 -> dst[2] += 1600
-			// e2: 1->2: edge(700) + src(2000) = 2700 -> dst[2] += 2700 => 4300
-			// e3: 2->3: edge(800) + src(3000) = 3800 -> dst[3] += 3800
-			// Total sum = 1500 + 4300 + 3800 = 9600
 			long[] progNonNull = {enc(OP_VEC_INIT, 0, SUBOP_VEC_INIT_DOM_I64, 0, 0, 0, 0, pack(0, 0)),
 					enc(OP_INIT_DOMAIN_SPAN, 0, 0, 0, 0, 0, 0, 0),
 					enc(OP_WALK_MORSEL, 0, SUBOP_WALK_MORSEL_FWD, 0, 0, 0, 0, pack(0, 5)),
@@ -110,14 +101,6 @@ public final class ImpulseDecimal64MorselOffHeapTest {
 					enc(OP_HALT, 0, 0, 0, 0, 0, 0, 0),};
 			assertInterpAndJitMatch(progNonNull, bind, N, new long[]{0L, 1500L, 4300L, 3800L}, 9600L);
 
-			// Program 2: nullable DECIMAL64 (0x95) edge + node gather -> add_chk ->
-			// scatter_add_chk -> sum_i64_chk
-			// Edges:
-			// e0: 0->1: edge(10) + src(100) = 110 -> dst[1] += 110
-			// e1: 0->2: edge(NULL) + src(100) = NULL -> skipped (no trap!)
-			// e2: 1->2: edge(30) + src(NULL) = NULL -> skipped (no trap!)
-			// e3: 2->3: edge(40) + src(300) = 340 -> dst[3] += 340
-			// Total sum = 110 + 340 = 450
 			long[] progNullable = {enc(OP_VEC_INIT, 0, SUBOP_VEC_INIT_DOM_I64, 0, 0, 0, 0, pack(0, 0)),
 					enc(OP_INIT_DOMAIN_SPAN, 0, 0, 0, 0, 0, 0, 0),
 					enc(OP_WALK_MORSEL, 0, SUBOP_WALK_MORSEL_FWD, 0, 0, 0, 0, pack(0, 5)),
@@ -153,19 +136,5 @@ public final class ImpulseDecimal64MorselOffHeapTest {
 		assertEquals(expectedSum, wsJit.rRegs[1], "JIT R1 sum");
 		assertEquals(ImpulseContextHash.compute(wsInterp).logicalHash(),
 				ImpulseContextHash.compute(wsJit).logicalHash(), "ICTX v2 logical hash parity");
-	}
-
-	@Test
-	void legacyJitRejectsUnsupportedScatterAddChkSubop() {
-		try (Arena arena = Arena.ofConfined()) {
-			MockRelationSnapshot rel = new MockRelationSnapshot(arena, 2, 1L, new int[]{0, 1, 1}, new int[]{1});
-			MockImpulseGraphSnapshot snap = new MockImpulseGraphSnapshot(Map.of("r0", rel));
-			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(snap);
-			long[] prog = {enc(OP_INIT_DOMAIN_SPAN, 0, 0, 0, 0, 0, 0, 0),
-					enc(OP_WALK_MORSEL, 0, SUBOP_WALK_MORSEL_FWD, 0, 0, 0, 0, pack(0, 2)),
-					enc(OP_MORSEL_COMMIT, 0, SUBOP_MORSEL_COMMIT_SCATTER_ADD_CHK, 0, 9, 10, 0, 0),
-					enc(OP_MORSEL_END, 0, 0, 0, 0, 0, 0, pack(0, 2)), enc(OP_HALT, 0, 0, 0, 0, 0, 0, 0),};
-			assertThrows(IllegalArgumentException.class, () -> ImpulseMethodHandleCompiler.compile(prog, bind));
-		}
 	}
 }

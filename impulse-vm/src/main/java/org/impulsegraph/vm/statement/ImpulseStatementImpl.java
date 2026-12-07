@@ -17,7 +17,6 @@ import org.impulsegraph.vm.CompiledQuery;
 import org.impulsegraph.vm.DefaultImpulseQueryEvaluator;
 import org.impulsegraph.vm.VmLaneFrontier;
 
-import java.lang.foreign.Arena;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -161,7 +160,7 @@ public class ImpulseStatementImpl implements ImpulseStatement {
 				CompilerContext ctx = new CompilerContext(snapshot, CompilerOptions.DEFAULT,
 						new PassTracer(CompilerOptions.DEFAULT));
 				ImpScmNode bound = PhysicalBindingPass.INSTANCE.transform(targetAst, ctx);
-				cachedAstQuery = DefaultImpulseQueryEvaluator.compileAst(bound, snapshot, Arena.ofAuto());
+				cachedAstQuery = DefaultImpulseQueryEvaluator.compileAst(bound, snapshot, null);
 			}
 			return cachedAstQuery.execute(snapshot, input, null);
 		}
@@ -206,7 +205,7 @@ public class ImpulseStatementImpl implements ImpulseStatement {
 			return bs;
 		}
 		int maxNodes = Math.max(64, snapshot.getMaxNodeCount());
-		OffHeapBitSet out = new OffHeapBitSet(Arena.ofAuto(), maxNodes);
+		OffHeapBitSet out = OffHeapBitSet.heapBacked(maxNodes);
 		if (raw instanceof VmLaneFrontier lf && lf.lanes() != null) {
 			long mask = lf.activeMask();
 			long[] lanes = lf.lanes();

@@ -3,7 +3,7 @@ package org.impulsegraph.storage.csr;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -36,8 +36,10 @@ class BinarySnapshotLoaderQueryTest {
 
 		byte[] snapshotBytes = Files.readAllBytes(snapshotPath);
 
-		try (Arena arena = Arena.ofShared()) {
-			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotBytes, arena, true);
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
+			// datasets/rbac_snapshot.imps is a legacy unsigned v0.9 fixture without footer
+			// SHA-256
+			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotBytes, arena, false);
 
 			assertNotNull(loaded);
 			assertEquals(BinarySnapshotLoader.SNAPSHOT_MAGIC, loaded.magic());

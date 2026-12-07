@@ -10,7 +10,7 @@ import org.impulsegraph.api.ReturnType;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -43,7 +43,7 @@ class RbacQueryExecutionTest {
 		assumeTrue(snapshotPath != null && Files.exists(snapshotPath),
 				"datasets/rbac_snapshot.imps not found - skipping test");
 
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			BinarySnapshotLoader.LoadedSnapshot loadedSnapshot = BinarySnapshotLoader.loadSnapshot(snapshotPath, arena);
 			assertNotNull(loadedSnapshot, "LoadedSnapshot MUST NOT be null");
 

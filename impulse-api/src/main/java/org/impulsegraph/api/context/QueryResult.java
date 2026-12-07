@@ -45,6 +45,13 @@ public interface QueryResult {
 	long count();
 
 	/**
+	 * Returns {@code true} when this result is a scalar Kleene {@code NULL}.
+	 */
+	default boolean isScalarNull() {
+		return false;
+	}
+
+	/**
 	 * Returns the scalar double value (or cardinality if frontier-backed).
 	 */
 	double toScalar();

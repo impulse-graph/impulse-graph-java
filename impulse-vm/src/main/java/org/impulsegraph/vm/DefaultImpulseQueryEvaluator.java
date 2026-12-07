@@ -5,7 +5,7 @@ import org.impulsegraph.api.ImpulseGraphQueryEvaluator;
 import org.impulsegraph.api.ImpulseGraphSnapshot;
 import org.impulsegraph.compiler.ast.ImpScmNode;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
@@ -56,7 +56,7 @@ public class DefaultImpulseQueryEvaluator implements ImpulseGraphQueryEvaluator 
 			try {
 				metrics.recordCacheMiss();
 				long compileStart = System.nanoTime();
-				CompiledQuery plan = compileAst(query.getAst(), graph, Arena.ofAuto());
+				CompiledQuery plan = compileAst(query.getAst(), graph, null);
 				metrics.recordQueryCompile(System.nanoTime() - compileStart);
 				CompiledQuery existing = COMPILED_QUERY_CACHE.putIfAbsent(query, plan);
 				if (existing == null) {
@@ -109,16 +109,14 @@ public class DefaultImpulseQueryEvaluator implements ImpulseGraphQueryEvaluator 
 		return rawResult;
 	}
 
-	public static CompiledQuery compileAst(ImpScmNode ast, ImpulseGraphSnapshot snapshot, Arena arena) {
+	public static CompiledQuery compileAst(ImpScmNode ast, ImpulseGraphSnapshot snapshot, OffHeapArena arena) {
 		return CompiledQuery.fromBytecode(ast, snapshot);
 	}
 
 	public static String disassembleQuery(ImpulseGraphQuery<?> query, ImpulseGraphSnapshot snapshot) {
 		if (query == null || query.getAst() == null)
 			return "()";
-		try (Arena arena = Arena.ofConfined()) {
-			CompiledQuery compiled = compileAst(query.getAst(), snapshot, arena);
-			return compiled.disassemble();
-		}
+		CompiledQuery compiled = compileAst(query.getAst(), snapshot, null);
+		return compiled.disassemble();
 	}
 }

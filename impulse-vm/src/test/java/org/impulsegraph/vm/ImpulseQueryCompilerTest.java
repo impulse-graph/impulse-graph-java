@@ -9,9 +9,8 @@ import org.impulsegraph.storage.csr.GraphSnapshot;
 import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -30,7 +29,7 @@ public class ImpulseQueryCompilerTest {
 		assertTrue(astExport.contains("userToGroup"));
 		assertTrue(astExport.contains("groupToRole"));
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			ImpulseGraphSnapshot dummyGraph = new GraphSnapshot(arena, Map.of());
 			CompiledQuery compiled = DefaultImpulseQueryEvaluator.compileAst(query.getAst(), dummyGraph, arena);
 
@@ -45,22 +44,22 @@ public class ImpulseQueryCompilerTest {
 
 	@Test
 	public void testMultiHopQueryCompilationAndExecution() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			// Snapshot A Topology:
 			// userToGroup (rel 0): 0 -> 10, 0 -> 11
 			// groupToRole (rel 1): 10 -> 100, 11 -> 101
-			MemorySegment u2gOffsets = TestSegmentHelper.allocateInts(arena, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2); // node
-																														// 0
-																														// has
-																														// 2
-																														// targets
-			MemorySegment u2gTargets = TestSegmentHelper.allocateInts(arena, 10, 11);
+			OffHeapSlice u2gOffsets = TestSegmentHelper.allocateInts(arena, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2); // node
+																													// 0
+																													// has
+																													// 2
+																													// targets
+			OffHeapSlice u2gTargets = TestSegmentHelper.allocateInts(arena, 10, 11);
 			RelationSnapshot relU2g = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 12, 2, u2gOffsets,
 					u2gTargets);
 
-			MemorySegment g2rOffsets = TestSegmentHelper.allocateInts(arena, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2,
+			OffHeapSlice g2rOffsets = TestSegmentHelper.allocateInts(arena, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2,
 					2);
-			MemorySegment g2rTargets = TestSegmentHelper.allocateInts(arena, 12, 13);
+			OffHeapSlice g2rTargets = TestSegmentHelper.allocateInts(arena, 12, 13);
 			RelationSnapshot relG2r = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 14, 2, g2rOffsets,
 					g2rTargets);
 
@@ -86,18 +85,18 @@ public class ImpulseQueryCompilerTest {
 
 	@Test
 	public void testBlueGreenSnapshotRebindAndVerification() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			// Snapshot A: userToGroup is rel 0, groupToRole is rel 1
-			MemorySegment u2gOffsetsA = TestSegmentHelper.allocateInts(arena, 0, 1, 1);
-			MemorySegment u2gTargetsA = TestSegmentHelper.allocateInts(arena, 5);
+			OffHeapSlice u2gOffsetsA = TestSegmentHelper.allocateInts(arena, 0, 1, 1);
+			OffHeapSlice u2gTargetsA = TestSegmentHelper.allocateInts(arena, 5);
 			RelationSnapshot relU2gA = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 2, 1, u2gOffsetsA,
 					u2gTargetsA);
 
 			int[] g2rOffArr = new int[52];
 			for (int i = 6; i < g2rOffArr.length; i++)
 				g2rOffArr[i] = 1;
-			MemorySegment g2rOffsetsA = TestSegmentHelper.allocateInts(arena, g2rOffArr); // 5 -> 50
-			MemorySegment g2rTargetsA = TestSegmentHelper.allocateInts(arena, 50);
+			OffHeapSlice g2rOffsetsA = TestSegmentHelper.allocateInts(arena, g2rOffArr); // 5 -> 50
+			OffHeapSlice g2rTargetsA = TestSegmentHelper.allocateInts(arena, 50);
 			RelationSnapshot relG2rA = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 51, 1, g2rOffsetsA,
 					g2rTargetsA);
 
@@ -108,13 +107,13 @@ public class ImpulseQueryCompilerTest {
 
 			// Snapshot B (Blue/Green Swapped): SWAPPED ORDERing! groupToRole is rel 0,
 			// userToGroup is rel 1
-			MemorySegment u2gOffsetsB = TestSegmentHelper.allocateInts(arena, 0, 1, 1);
-			MemorySegment u2gTargetsB = TestSegmentHelper.allocateInts(arena, 5);
+			OffHeapSlice u2gOffsetsB = TestSegmentHelper.allocateInts(arena, 0, 1, 1);
+			OffHeapSlice u2gTargetsB = TestSegmentHelper.allocateInts(arena, 5);
 			RelationSnapshot relU2gB = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 2, 1, u2gOffsetsB,
 					u2gTargetsB);
 
-			MemorySegment g2rOffsetsB = TestSegmentHelper.allocateInts(arena, g2rOffArr); // 5 -> 50
-			MemorySegment g2rTargetsB = TestSegmentHelper.allocateInts(arena, 50);
+			OffHeapSlice g2rOffsetsB = TestSegmentHelper.allocateInts(arena, g2rOffArr); // 5 -> 50
+			OffHeapSlice g2rTargetsB = TestSegmentHelper.allocateInts(arena, 50);
 			RelationSnapshot relG2rB = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 51, 1, g2rOffsetsB,
 					g2rTargetsB);
 
@@ -145,10 +144,10 @@ public class ImpulseQueryCompilerTest {
 
 	@Test
 	public void testBlueGreenVerificationFailureMissingRelation() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			// Snapshot A has userToGroup
-			MemorySegment u2gOffsets = TestSegmentHelper.allocateInts(arena, 0, 1);
-			MemorySegment u2gTargets = TestSegmentHelper.allocateInts(arena, 5);
+			OffHeapSlice u2gOffsets = TestSegmentHelper.allocateInts(arena, 0, 1);
+			OffHeapSlice u2gTargets = TestSegmentHelper.allocateInts(arena, 5);
 			RelationSnapshot relU2g = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 1, 1, u2gOffsets,
 					u2gTargets);
 			ImpulseGraphSnapshot snapshotA = new GraphSnapshot(arena, Map.of("userToGroup", relU2g));
@@ -173,7 +172,7 @@ public class ImpulseQueryCompilerTest {
 				.input("USER", ArgType.SINGLE_NODE).repeat(b -> b.walkEdge("friend"), 3)
 				.collect(ReturnType.ROARING_BITSET);
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			ImpulseGraphSnapshot graph = new GraphSnapshot(arena, Map.of());
 			CompiledQuery compiled = DefaultImpulseQueryEvaluator.compileAst(query.getAst(), graph, arena);
 
@@ -189,7 +188,7 @@ public class ImpulseQueryCompilerTest {
 				.input("USER", ArgType.SINGLE_NODE).repeatUntilStable(b -> b.walkEdge("parent"))
 				.collect(ReturnType.ROARING_BITSET);
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			ImpulseGraphSnapshot graph = new GraphSnapshot(arena, Map.of());
 			CompiledQuery compiled = DefaultImpulseQueryEvaluator.compileAst(query.getAst(), graph, arena);
 
@@ -201,10 +200,10 @@ public class ImpulseQueryCompilerTest {
 
 	@Test
 	public void testRepeatLoopBoundedExecution() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			// Chain graph: 0 -> 1 -> 2 -> 3 -> 4
-			MemorySegment offsets = TestSegmentHelper.allocateInts(arena, 0, 1, 2, 3, 4, 4);
-			MemorySegment targets = TestSegmentHelper.allocateInts(arena, 1, 2, 3, 4);
+			OffHeapSlice offsets = TestSegmentHelper.allocateInts(arena, 0, 1, 2, 3, 4, 4);
+			OffHeapSlice targets = TestSegmentHelper.allocateInts(arena, 1, 2, 3, 4);
 			RelationSnapshot relNext = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 5, 4, offsets, targets);
 			ImpulseGraphSnapshot snapshot = new GraphSnapshot(arena, Map.of("next", relNext));
 
@@ -228,10 +227,10 @@ public class ImpulseQueryCompilerTest {
 
 	@Test
 	public void testRepeatUntilStableTransitiveClosureDag() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			// DAG: 0 -> 1 -> 2 -> 3 (3 has no outgoing edges)
-			MemorySegment offsets = TestSegmentHelper.allocateInts(arena, 0, 1, 2, 3, 3);
-			MemorySegment targets = TestSegmentHelper.allocateInts(arena, 1, 2, 3);
+			OffHeapSlice offsets = TestSegmentHelper.allocateInts(arena, 0, 1, 2, 3, 3);
+			OffHeapSlice targets = TestSegmentHelper.allocateInts(arena, 1, 2, 3);
 			RelationSnapshot relNext = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 4, 3, offsets, targets);
 			ImpulseGraphSnapshot snapshot = new GraphSnapshot(arena, Map.of("next", relNext));
 
@@ -251,10 +250,10 @@ public class ImpulseQueryCompilerTest {
 
 	@Test
 	public void testRepeatUntilStableCyclicGraph() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			// Cyclic graph: 0 -> 1 -> 2 -> 0 (loop of 3 nodes)
-			MemorySegment offsets = TestSegmentHelper.allocateInts(arena, 0, 1, 2, 3);
-			MemorySegment targets = TestSegmentHelper.allocateInts(arena, 1, 2, 0);
+			OffHeapSlice offsets = TestSegmentHelper.allocateInts(arena, 0, 1, 2, 3);
+			OffHeapSlice targets = TestSegmentHelper.allocateInts(arena, 1, 2, 0);
 			RelationSnapshot relNext = new org.impulsegraph.storage.csr.RelationSnapshot(arena, 3, 3, offsets, targets);
 			ImpulseGraphSnapshot snapshot = new GraphSnapshot(arena, Map.of("next", relNext));
 

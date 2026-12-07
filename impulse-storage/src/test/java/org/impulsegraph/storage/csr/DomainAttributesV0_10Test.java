@@ -1,14 +1,13 @@
 package org.impulsegraph.storage.csr;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.spec.v0_10.ImpulseLayoutsV0_10;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -26,7 +25,7 @@ class DomainAttributesV0_10Test {
 	@Test
 	@DisplayName("Round-trip v0.10.0 snapshot with scalar, string, and nullable domain attributes")
 	void testDomainAttributesRoundTrip(@TempDir Path tempDir) throws IOException {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			RelationSnapshot rel = new RelationSnapshot(arena, 4, 3, new int[]{0, 1, 2, 3, 3}, new int[]{0, 1, 2});
 			GraphSnapshot graph = new GraphSnapshot(arena, Map.of("rel", rel));
 
@@ -95,22 +94,22 @@ class DomainAttributesV0_10Test {
 			assertThat(attrScore.isNullable()).isTrue();
 
 			// Verify Attribute Segments
-			MemorySegment ageSeg = userDom.getAttributeSegment("age");
-			assertThat(ageSeg).isNotNull().isNotEqualTo(MemorySegment.NULL);
-			assertThat(ageSeg.get(ValueLayout.JAVA_INT_UNALIGNED, 0L)).isEqualTo(25);
-			assertThat(ageSeg.get(ValueLayout.JAVA_INT_UNALIGNED, 4L)).isEqualTo(30);
-			assertThat(ageSeg.get(ValueLayout.JAVA_INT_UNALIGNED, 8L)).isEqualTo(42);
-			assertThat(ageSeg.get(ValueLayout.JAVA_INT_UNALIGNED, 12L)).isEqualTo(19);
+			OffHeapSlice ageSeg = userDom.getAttributeSegment("age");
+			assertThat(ageSeg).isNotNull().isNotEqualTo(OffHeapSlice.NULL);
+			assertThat(ageSeg.getIntLE(0L)).isEqualTo(25);
+			assertThat(ageSeg.getIntLE(4L)).isEqualTo(30);
+			assertThat(ageSeg.getIntLE(8L)).isEqualTo(42);
+			assertThat(ageSeg.getIntLE(12L)).isEqualTo(19);
 
-			MemorySegment scoreSeg = userDom.getAttributeSegment("score");
-			assertThat(scoreSeg).isNotNull().isNotEqualTo(MemorySegment.NULL);
-			assertThat(scoreSeg.get(ValueLayout.JAVA_FLOAT_UNALIGNED, 0L)).isEqualTo(3.5f);
-			assertThat(scoreSeg.get(ValueLayout.JAVA_FLOAT_UNALIGNED, 4L)).isEqualTo(4.0f);
-			assertThat(scoreSeg.get(ValueLayout.JAVA_FLOAT_UNALIGNED, 12L)).isEqualTo(5.0f);
+			OffHeapSlice scoreSeg = userDom.getAttributeSegment("score");
+			assertThat(scoreSeg).isNotNull().isNotEqualTo(OffHeapSlice.NULL);
+			assertThat(scoreSeg.getFloatLE(0L)).isEqualTo(3.5f);
+			assertThat(scoreSeg.getFloatLE(4L)).isEqualTo(4.0f);
+			assertThat(scoreSeg.getFloatLE(12L)).isEqualTo(5.0f);
 
-			MemorySegment scoreVal = userDom.getValiditySegment("score");
-			assertThat(scoreVal).isNotNull().isNotEqualTo(MemorySegment.NULL);
-			assertThat(scoreVal.get(ValueLayout.JAVA_BYTE, 0L)).isEqualTo((byte) 0x0B);
+			OffHeapSlice scoreVal = userDom.getValiditySegment("score");
+			assertThat(scoreVal).isNotNull().isNotEqualTo(OffHeapSlice.NULL);
+			assertThat(scoreVal.getByte(0L)).isEqualTo((byte) 0x0B);
 
 			// Verify GraphSnapshot domain attribute methods
 			GraphSnapshot loadedGraph = loaded.graph();
@@ -129,7 +128,7 @@ class DomainAttributesV0_10Test {
 	@Test
 	@DisplayName("Verify backward compatibility loading v0.9.0 snapshot synthesizes empty domain attributes")
 	void testBackwardCompatibilityV09(@TempDir Path tempDir) throws IOException {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			RelationSnapshot rel = new RelationSnapshot(arena, 2, 1, new int[]{0, 1, 1}, new int[]{1});
 			GraphSnapshot graph = new GraphSnapshot(arena, Map.of("rel", rel));
 

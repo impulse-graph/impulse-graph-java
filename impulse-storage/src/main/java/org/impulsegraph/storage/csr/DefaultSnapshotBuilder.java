@@ -2,13 +2,13 @@ package org.impulsegraph.storage.csr;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 
 import static org.impulsegraph.spec.v0_9.ImpulseLayoutsV0_9.SPEC_MAGIC;
 import static org.impulsegraph.spec.v0_11.ImpulseLayoutsV0_11.SPEC_VERSION_PACKED;
@@ -476,8 +476,8 @@ public final class DefaultSnapshotBuilder {
 			}
 			withDomainAttribute(domainId, name, (byte) 0x0C, 16, buf.array(), null, null);
 		}
-		customDomains.set(customDomains.indexOf(dom),
-				new DomainEntry(dom.domainId(), dom.name(), keyType, dom.nodeCount(), keyAttrIdx, dom.attributes()));
+		customDomains.set(customDomains.indexOf(dom), new DomainEntry(dom.domainId(), dom.name(), keyType,
+				dom.denseIdWidth(), dom.nodeCount(), keyAttrIdx, dom.attributes()));
 		withDomainKeys(dom.name(), keys);
 		return this;
 	}
@@ -534,44 +534,52 @@ public final class DefaultSnapshotBuilder {
 		return this;
 	}
 
-	public static MemorySegment[] computeCscSegments(Arena arena, int nodeCount, int edgeCount,
-			MemorySegment csrRowOffsets, MemorySegment csrColumnTargets) {
-		MemorySegment[] withEids = computeCscSegmentsWithEdgeIds(arena, nodeCount, edgeCount, csrRowOffsets,
+	public static OffHeapSlice[] computeCscSegments(OffHeapArena arena, int nodeCount, int edgeCount,
+			OffHeapSlice csrRowOffsets, OffHeapSlice csrColumnTargets) {
+		OffHeapSlice[] withEids = computeCscSegmentsWithEdgeIds(arena, nodeCount, edgeCount, csrRowOffsets,
 				csrColumnTargets);
-		return new MemorySegment[]{withEids[0], withEids[1]};
+		return new OffHeapSlice[]{withEids[0], withEids[1]};
 	}
 
-	public static MemorySegment[] computeCscSegmentsWithEdgeIds(Arena arena, int nodeCount, int edgeCount,
-			MemorySegment csrRowOffsets, MemorySegment csrColumnTargets) {
+	public static OffHeapSlice[] computeCscSegmentsWithEdgeIds(OffHeapArena arena, int nodeCount, int edgeCount,
+			OffHeapSlice csrRowOffsets, OffHeapSlice csrColumnTargets) {
 		return computeCscSegmentsWithEdgeIds(arena, nodeCount, nodeCount, edgeCount, (byte) 4, (byte) 4, (byte) 4,
 				csrRowOffsets, csrColumnTargets);
 	}
 
-	public static MemorySegment[] computeCscSegmentsWithEdgeIds(Arena arena, int srcNodeCount, int tgtNodeCount,
-			int edgeCount, byte srcIdWidth, byte tgtIdWidth, byte edgeIdxWidth, MemorySegment csrRowOffsets,
-			MemorySegment csrColumnTargets) {
-		if (srcNodeCount <= 0 || tgtNodeCount <= 0 || csrRowOffsets == null || csrRowOffsets.equals(MemorySegment.NULL)
-				|| csrColumnTargets == null || csrColumnTargets.equals(MemorySegment.NULL)) {
-			return new MemorySegment[]{MemorySegment.NULL, MemorySegment.NULL, MemorySegment.NULL};
+	public static OffHeapSlice[] computeCscSegmentsWithEdgeIds(OffHeapArena arena, int srcNodeCount, int tgtNodeCount,
+			int edgeCount, byte srcIdWidth, byte tgtIdWidth, byte edgeIdxWidth, OffHeapSlice csrRowOffsets,
+			OffHeapSlice csrColumnTargets) {
+		if (tgtNodeCount <= 0) {
+			return new OffHeapSlice[]{OffHeapSlice.NULL, OffHeapSlice.NULL, OffHeapSlice.NULL};
 		}
 
 		int srcW = (srcIdWidth == 2) ? 2 : (srcIdWidth == 8 ? 8 : 4);
 		int tgtW = (tgtIdWidth == 2) ? 2 : (tgtIdWidth == 8 ? 8 : 4);
 		int offW = (edgeIdxWidth == 8) ? 8 : 4;
+
+		boolean hasCsrRows = csrRowOffsets != null && !csrRowOffsets.isNull();
+		boolean hasCsrCols = csrColumnTargets != null && !csrColumnTargets.isNull();
+		if (edgeCount == 0 || srcNodeCount <= 0) {
+			OffHeapSlice zeroRowOffSeg = arena.allocate((long) (tgtNodeCount + 1) * offW, 8L);
+			zeroRowOffSeg.fill((byte) 0);
+			OffHeapSlice emptySeg = arena.allocate(0L, 8L);
+			return new OffHeapSlice[]{zeroRowOffSeg, emptySeg, emptySeg};
+		}
+		if (!hasCsrRows || !hasCsrCols) {
+			return new OffHeapSlice[]{OffHeapSlice.NULL, OffHeapSlice.NULL, OffHeapSlice.NULL};
+		}
+
 		int maxEdgesBySeg = (int) Math.min(Integer.MAX_VALUE, csrColumnTargets.byteSize() / tgtW);
 		int numEdges = (edgeCount >= 0 && edgeCount <= maxEdgesBySeg) ? edgeCount : maxEdgesBySeg;
 
-		MemorySegment cscRowOffSeg = arena.allocate((long) (tgtNodeCount + 1) * offW, 8);
-		MemorySegment cscColIdxSeg = arena.allocate(Math.max(1L, (long) numEdges * srcW), 8);
-		MemorySegment cscEdgeIdSeg = arena.allocate(Math.max(1L, (long) numEdges * offW), 8);
-		if (numEdges == 0) {
-			cscColIdxSeg = cscColIdxSeg.asSlice(0, 0);
-			cscEdgeIdSeg = cscEdgeIdSeg.asSlice(0, 0);
-		}
+		OffHeapSlice cscRowOffSeg = arena.allocate((long) (tgtNodeCount + 1) * offW, 8L);
+		OffHeapSlice cscColIdxSeg = arena.allocate((long) numEdges * srcW, 8L);
+		OffHeapSlice cscEdgeIdSeg = arena.allocate((long) numEdges * offW, 8L);
 
 		int[] inDegrees = new int[tgtNodeCount];
 		for (int i = 0; i < numEdges; i++) {
-			long target = readUnsignedLE(csrColumnTargets, i, tgtW);
+			long target = csrColumnTargets.readUnsignedWidthLE(i, tgtW);
 			if (target >= 0 && target < tgtNodeCount) {
 				inDegrees[(int) target]++;
 			}
@@ -579,76 +587,69 @@ public final class DefaultSnapshotBuilder {
 
 		long accum = 0L;
 		for (int n = 0; n < tgtNodeCount; n++) {
-			writeUnsignedLE(cscRowOffSeg, n, offW, accum);
+			cscRowOffSeg.writeUnsignedWidthLE(n, offW, accum);
 			accum += inDegrees[n];
 		}
-		writeUnsignedLE(cscRowOffSeg, tgtNodeCount, offW, accum);
+		cscRowOffSeg.writeUnsignedWidthLE(tgtNodeCount, offW, accum);
 
 		long[] currentOffsets = new long[tgtNodeCount];
 		for (int n = 0; n < tgtNodeCount; n++) {
-			currentOffsets[n] = readUnsignedLE(cscRowOffSeg, n, offW);
+			currentOffsets[n] = cscRowOffSeg.readUnsignedWidthLE(n, offW);
 		}
 
 		for (int u = 0; u < srcNodeCount; u++) {
-			long startIdx = readUnsignedLE(csrRowOffsets, u, offW);
-			long endIdx = readUnsignedLE(csrRowOffsets, u + 1, offW);
+			long startIdx = csrRowOffsets.readUnsignedWidthLE(u, offW);
+			long endIdx = csrRowOffsets.readUnsignedWidthLE(u + 1L, offW);
 			if (startIdx < 0 || endIdx < startIdx || endIdx > numEdges) {
 				continue;
 			}
 			for (long edgeIdx = startIdx; edgeIdx < endIdx; edgeIdx++) {
-				long v = readUnsignedLE(csrColumnTargets, edgeIdx, tgtW);
+				long v = csrColumnTargets.readUnsignedWidthLE(edgeIdx, tgtW);
 				if (v >= 0 && v < tgtNodeCount) {
 					long insertPos = currentOffsets[(int) v]++;
-					writeUnsignedLE(cscColIdxSeg, insertPos, srcW, u);
-					writeUnsignedLE(cscEdgeIdSeg, insertPos, offW, edgeIdx);
+					cscColIdxSeg.writeUnsignedWidthLE(insertPos, srcW, u);
+					cscEdgeIdSeg.writeUnsignedWidthLE(insertPos, offW, edgeIdx);
 				}
 			}
 		}
 
-		return new MemorySegment[]{cscRowOffSeg, cscColIdxSeg, cscEdgeIdSeg};
+		return new OffHeapSlice[]{cscRowOffSeg, cscColIdxSeg, cscEdgeIdSeg};
 	}
 
-	private static long readUnsignedLE(MemorySegment seg, long idx, int width) {
-		return switch (width) {
-			case 2 -> Short.toUnsignedLong(
-					seg.get(ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), idx << 1));
-			case 8 -> seg.get(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), idx << 3);
-			default -> Integer.toUnsignedLong(
-					seg.get(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), idx << 2));
-		};
-	}
-
-	private static void writeUnsignedLE(MemorySegment seg, long idx, int width, long value) {
-		switch (width) {
-			case 2 ->
-				seg.set(ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), idx << 1, (short) value);
-			case 8 -> seg.set(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), idx << 3, value);
-			default ->
-				seg.set(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), idx << 2, (int) value);
+	private static byte[] sliceToByteArray(OffHeapSlice slice) {
+		if (slice == null || slice.isNull() || slice.byteSize() == 0L) {
+			return new byte[0];
 		}
+		return slice.toByteArray(0L, Math.toIntExact(slice.byteSize()));
 	}
 
-	public static byte[][] computeCscBytes(int nodeCount, int edgeCount, MemorySegment csrRowOffsets,
-			MemorySegment csrColumnTargets) {
-		try (Arena arena = Arena.ofConfined()) {
-			MemorySegment[] segs = computeCscSegments(arena, nodeCount, edgeCount, csrRowOffsets, csrColumnTargets);
-			if (segs[0] == MemorySegment.NULL) {
+	public static byte[][] computeCscBytes(int nodeCount, int edgeCount, OffHeapSlice csrRowOffsets,
+			OffHeapSlice csrColumnTargets) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			OffHeapSlice[] segs = computeCscSegments(arena, nodeCount, edgeCount, csrRowOffsets, csrColumnTargets);
+			if (segs[0].isNull()) {
 				return new byte[][]{new byte[0], new byte[0]};
 			}
-			return new byte[][]{segs[0].toArray(ValueLayout.JAVA_BYTE), segs[1].toArray(ValueLayout.JAVA_BYTE)};
+			return new byte[][]{sliceToByteArray(segs[0]), sliceToByteArray(segs[1])};
 		}
 	}
 
-	public static byte[][] computeCscBytesWithEdgeIds(int nodeCount, int edgeCount, MemorySegment csrRowOffsets,
-			MemorySegment csrColumnTargets) {
-		try (Arena arena = Arena.ofConfined()) {
-			MemorySegment[] segs = computeCscSegmentsWithEdgeIds(arena, nodeCount, edgeCount, csrRowOffsets,
-					csrColumnTargets);
-			if (segs[0] == MemorySegment.NULL) {
+	public static byte[][] computeCscBytesWithEdgeIds(int nodeCount, int edgeCount, OffHeapSlice csrRowOffsets,
+			OffHeapSlice csrColumnTargets) {
+		return computeCscBytesWithEdgeIds(nodeCount, nodeCount, edgeCount, (byte) 4, (byte) 4, (byte) 4, csrRowOffsets,
+				csrColumnTargets);
+	}
+
+	public static byte[][] computeCscBytesWithEdgeIds(int srcNodeCount, int tgtNodeCount, int edgeCount,
+			byte srcIdWidth, byte tgtIdWidth, byte edgeIdxWidth, OffHeapSlice csrRowOffsets,
+			OffHeapSlice csrColumnTargets) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			OffHeapSlice[] segs = computeCscSegmentsWithEdgeIds(arena, srcNodeCount, tgtNodeCount, edgeCount,
+					srcIdWidth, tgtIdWidth, edgeIdxWidth, csrRowOffsets, csrColumnTargets);
+			if (segs[0].isNull()) {
 				return new byte[][]{new byte[0], new byte[0], new byte[0]};
 			}
-			return new byte[][]{segs[0].toArray(ValueLayout.JAVA_BYTE), segs[1].toArray(ValueLayout.JAVA_BYTE),
-					segs[2].toArray(ValueLayout.JAVA_BYTE)};
+			return new byte[][]{sliceToByteArray(segs[0]), sliceToByteArray(segs[1]), sliceToByteArray(segs[2])};
 		}
 	}
 
@@ -667,24 +668,18 @@ public final class DefaultSnapshotBuilder {
 				List<DomainAttributeEntry> domAttrs = new ArrayList<>();
 				for (int a = 0; a < ld.attributes().size(); a++) {
 					BinarySnapshotLoader.LoadedAttribute la = ld.attributes().get(a);
-					MemorySegment dSeg = ld.getAttributeSegment(a);
-					MemorySegment oSeg = ld.getOffsetsSegment(a);
-					MemorySegment vSeg = ld.getValiditySegment(a);
-					byte[] dBytes = (dSeg != null && dSeg != MemorySegment.NULL)
-							? dSeg.toArray(ValueLayout.JAVA_BYTE)
-							: new byte[0];
-					byte[] oBytes = (oSeg != null && oSeg != MemorySegment.NULL)
-							? oSeg.toArray(ValueLayout.JAVA_BYTE)
-							: new byte[0];
-					byte[] vBytes = (vSeg != null && vSeg != MemorySegment.NULL)
-							? vSeg.toArray(ValueLayout.JAVA_BYTE)
-							: new byte[0];
+					OffHeapSlice dSeg = ld.getAttributeSegment(a);
+					OffHeapSlice oSeg = ld.getOffsetsSegment(a);
+					OffHeapSlice vSeg = ld.getValiditySegment(a);
+					byte[] dBytes = sliceToByteArray(dSeg);
+					byte[] oBytes = sliceToByteArray(oSeg);
+					byte[] vBytes = sliceToByteArray(vSeg);
 					byte rawTypeCode = la.isNullable() ? (byte) (la.typeCode() | 0x80) : la.typeCode();
 					domAttrs.add(new DomainAttributeEntry(la.name(), rawTypeCode, la.dimension(), la.precision(),
 							la.scale(), dBytes, oBytes, vBytes));
 				}
-				domainList.add(new DomainEntry(ld.domainId(), ld.name(), ld.keyType(), ld.nodeCount(),
-						ld.keyAttrIndex(), domAttrs));
+				domainList.add(new DomainEntry(ld.domainId(), ld.name(), ld.keyType(), ld.denseIdWidth(),
+						ld.nodeCount(), ld.keyAttrIndex(), domAttrs));
 			}
 		}
 		if (domainList.isEmpty()) {
@@ -860,11 +855,40 @@ public final class DefaultSnapshotBuilder {
 						? loaded.graph().getRelationSnapshot(rName)
 						: null;
 
+				int[] doms = customRelationDomains.get(rName);
+				if (doms == null) {
+					doms = (relSnap != null && relSnap.getRelationId() >= 0)
+							? new int[]{relSnap.getSrcDomainId(), relSnap.getTgtDomainId()}
+							: new int[]{0, 0};
+				}
+				DomainEntry srcDomEntry = null;
+				DomainEntry tgtDomEntry = null;
+				for (DomainEntry de : domainList) {
+					if (de.domainId() == doms[0]) {
+						srcDomEntry = de;
+					}
+					if (de.domainId() == doms[1]) {
+						tgtDomEntry = de;
+					}
+				}
+				byte relNodeW = (relSnap != null && relSnap.getNodeIdWidth() > 0) ? relSnap.getNodeIdWidth() : (byte) 4;
+				byte relEdgeW = (relSnap != null && relSnap.getEdgeIndexWidth() > 0)
+						? relSnap.getEdgeIndexWidth()
+						: (byte) 4;
+				byte srcW = (targetVersion >= 11 && srcDomEntry != null && srcDomEntry.denseIdWidth() != 0)
+						? srcDomEntry.denseIdWidth()
+						: (relSnap != null ? relSnap.getSrcNodeIdWidth() : relNodeW);
+				byte tgtW = (targetVersion >= 11 && tgtDomEntry != null && tgtDomEntry.denseIdWidth() != 0)
+						? tgtDomEntry.denseIdWidth()
+						: relNodeW;
+				int srcNodeCount = relSnap != null ? relSnap.getNodeCount() : 0;
+				int tgtNodeCount = (tgtDomEntry != null && tgtDomEntry.nodeCount() > 0L)
+						? Math.toIntExact(tgtDomEntry.nodeCount())
+						: (relSnap != null ? relSnap.getTargetNodeCount() : srcNodeCount);
+
 				// Row Offsets
-				MemorySegment rowSeg = relSnap != null ? relSnap.getRowOffsetsSegment() : MemorySegment.NULL;
-				byte[] rowBytes = rowSeg != null && rowSeg != MemorySegment.NULL
-						? rowSeg.toArray(ValueLayout.JAVA_BYTE)
-						: new byte[0];
+				OffHeapSlice rowSeg = relSnap != null ? relSnap.getRowOffsetsSegment() : OffHeapSlice.NULL;
+				byte[] rowBytes = sliceToByteArray(rowSeg);
 				long csrRowOffOffset = 0L;
 				long csrRowOffBytes = rowBytes.length;
 				if (csrRowOffBytes > 0) {
@@ -874,10 +898,8 @@ public final class DefaultSnapshotBuilder {
 				}
 
 				// Column Indices
-				MemorySegment colSeg = relSnap != null ? relSnap.getColumnTargetsSegment() : MemorySegment.NULL;
-				byte[] colBytes = colSeg != null && colSeg != MemorySegment.NULL
-						? colSeg.toArray(ValueLayout.JAVA_BYTE)
-						: new byte[0];
+				OffHeapSlice colSeg = relSnap != null ? relSnap.getColumnTargetsSegment() : OffHeapSlice.NULL;
+				byte[] colBytes = sliceToByteArray(colSeg);
 				long csrColIdxOffset = 0L;
 				long csrColIdxBytes = colBytes.length;
 				if (csrColIdxBytes > 0) {
@@ -903,18 +925,15 @@ public final class DefaultSnapshotBuilder {
 					byte[] cscEidBytes = new byte[0];
 
 					if (sourceHasCsc) {
-						MemorySegment cscRowSeg = relSnap.getCscRowOffsetsSegment();
-						MemorySegment cscColSeg = relSnap.getCscColumnTargetsSegment();
-						MemorySegment cscEidSeg = relSnap.getCscEdgeIdsSegment();
-						if (cscRowSeg != null && cscRowSeg != MemorySegment.NULL)
-							cscRowBytes = cscRowSeg.toArray(ValueLayout.JAVA_BYTE);
-						if (cscColSeg != null && cscColSeg != MemorySegment.NULL)
-							cscColBytes = cscColSeg.toArray(ValueLayout.JAVA_BYTE);
-						if (cscEidSeg != null && cscEidSeg != MemorySegment.NULL && cscEidSeg.byteSize() > 0)
-							cscEidBytes = cscEidSeg.toArray(ValueLayout.JAVA_BYTE);
+						OffHeapSlice cscRowSeg = relSnap.getCscRowOffsetsSegment();
+						OffHeapSlice cscColSeg = relSnap.getCscColumnTargetsSegment();
+						OffHeapSlice cscEidSeg = relSnap.getCscEdgeIdsSegment();
+						cscRowBytes = sliceToByteArray(cscRowSeg);
+						cscColBytes = sliceToByteArray(cscColSeg);
+						cscEidBytes = sliceToByteArray(cscEidSeg);
 					} else if (relSnap != null) {
-						byte[][] comp = computeCscBytesWithEdgeIds(relSnap.getNodeCount(), (int) relSnap.getEdgeCount(),
-								rowSeg, colSeg);
+						byte[][] comp = computeCscBytesWithEdgeIds(srcNodeCount, tgtNodeCount,
+								(int) relSnap.getEdgeCount(), srcW, tgtW, relEdgeW, rowSeg, colSeg);
 						cscRowBytes = comp[0];
 						cscColBytes = comp[1];
 						cscEidBytes = comp[2];
@@ -926,10 +945,12 @@ public final class DefaultSnapshotBuilder {
 						payloadOut.write(cscRowBytes);
 						cscRowOffBytes = cscRowBytes.length;
 
-						align128Out(payloadOut);
-						cscColIdxOffset = payloadBaseOffset + payloadOut.size();
-						payloadOut.write(cscColBytes);
-						cscColIdxBytes = cscColBytes.length;
+						if (cscColBytes.length > 0) {
+							align128Out(payloadOut);
+							cscColIdxOffset = payloadBaseOffset + payloadOut.size();
+							payloadOut.write(cscColBytes);
+							cscColIdxBytes = cscColBytes.length;
+						}
 
 						if (targetVersion >= 11 && cscEidBytes.length > 0) {
 							align128Out(payloadOut);
@@ -956,31 +977,34 @@ public final class DefaultSnapshotBuilder {
 					byte[] cooTgtArr = new byte[0];
 					byte[] cooEidArr = new byte[0];
 					if (sourceHasCoo) {
-						MemorySegment cs = relSnap.getCooSrcSegment();
-						MemorySegment ct = relSnap.getCooTgtSegment();
-						MemorySegment ce = relSnap.getCooEdgeIdsSegment();
-						if (cs != null && cs != MemorySegment.NULL && cs.byteSize() > 0)
-							cooSrcArr = cs.toArray(ValueLayout.JAVA_BYTE);
-						if (ct != null && ct != MemorySegment.NULL && ct.byteSize() > 0)
-							cooTgtArr = ct.toArray(ValueLayout.JAVA_BYTE);
-						if (ce != null && ce != MemorySegment.NULL && ce.byteSize() > 0)
-							cooEidArr = ce.toArray(ValueLayout.JAVA_BYTE);
+						cooSrcArr = sliceToByteArray(relSnap.getCooSrcSegment());
+						cooTgtArr = sliceToByteArray(relSnap.getCooTgtSegment());
+						cooEidArr = sliceToByteArray(relSnap.getCooEdgeIdsSegment());
 						cooOrder = relSnap.getCooOrder();
 					} else if (relSnap.hasCsr() && relSnap.getEdgeCount() > 0) {
-						int nSrc = relSnap.getNodeCount();
+						int nSrc = srcNodeCount;
 						int nE = (int) relSnap.getEdgeCount();
-						ByteBuffer sBuf = ByteBuffer.allocate(nE * 4).order(ByteOrder.LITTLE_ENDIAN);
-						ByteBuffer tBuf = ByteBuffer.allocate(nE * 4).order(ByteOrder.LITTLE_ENDIAN);
+						byte[] sBytes = new byte[Math.multiplyExact(nE, srcW)];
+						byte[] tBytes = new byte[Math.multiplyExact(nE, tgtW)];
+						byte[] eBytes = new byte[Math.multiplyExact(nE, relEdgeW)];
+						OffHeapSlice sSlice = OffHeapSlice.ofArray(sBytes);
+						OffHeapSlice tSlice = OffHeapSlice.ofArray(tBytes);
+						OffHeapSlice eSlice = OffHeapSlice.ofArray(eBytes);
+						long outIdx = 0L;
 						for (int u = 0; u < nSrc; u++) {
-							int start = rowSeg.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, u);
-							int end = rowSeg.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, u + 1);
-							for (int e = start; e < end; e++) {
-								sBuf.putInt(u);
-								tBuf.putInt(colSeg.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, e));
+							long start = rowSeg.readUnsignedWidthLE(u, relEdgeW);
+							long end = rowSeg.readUnsignedWidthLE(u + 1L, relEdgeW);
+							for (long e = start; e < end; e++) {
+								long tgt = colSeg.readUnsignedWidthLE(e, tgtW);
+								sSlice.writeUnsignedWidthLE(outIdx, srcW, u);
+								tSlice.writeUnsignedWidthLE(outIdx, tgtW, tgt);
+								eSlice.writeUnsignedWidthLE(outIdx, relEdgeW, e);
+								outIdx++;
 							}
 						}
-						cooSrcArr = sBuf.array();
-						cooTgtArr = tBuf.array();
+						cooSrcArr = sBytes;
+						cooTgtArr = tBytes;
+						cooEidArr = eBytes;
 						cooOrder = 2; // SRC_TGT
 					}
 					if (cooSrcArr.length > 0 && cooTgtArr.length > 0) {
@@ -1004,11 +1028,12 @@ public final class DefaultSnapshotBuilder {
 				}
 
 				byte encodingId = 0x00; // RAW
-				long nodeCount = relSnap != null ? relSnap.getNodeCount() : 0;
+				long nodeCount = srcNodeCount;
 				long edgeCount = relSnap != null ? (int) relSnap.getEdgeCount() : 0;
 
-				List<MemorySegment> attrSegs = relSnap != null ? relSnap.getAttributeSegments() : List.of();
-				List<MemorySegment> valSegs = relSnap != null ? relSnap.getValiditySegments() : List.of();
+				List<OffHeapSlice> attrSegs = relSnap != null ? relSnap.getAttributeSegments() : List.of();
+				List<OffHeapSlice> valSegs = relSnap != null ? relSnap.getValiditySegments() : List.of();
+				List<OffHeapSlice> offsSegs = relSnap != null ? relSnap.getOffsetsSegments() : List.of();
 				int attrCount = attrSegs.size();
 				ByteBuffer attrDescsBuf = ByteBuffer.allocate(attrCount * 44).order(ByteOrder.LITTLE_ENDIAN);
 
@@ -1025,8 +1050,8 @@ public final class DefaultSnapshotBuilder {
 					if (typeCode == 0) {
 						typeCode = 0x06; // default float32
 					}
-					MemorySegment valSeg = (a < valSegs.size()) ? valSegs.get(a) : MemorySegment.NULL;
-					boolean hasValidity = valSeg != null && valSeg != MemorySegment.NULL && valSeg.byteSize() > 0;
+					OffHeapSlice valSeg = (a < valSegs.size()) ? valSegs.get(a) : OffHeapSlice.NULL;
+					boolean hasValidity = valSeg != null && !valSeg.isNull() && valSeg.byteSize() > 0;
 					if (hasValidity) {
 						typeCode = (byte) (typeCode | 0x80);
 					}
@@ -1039,18 +1064,29 @@ public final class DefaultSnapshotBuilder {
 						long numBits = (edgeCount > 0) ? edgeCount : nodeCount;
 						long rawBitmapBytes = ((numBits + 63) / 64) * 8;
 						int paddedBitmapBytes = (int) ((rawBitmapBytes + 127) & ~127L);
-						byte[] valBytes = valSeg.toArray(ValueLayout.JAVA_BYTE);
+						byte[] valBytes = sliceToByteArray(valSeg);
 						byte[] paddedVal = new byte[Math.max(paddedBitmapBytes, valBytes.length)];
 						System.arraycopy(valBytes, 0, paddedVal, 0, valBytes.length);
 						payloadOut.write(paddedVal);
 						attrDataBytes += paddedVal.length;
 					}
 
-					MemorySegment dataSeg = attrSegs.get(a);
-					if (dataSeg != null && dataSeg != MemorySegment.NULL && dataSeg.byteSize() > 0) {
-						byte[] dataBytes = dataSeg.toArray(ValueLayout.JAVA_BYTE);
+					OffHeapSlice dataSeg = attrSegs.get(a);
+					if (dataSeg != null && !dataSeg.isNull() && dataSeg.byteSize() > 0) {
+						byte[] dataBytes = sliceToByteArray(dataSeg);
 						payloadOut.write(dataBytes);
 						attrDataBytes += dataBytes.length;
+					}
+
+					long attrOffsOffset = 0L;
+					long attrOffsBytes = 0L;
+					OffHeapSlice attrOffsSeg = (a < offsSegs.size()) ? offsSegs.get(a) : OffHeapSlice.NULL;
+					if (attrOffsSeg != null && !attrOffsSeg.isNull() && attrOffsSeg.byteSize() > 0) {
+						align128Out(payloadOut);
+						attrOffsOffset = payloadBaseOffset + payloadOut.size();
+						byte[] offsBytes = sliceToByteArray(attrOffsSeg);
+						payloadOut.write(offsBytes);
+						attrOffsBytes = offsBytes.length;
 					}
 
 					int attrScale = (loadedAttr != null) ? loadedAttr.scale() : 0;
@@ -1062,20 +1098,15 @@ public final class DefaultSnapshotBuilder {
 					attrDescsBuf.put((byte) attrScale); // reserved1 (scale for DECIMAL64)
 					attrDescsBuf.putShort((short) attrPrecision); // reserved2 (precision for DECIMAL64)
 					attrDescsBuf.putInt(attrDimension); // dimension
-					attrDescsBuf.putLong(attrDataOff);
+					attrDescsBuf.putLong(attrDataBytes > 0 ? attrDataOff : 0L);
 					attrDescsBuf.putLong(attrDataBytes);
-					attrDescsBuf.putLong(0L); // offsets_off
-					attrDescsBuf.putLong(0L); // offsets_bytes
+					attrDescsBuf.putLong(attrOffsOffset);
+					attrDescsBuf.putLong(attrOffsBytes);
 				}
 
 				// Relation Entry (128B in v0.9/v0.10, 192B in v0.11) + Attribute Descriptors
 				// (44 Bytes each)
 				int rNameOff = relNameOffsets.get(relIdx);
-				int[] doms = customRelationDomains.getOrDefault(rName, new int[]{0, 0});
-				byte relNodeW = (relSnap != null && relSnap.getNodeIdWidth() > 0) ? relSnap.getNodeIdWidth() : (byte) 4;
-				byte relEdgeW = (relSnap != null && relSnap.getEdgeIndexWidth() > 0)
-						? relSnap.getEdgeIndexWidth()
-						: (byte) 4;
 				ByteBuffer relBuf = ByteBuffer.allocate(relEntryBytes + attrCount * 44).order(ByteOrder.LITTLE_ENDIAN);
 				relBuf.putShort((short) relIdx); // relation_id
 				relBuf.putShort((short) doms[0]); // src_domain_id
@@ -1256,11 +1287,19 @@ public final class DefaultSnapshotBuilder {
 			align4kOut(finalOut);
 			int footerStart = finalOut.size();
 
-			Map<String, String> mergedMetadata = new HashMap<>(this.metadata);
+			Map<String, String> mergedMetadata = new LinkedHashMap<>(this.metadata);
 			if (loaded != null && loaded.getMetadataMap() != null) {
 				for (var e : loaded.getMetadataMap().entrySet()) {
 					mergedMetadata.putIfAbsent(e.getKey(), e.getValue());
 				}
+			}
+			// Canonical §6.3 payload SHA-256 over [0, footerStart)
+			try {
+				java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+				md.update(finalOut.toByteArray(), 0, footerStart);
+				mergedMetadata.put("impulse.sha256", java.util.HexFormat.of().formatHex(md.digest()));
+			} catch (java.security.NoSuchAlgorithmException e) {
+				throw new IllegalStateException("SHA-256 MessageDigest unavailable", e);
 			}
 
 			ByteBuffer metaBuf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN);

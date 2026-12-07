@@ -110,4 +110,40 @@ class ImpulseLayoutsV0_10Test {
 		assertThat(IDX_OFF_PAYLOAD_FEATURE_MASK).isEqualTo(32);
 		assertThat(IDX_OFF_RESERVED_PADDING).isEqualTo(40);
 	}
+
+	@Test
+	@DisplayName("Test Section 2.3 Relation Directory Entry (128B) field byte offsets")
+	void testRelationDirectoryEntryFieldOffsets() {
+		assertThat(REL_OFF_RELATION_ID).isEqualTo(0);
+		assertThat(REL_OFF_SRC_DOMAIN_ID).isEqualTo(2);
+		assertThat(REL_OFF_TGT_DOMAIN_ID).isEqualTo(4);
+		assertThat(REL_OFF_ENCODING_ID).isEqualTo(6);
+		assertThat(REL_OFF_NODE_ID_WIDTH).isEqualTo(7);
+		assertThat(REL_OFF_EDGE_INDEX_WIDTH).isEqualTo(8);
+		assertThat(REL_OFF_RESERVED1).isEqualTo(9);
+		assertThat(REL_OFF_NAME_OFFSET).isEqualTo(12);
+		assertThat(REL_OFF_NODE_COUNT).isEqualTo(16);
+		assertThat(REL_OFF_EDGE_COUNT).isEqualTo(24);
+		assertThat(REL_OFF_SECTION_FEATURES).isEqualTo(32);
+		assertThat(REL_OFF_CSR_ROW_OFF_OFFSET).isEqualTo(40);
+		assertThat(REL_OFF_CSR_ROW_OFF_BYTES).isEqualTo(48);
+		assertThat(REL_OFF_CSR_COL_IDX_OFFSET).isEqualTo(56);
+		assertThat(REL_OFF_CSR_COL_IDX_BYTES).isEqualTo(64);
+		assertThat(REL_OFF_CSC_ROW_OFF_OFFSET).isEqualTo(72);
+		assertThat(REL_OFF_CSC_ROW_OFF_BYTES).isEqualTo(80);
+		assertThat(REL_OFF_CSC_COL_IDX_OFFSET).isEqualTo(88);
+		assertThat(REL_OFF_CSC_COL_IDX_BYTES).isEqualTo(96);
+		assertThat(REL_OFF_ATTR_COUNT).isEqualTo(104);
+		assertThat(REL_OFF_RESERVED2).isEqualTo(106);
+		assertThat(REL_OFF_RESERVED2 + 22).isEqualTo(RELATION_ENTRY_BYTES);
+	}
+
+	@Test
+	@DisplayName("Test 16-Byte Footer Trailer field byte offsets")
+	void testFooterTrailerFieldOffsets() {
+		assertThat(FTR_OFF_FOOTER_LENGTH).isEqualTo(0);
+		assertThat(FTR_OFF_SPEC_VERSION).isEqualTo(8);
+		assertThat(FTR_OFF_FOOTER_MAGIC).isEqualTo(12);
+		assertThat(FTR_OFF_FOOTER_MAGIC + 4).isEqualTo(FOOTER_TRAILER_BYTES);
+	}
 }

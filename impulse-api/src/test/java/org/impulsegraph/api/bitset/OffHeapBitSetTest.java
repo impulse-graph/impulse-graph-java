@@ -3,9 +3,8 @@ package org.impulsegraph.api.bitset;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -18,7 +17,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test basic set, get, clear, cardinality, and isEmpty operations")
 	void testBasicSetGetClear() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet bitSet = new OffHeapBitSet(arena, 128);
 
 			assertThat(bitSet.isEmpty()).isTrue();
@@ -57,7 +56,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test simulated flip operations toggling bit states")
 	void testFlipSimulation() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet bitSet = new OffHeapBitSet(arena, 256);
 
 			for (int i = 0; i < 100; i += 2) {
@@ -89,7 +88,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test nextSetBit traversal across word boundaries and edge conditions")
 	void testNextSetBit() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet bitSet = new OffHeapBitSet(arena, 300);
 
 			assertThat(bitSet.nextSetBit(0)).isEqualTo(-1);
@@ -119,7 +118,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test previousSetBit backwards traversal simulation")
 	void testPreviousSetBitSimulation() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet bitSet = new OffHeapBitSet(arena, 200);
 			bitSet.set(10);
 			bitSet.set(50);
@@ -151,7 +150,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test SIMD vector OR operation across 2048-bit frontiers")
 	void testSimdVectorOr() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			int bitCount = 2048;
 			OffHeapBitSet bs1 = new OffHeapBitSet(arena, bitCount);
 			OffHeapBitSet bs2 = new OffHeapBitSet(arena, bitCount);
@@ -175,7 +174,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test SIMD vector AND operation and zeroing of trailing words")
 	void testSimdVectorAnd() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			int bitCount1 = 2048;
 			int bitCount2 = 1024;
 			OffHeapBitSet bs1 = new OffHeapBitSet(arena, bitCount1);
@@ -202,7 +201,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test SIMD vector ANDNOT operation")
 	void testSimdVectorAndNot() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			int bitCount = 2048;
 			OffHeapBitSet bs1 = new OffHeapBitSet(arena, bitCount);
 			OffHeapBitSet bs2 = new OffHeapBitSet(arena, bitCount);
@@ -226,7 +225,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test simulated XOR vector algebra")
 	void testXorSimulation() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			int bitCount = 512;
 			OffHeapBitSet a = new OffHeapBitSet(arena, bitCount);
 			OffHeapBitSet b = new OffHeapBitSet(arena, bitCount);
@@ -259,7 +258,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test interop with generic non-OffHeapBitSet ImpulseBitSet instances (else branches)")
 	void testGenericImpulseBitSetInterop() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet bs = new OffHeapBitSet(arena, 256);
 			bs.set(10);
 			bs.set(20);
@@ -301,7 +300,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test bounds checking for set, get, clear, and nextSetBit")
 	void testBoundsChecks() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet bs = new OffHeapBitSet(arena, 64);
 
 			// Indices outside word count should safely return false or no-op
@@ -328,7 +327,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test simulated capacity growth / resize")
 	void testResizeCapacityGrowth() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet initial = new OffHeapBitSet(arena, 64);
 			initial.set(1);
 			initial.set(42);
@@ -355,8 +354,8 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test constructor with pre-allocated MemorySegment")
 	void testPreAllocatedSegmentConstructor() {
-		try (Arena arena = Arena.ofConfined()) {
-			MemorySegment segment = arena.allocate(32 * ValueLayout.JAVA_LONG.byteSize());
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			OffHeapSlice segment = arena.allocate(32L * 8L);
 			OffHeapBitSet bs = new OffHeapBitSet(segment, 2048);
 
 			bs.set(500);
@@ -371,7 +370,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test forEachSetBit consumer traversal")
 	void testForEachSetBit() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet bs = new OffHeapBitSet(arena, 200);
 			bs.set(5);
 			bs.set(42);
@@ -388,7 +387,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("Test toStream and iterator methods")
 	void testToStreamAndIterator() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet bs = new OffHeapBitSet(arena, 200);
 			bs.set(3);
 			bs.set(17);
@@ -420,7 +419,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("MC/DC: Active word-range watermarks [minWord .. maxWord], maxPossibleCardinality, and clear(bitIndex) contraction")
 	void testActiveWordRangeWatermarksAndClearContractionMcdc() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet bs = new OffHeapBitSet(arena, 640); // 10 words (0..9)
 			assertThat(bs.wordCount()).isEqualTo(10);
 			assertThat(bs.maxPossibleCardinality()).isEqualTo(0);
@@ -492,8 +491,8 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("MC/DC: Pre-allocated segment constructors (isZeroed true vs false) and lazy isEmpty watermark reset")
 	void testPreAllocatedIsZeroedAndLazyIsEmptyReset() {
-		try (Arena arena = Arena.ofConfined()) {
-			MemorySegment seg = arena.allocate(4 * ValueLayout.JAVA_LONG.byteSize());
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			OffHeapSlice seg = arena.allocate(4L * 8L);
 			// Unzeroed assumption (isZeroed = false): minWord = 0, maxWord = 3
 			OffHeapBitSet unzeroed = new OffHeapBitSet(seg, 256, false);
 			assertThat(unzeroed.maxPossibleCardinality()).isEqualTo(256);
@@ -512,7 +511,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("MC/DC: isSubsetOf across OffHeapBitSet watermarks, capacity mismatches, and generic ImpulseBitSet fallback")
 	void testIsSubsetOfMcdc() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet a = new OffHeapBitSet(arena, 512); // 8 words
 			OffHeapBitSet b = new OffHeapBitSet(arena, 512); // 8 words
 			OffHeapBitSet small = new OffHeapBitSet(arena, 128); // 2 words
@@ -558,7 +557,7 @@ class OffHeapBitSetTest {
 	@Test
 	@DisplayName("MC/DC: Word-range bounded OR, AND, and ANDNOT edge cases (empty, disjoint ranges, capacity clipping)")
 	void testWordRangeBoundedOrAndAndNotEdgeCasesMcdc() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet a = new OffHeapBitSet(arena, 512); // 8 words (0..7)
 			OffHeapBitSet b = new OffHeapBitSet(arena, 512); // 8 words (0..7)
 			OffHeapBitSet wide = new OffHeapBitSet(arena, 1024); // 16 words (0..15)

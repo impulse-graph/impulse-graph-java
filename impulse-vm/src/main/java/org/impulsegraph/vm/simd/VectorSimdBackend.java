@@ -160,7 +160,7 @@ public final class VectorSimdBackend implements SimdBackend {
 			}
 			long nonNan = 0L;
 			int j = 0;
-			int vEnd = cnt & ~(LANES - 1);
+			int vEnd = F64.loopBound(cnt);
 			switch (subop) {
 				case 0 -> {
 					for (; j < vEnd; j += LANES) {
@@ -249,7 +249,7 @@ public final class VectorSimdBackend implements SimdBackend {
 			}
 			long nonNan = 0L;
 			int j = 0;
-			int vEnd = cnt & ~(LANES - 1);
+			int vEnd = F64.loopBound(cnt);
 			switch (subop) {
 				case 0 -> {
 					for (; j < vEnd; j += LANES) {
@@ -325,7 +325,7 @@ public final class VectorSimdBackend implements SimdBackend {
 			}
 			long nonNan = 0L;
 			int j = 0;
-			int vEnd = cnt & ~(LANES - 1);
+			int vEnd = F64.loopBound(cnt);
 			switch (subop) {
 				case 8 -> {
 					for (; j < vEnd; j += LANES) {
@@ -394,7 +394,7 @@ public final class VectorSimdBackend implements SimdBackend {
 			}
 			long nonNan = 0L;
 			int j = 0;
-			int vEnd = cnt & ~(LANES - 1);
+			int vEnd = F64.loopBound(cnt);
 			for (; j < vEnd; j += LANES) {
 				DoubleVector v = DoubleVector.fromArray(F64, out, base + j);
 				long ok = v.eq(v).toLong();
@@ -445,7 +445,7 @@ public final class VectorSimdBackend implements SimdBackend {
 			long vm = 0L;
 			long dm = 0L;
 			int j = 0;
-			int vEnd = cnt & ~(LANES - 1);
+			int vEnd = F64.loopBound(cnt);
 			switch (subop) {
 				case 0 -> {
 					for (; j < vEnd; j += LANES) {
@@ -536,7 +536,7 @@ public final class VectorSimdBackend implements SimdBackend {
 			long vm = 0L;
 			long dm = 0L;
 			int j = 0;
-			int vEnd = cnt & ~(LANES - 1);
+			int vEnd = F64.loopBound(cnt);
 			switch (subop) {
 				case 0 -> {
 					for (; j < vEnd; j += LANES) {
@@ -618,6 +618,6 @@ public final class VectorSimdBackend implements SimdBackend {
 
 	@Override
 	public int b2fExtractWords(long[] valid, long[] data, int n, int[] outIds) {
-		return ScalarSimdBackend.INSTANCE.b2fExtractWords(valid, data, n, outIds);
+		return SimdBitOps.b2fExtractWords(valid, data, n, outIds);
 	}
 }

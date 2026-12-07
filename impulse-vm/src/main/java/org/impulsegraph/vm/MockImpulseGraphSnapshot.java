@@ -161,7 +161,7 @@ public class MockImpulseGraphSnapshot implements ImpulseGraphSnapshot {
 		return "";
 	}
 	@Override
-	public java.lang.foreign.MemorySegment getRelationTargetsSegment(String relationName) {
+	public org.impulsegraph.api.memory.OffHeapSlice getRelationTargetsSegment(String relationName) {
 		return null;
 	}
 	@Override

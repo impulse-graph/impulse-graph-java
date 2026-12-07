@@ -5,9 +5,8 @@ import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -101,19 +100,19 @@ public final class ZeroAllocAllOpcodesTest {
 		}
 		roff[N] = E;
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// Off-heap f64 node attribute (typeCode = 7) and i64 edge attribute (typeCode =
 			// 4)
-			MemorySegment nodeAttrSeg = arena.allocate((long) N * 8L, 8);
+			OffHeapSlice nodeAttrSeg = arena.allocate((long) N * 8L, 8L);
 			for (int u = 0; u < N; u++) {
-				nodeAttrSeg.set(ValueLayout.JAVA_DOUBLE_UNALIGNED, (long) u * 8L, (u + 1) * 0.5);
+				nodeAttrSeg.setDoubleAtIndexLE(u, (u + 1) * 0.5);
 			}
 			ImpulseSnapshotView.OffHeapAttrColumn offNodeAttr = new ImpulseSnapshotView.OffHeapAttrColumn((byte) 7, N,
 					false, nodeAttrSeg, null, null);
 
-			MemorySegment edgeAttrSeg = arena.allocate((long) E * 8L, 8);
+			OffHeapSlice edgeAttrSeg = arena.allocate((long) E * 8L, 8L);
 			for (int e = 0; e < E; e++) {
-				edgeAttrSeg.set(ValueLayout.JAVA_LONG_UNALIGNED, (long) e * 8L, (e % 7) + 1L);
+				edgeAttrSeg.setLongAtIndexLE(e, (e % 7) + 1L);
 			}
 			ImpulseSnapshotView.OffHeapAttrColumn offEdgeAttr = new ImpulseSnapshotView.OffHeapAttrColumn((byte) 4, E,
 					false, edgeAttrSeg, null, null);
@@ -215,7 +214,7 @@ public final class ZeroAllocAllOpcodesTest {
 		if (!Files.exists(imps)) {
 			return;
 		}
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			var loaded = BinarySnapshotLoader.loadSnapshot(imps, arena);
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(loaded.graph());
 			int[] domCards = new int[view.domainCards.length];

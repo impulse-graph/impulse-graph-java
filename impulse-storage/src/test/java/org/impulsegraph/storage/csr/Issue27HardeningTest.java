@@ -1,7 +1,6 @@
 package org.impulsegraph.storage.csr;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Map;
@@ -31,7 +30,7 @@ class Issue27HardeningTest {
 	@Test
 	@DisplayName("Valid snapshot passes CRC check and required_features validation")
 	void testValidSnapshotLoads() throws Exception {
-		Arena arena = Arena.ofShared();
+		OffHeapArena arena = OffHeapArena.ofShared();
 		RelationSnapshot rel = new RelationSnapshot(arena, 2, 2, new int[]{0, 1, 2}, new int[]{10, 11});
 		GraphSnapshot graph = new GraphSnapshot(arena, Map.of("u2g", rel));
 		byte[] snapBytes = DefaultSnapshotBuilder.writeSnapshotBytes(graph);
@@ -45,7 +44,7 @@ class Issue27HardeningTest {
 	@Test
 	@DisplayName("Header CRC-16 mismatch is unconditionally rejected")
 	void testHeaderCrcMismatchRejected() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			RelationSnapshot rel = new RelationSnapshot(arena, 2, 2, new int[]{0, 1, 2}, new int[]{10, 11});
 			GraphSnapshot graph = new GraphSnapshot(arena, Map.of("u2g", rel));
 			byte[] snapBytes = DefaultSnapshotBuilder.writeSnapshotBytes(graph);
@@ -64,7 +63,7 @@ class Issue27HardeningTest {
 	@Test
 	@DisplayName("Unknown required_features bitmask is rejected")
 	void testUnknownRequiredFeaturesRejected() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			RelationSnapshot rel = new RelationSnapshot(arena, 2, 2, new int[]{0, 1, 2}, new int[]{10, 11});
 			GraphSnapshot graph = new GraphSnapshot(arena, Map.of("u2g", rel));
 			byte[] snapBytes = DefaultSnapshotBuilder.writeSnapshotBytes(graph);
@@ -91,7 +90,7 @@ class Issue27HardeningTest {
 	@Test
 	@DisplayName("Undersized CSR row_offsets segment is rejected with IllegalArgumentException")
 	void testUndersizedCsrRowOffsetsRejected() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			RelationSnapshot rel = new RelationSnapshot(arena, 2, 2, new int[]{0, 1, 2}, new int[]{10, 11});
 			GraphSnapshot graph = new GraphSnapshot(arena, Map.of("u2g", rel));
 			byte[] snapBytes = DefaultSnapshotBuilder.writeSnapshotBytes(graph);
@@ -142,7 +141,7 @@ class Issue27HardeningTest {
 	@Test
 	@DisplayName("Undersized CSR col_idx targets segment is rejected with IllegalArgumentException")
 	void testUndersizedCsrTargetsRejected() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			RelationSnapshot rel = new RelationSnapshot(arena, 2, 2, new int[]{0, 1, 2}, new int[]{10, 11});
 			GraphSnapshot graph = new GraphSnapshot(arena, Map.of("u2g", rel));
 			byte[] snapBytes = DefaultSnapshotBuilder.writeSnapshotBytes(graph);

@@ -6,7 +6,7 @@ import org.impulsegraph.storage.csr.GraphSnapshot;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -134,7 +134,7 @@ public final class ImpulseIndexScanFloatU64Test {
 		int n = vals.length;
 
 		Path path;
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot raw = new GraphSnapshot(arena, Map.of());
 			byte[] data = packDoubles(vals);
 			byte[] vbits = packValidity(valid);
@@ -150,7 +150,7 @@ public final class ImpulseIndexScanFloatU64Test {
 			Files.write(path, bytes);
 		}
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			assertNotNull(view.getPermutationIndex(0, 0));
@@ -198,7 +198,7 @@ public final class ImpulseIndexScanFloatU64Test {
 		int n = vals.length;
 
 		Path path;
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot raw = new GraphSnapshot(arena, Map.of());
 			byte[] data = packLongs(vals);
 			byte[] vbits = packValidity(valid);
@@ -213,7 +213,7 @@ public final class ImpulseIndexScanFloatU64Test {
 			Files.write(path, bytes);
 		}
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			assertNotNull(view.getPermutationIndex(0, 0));

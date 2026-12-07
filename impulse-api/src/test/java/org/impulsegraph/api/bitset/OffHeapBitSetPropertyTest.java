@@ -2,7 +2,7 @@ package org.impulsegraph.api.bitset;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.util.BitSet;
 import java.util.List;
 import net.jqwik.api.Arbitraries;
@@ -20,7 +20,7 @@ class OffHeapBitSetPropertyTest {
 	@Label("Property: set/get/cardinality/isEmpty parity with java.util.BitSet")
 	void propertySetAndGetMatchJavaBitSet(@ForAll @IntRange(min = 64, max = 2048) int bitCount,
 			@ForAll("randomIndices") List<Integer> indices) {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet offHeap = new OffHeapBitSet(arena, bitCount);
 			BitSet javaBitSet = new BitSet(bitCount);
 
@@ -44,7 +44,7 @@ class OffHeapBitSetPropertyTest {
 	@Label("Property: clear parity with java.util.BitSet")
 	void propertyClearMatchesJavaBitSet(@ForAll @IntRange(min = 64, max = 2048) int bitCount,
 			@ForAll("randomIndices") List<Integer> setIndices, @ForAll("randomIndices") List<Integer> clearIndices) {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet offHeap = new OffHeapBitSet(arena, bitCount);
 			BitSet javaBitSet = new BitSet(bitCount);
 
@@ -75,7 +75,7 @@ class OffHeapBitSetPropertyTest {
 	@Label("Property: nextSetBit traversal parity with java.util.BitSet")
 	void propertyNextSetBitMatchesJavaBitSet(@ForAll @IntRange(min = 64, max = 2048) int bitCount,
 			@ForAll("randomIndices") List<Integer> setIndices, @ForAll("probeIndices") List<Integer> probes) {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet offHeap = new OffHeapBitSet(arena, bitCount);
 			BitSet javaBitSet = new BitSet(bitCount);
 
@@ -104,7 +104,7 @@ class OffHeapBitSetPropertyTest {
 	@Label("Property: SIMD Bitwise OR parity with java.util.BitSet")
 	void propertyBitwiseOrMatchesJavaBitSet(@ForAll @IntRange(min = 64, max = 2048) int bitCount,
 			@ForAll("randomIndices") List<Integer> set1, @ForAll("randomIndices") List<Integer> set2) {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet offHeap1 = new OffHeapBitSet(arena, bitCount);
 			OffHeapBitSet offHeap2 = new OffHeapBitSet(arena, bitCount);
 			BitSet javaBitSet1 = new BitSet(bitCount);
@@ -137,7 +137,7 @@ class OffHeapBitSetPropertyTest {
 	@Label("Property: SIMD Bitwise AND parity with java.util.BitSet")
 	void propertyBitwiseAndMatchesJavaBitSet(@ForAll @IntRange(min = 64, max = 2048) int bitCount,
 			@ForAll("randomIndices") List<Integer> set1, @ForAll("randomIndices") List<Integer> set2) {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet offHeap1 = new OffHeapBitSet(arena, bitCount);
 			OffHeapBitSet offHeap2 = new OffHeapBitSet(arena, bitCount);
 			BitSet javaBitSet1 = new BitSet(bitCount);
@@ -170,7 +170,7 @@ class OffHeapBitSetPropertyTest {
 	@Label("Property: SIMD Bitwise ANDNOT parity with java.util.BitSet")
 	void propertyBitwiseAndNotMatchesJavaBitSet(@ForAll @IntRange(min = 64, max = 2048) int bitCount,
 			@ForAll("randomIndices") List<Integer> set1, @ForAll("randomIndices") List<Integer> set2) {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet offHeap1 = new OffHeapBitSet(arena, bitCount);
 			OffHeapBitSet offHeap2 = new OffHeapBitSet(arena, bitCount);
 			BitSet javaBitSet1 = new BitSet(bitCount);
@@ -203,7 +203,7 @@ class OffHeapBitSetPropertyTest {
 	@Label("Property: toStream parity with java.util.BitSet.stream()")
 	void propertyStreamMatchesJavaBitSet(@ForAll @IntRange(min = 64, max = 1024) int bitCount,
 			@ForAll("randomIndices") List<Integer> setIndices) {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			OffHeapBitSet offHeap = new OffHeapBitSet(arena, bitCount);
 			BitSet javaBitSet = new BitSet(bitCount);
 

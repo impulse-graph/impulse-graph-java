@@ -10,7 +10,7 @@ import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DisplayName("CompiledQuery Blue/Green Rebinding Tests (v0.11)")
 public class CompiledQueryRebindTest {
 
-	private static ImpulseGraphSnapshot createSnapshot(Arena arena, String relName, int srcNode, int tgtNode) {
+	private static ImpulseGraphSnapshot createSnapshot(OffHeapArena arena, String relName, int srcNode, int tgtNode) {
 		int maxNode = Math.max(srcNode, tgtNode) + 1;
 		int[] offsets = new int[maxNode + 1];
 		for (int i = srcNode + 1; i <= maxNode; i++) {
@@ -34,7 +34,7 @@ public class CompiledQueryRebindTest {
 	@Test
 	@DisplayName("Rebind to exact same snapshot reference is a no-op")
 	public void testRebindToSameSnapshotIsNoOp() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot snap = createSnapshot(arena, "knows", 0, 5);
 			ImpulseGraphQuery<ImpulseBitSet> query = ImpulseGraphQuery.<ImpulseBitSet>builder()
 					.input("USER", ArgType.SINGLE_NODE).walkEdge("knows").collect(ReturnType.ROARING_BITSET);
@@ -48,7 +48,7 @@ public class CompiledQueryRebindTest {
 	@Test
 	@DisplayName("Rebind to new snapshot routes query to new graph topology and permuted relation IDs")
 	public void testRebindToNewSnapshotTopologyAndPermutedRelationIds() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot snapshotA = createSnapshot(arena, "knows", 0, 10);
 
 			// Snapshot B puts "other" at relId 0 and "knows" at relId 1 (0 -> 20)
@@ -85,7 +85,7 @@ public class CompiledQueryRebindTest {
 	@Test
 	@DisplayName("Rebind rejects null snapshot")
 	public void testRebindRejectsNull() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot snap = createSnapshot(arena, "knows", 0, 5);
 			ImpulseGraphQuery<ImpulseBitSet> query = ImpulseGraphQuery.<ImpulseBitSet>builder()
 					.input("USER", ArgType.SINGLE_NODE).walkEdge("knows").collect(ReturnType.ROARING_BITSET);

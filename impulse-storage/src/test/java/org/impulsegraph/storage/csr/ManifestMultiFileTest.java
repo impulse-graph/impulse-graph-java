@@ -4,9 +4,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.io.File;
 import java.io.IOException;
-import java.lang.foreign.Arena;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -36,7 +36,7 @@ class ManifestMultiFileTest {
 	void testLoadFromManifest() throws IOException {
 		Path manifestPath = getManifestPath();
 
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			BinarySnapshotLoader.LoadedSnapshot snapshot = BinarySnapshotLoader.loadFromManifest(manifestPath, arena);
 
 			assertNotNull(snapshot, "Snapshot should not be null");

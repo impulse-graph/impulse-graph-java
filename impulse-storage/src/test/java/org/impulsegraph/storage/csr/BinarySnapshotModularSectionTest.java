@@ -4,8 +4,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.io.IOException;
-import java.lang.foreign.Arena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -103,7 +103,7 @@ public class BinarySnapshotModularSectionTest {
 		bytes[bytes.length - 1] ^= 0xFF;
 
 		assertThrows(IllegalStateException.class, () -> {
-			BinarySnapshotLoader.loadSnapshot(bytes, Arena.ofAuto(), true);
+			BinarySnapshotLoader.loadSnapshot(bytes, OffHeapArena.ofAuto(), true);
 		}, "Mutated payload MUST trigger SHA-256 checksum mismatch exception");
 	}
 
@@ -115,7 +115,7 @@ public class BinarySnapshotModularSectionTest {
 		bytes[0] = 0x00;
 
 		assertThrows(IllegalArgumentException.class, () -> {
-			BinarySnapshotLoader.loadSnapshot(bytes, Arena.ofAuto(), false);
+			BinarySnapshotLoader.loadSnapshot(bytes, OffHeapArena.ofAuto(), false);
 		}, "Corrupt magic bytes MUST trigger invalid magic exception");
 	}
 
@@ -125,7 +125,7 @@ public class BinarySnapshotModularSectionTest {
 		byte[] truncated = new byte[30]; // Truncated header
 
 		assertThrows(IllegalArgumentException.class, () -> {
-			BinarySnapshotLoader.loadSnapshot(truncated, Arena.ofAuto(), false);
+			BinarySnapshotLoader.loadSnapshot(truncated, OffHeapArena.ofAuto(), false);
 		}, "Truncated header buffer MUST trigger underflow exception");
 	}
 
@@ -167,27 +167,27 @@ public class BinarySnapshotModularSectionTest {
 	@DisplayName("7. Test 5-Way Encoding Matrix (RAW_UINT32, DELTA_VBYTE, HYBRID_UINT16_UINT32)")
 	void testEncodingMatrixSupport() throws IOException {
 		BinarySnapshotLoader.LoadedSnapshot s1 = BinarySnapshotLoader.loadSnapshot(Files.readAllBytes(fixtureUnoptRaw),
-				Arena.ofAuto());
+				OffHeapArena.ofAuto());
 		assertNotNull(s1);
 		assertEquals(1000000, s1.graph().getAllRelationSnapshots().values().iterator().next().getEdgeCount());
 
 		BinarySnapshotLoader.LoadedSnapshot s2 = BinarySnapshotLoader
-				.loadSnapshot(Files.readAllBytes(fixtureUnoptVbyte), Arena.ofAuto());
+				.loadSnapshot(Files.readAllBytes(fixtureUnoptVbyte), OffHeapArena.ofAuto());
 		assertNotNull(s2);
 		assertEquals(1000000, s2.graph().getAllRelationSnapshots().values().iterator().next().getEdgeCount());
 
 		BinarySnapshotLoader.LoadedSnapshot s3 = BinarySnapshotLoader.loadSnapshot(Files.readAllBytes(fixtureOptRaw),
-				Arena.ofAuto());
+				OffHeapArena.ofAuto());
 		assertNotNull(s3);
 		assertEquals(1000000, s3.graph().getAllRelationSnapshots().values().iterator().next().getEdgeCount());
 
 		BinarySnapshotLoader.LoadedSnapshot s4 = BinarySnapshotLoader.loadSnapshot(Files.readAllBytes(fixtureOptVbyte),
-				Arena.ofAuto());
+				OffHeapArena.ofAuto());
 		assertNotNull(s4);
 		assertEquals(1000000, s4.graph().getAllRelationSnapshots().values().iterator().next().getEdgeCount());
 
 		BinarySnapshotLoader.LoadedSnapshot s5 = BinarySnapshotLoader.loadSnapshot(Files.readAllBytes(fixtureOptHybrid),
-				Arena.ofAuto());
+				OffHeapArena.ofAuto());
 		assertNotNull(s5);
 		assertEquals(1000000, s5.graph().getAllRelationSnapshots().values().iterator().next().getEdgeCount());
 	}
@@ -196,7 +196,7 @@ public class BinarySnapshotModularSectionTest {
 	@DisplayName("8. Test Business Key Mapping Integrity")
 	void testBusinessKeyMappingIntegrity() throws IOException {
 		BinarySnapshotLoader.LoadedSnapshot s = BinarySnapshotLoader.loadSnapshot(Files.readAllBytes(fixtureOptHybrid),
-				Arena.ofAuto());
+				OffHeapArena.ofAuto());
 		assertFalse(s.domainsById().isEmpty(), "DomainsById MUST NOT be empty");
 		BinarySnapshotLoader.LoadedDomain d = s.domainsById().values().iterator().next();
 		assertNotNull(d, "Loaded domain MUST NOT be null");

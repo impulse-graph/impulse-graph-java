@@ -1,5 +1,7 @@
 package org.impulsegraph.builder.internal;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.builder.api.*;
 import org.impulsegraph.builder.spi.AttributeChunkIterator;
 import org.impulsegraph.builder.spi.AttributeDataSource;
@@ -8,12 +10,8 @@ import org.impulsegraph.builder.spi.RelationDataSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
@@ -23,24 +21,26 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
-import java.security.Signature;
 import java.security.cert.Certificate;
 import java.util.*;
 
-import static org.impulsegraph.spec.v0_9.ImpulseLayoutsV0_9.SPEC_MAGIC;
-import static org.impulsegraph.spec.v0_10.ImpulseLayoutsV0_10.SPEC_VERSION_PACKED;
+import static org.impulsegraph.spec.v0_11.ImpulseLayoutsV0_11.SECTION_FEAT_RAW_UINT16;
+import static org.impulsegraph.spec.v0_11.ImpulseLayoutsV0_11.SECTION_FEAT_RAW_UINT32;
+import static org.impulsegraph.spec.v0_11.ImpulseLayoutsV0_11.SPEC_MAGIC;
+import static org.impulsegraph.spec.v0_11.ImpulseLayoutsV0_11.SPEC_VERSION_PACKED;
 
 /**
- * Core streaming writer implementation for Impulse Binary Snapshots v0.9.0 and
- * v0.10.0.
+ * Core streaming writer implementation for Impulse Binary Snapshots (v0.9.0,
+ * v0.10.0, and v0.11.0; defaults to v0.11.0).
  */
 public final class StreamingSnapshotWriter implements SnapshotBuilder {
+
+	public static final String FOOTER_SHA256_KEY = "impulse.sha256";
 
 	private Path stagingDirectory;
 	private long stagingMemoryLimit = 64 * 1024 * 1024L; // 64 MB default
 	private PrivateKey privateKey;
-	private List<Certificate> certificateChain;
-	private short specVersion = SPEC_VERSION_PACKED; // 10
+	private short specVersion = SPEC_VERSION_PACKED; // 11 (v0.11.0)
 
 	private final Map<String, DomainDefinition> domains = new LinkedHashMap<>();
 	private final Map<String, RelationDefinition> relations = new LinkedHashMap<>();
@@ -48,6 +48,32 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 	private final Map<String, byte[]> binaryMetadata = new LinkedHashMap<>();
 
 	public StreamingSnapshotWriter() {
+	}
+
+	/**
+	 * Selects the CSR/CSC row-offset integer byte width (4 or 8). Switches to
+	 * 64-bit offsets whenever source/target cardinality or edge count exceeds
+	 * {@link Integer#MAX_VALUE}.
+	 */
+	static int selectEdgeIndexWidth(long srcNodeCount, long tgtNodeCount, long edgeCount) {
+		return (srcNodeCount > Integer.MAX_VALUE || tgtNodeCount > Integer.MAX_VALUE || edgeCount > Integer.MAX_VALUE)
+				? 8
+				: 4;
+	}
+
+	/**
+	 * Computes the spec-compliant {@code section_features} bitmask for a raw
+	 * physical relation per {@code v0.11.0.yaml} and
+	 * {@code FORMAT_SPECIFICATION.md §6.3}.
+	 */
+	static long computeSectionFeatures(short specVersion, int tgtIdWidth) {
+		if (tgtIdWidth == 4) {
+			return SECTION_FEAT_RAW_UINT32;
+		}
+		if (specVersion == 9 && tgtIdWidth == 2) {
+			return SECTION_FEAT_RAW_UINT16;
+		}
+		return 0L;
 	}
 
 	@Override
@@ -74,7 +100,6 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 	@Override
 	public SnapshotBuilder withSignature(PrivateKey privateKey, List<Certificate> certChain) {
 		this.privateKey = Objects.requireNonNull(privateKey, "privateKey cannot be null");
-		this.certificateChain = certChain != null ? List.copyOf(certChain) : List.of();
 		return this;
 	}
 
@@ -112,6 +137,8 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 
 	@Override
 	public void writeTo(WritableByteChannel channel) throws IOException {
+		Objects.requireNonNull(channel, "channel cannot be null");
+
 		boolean createdTempStaging = false;
 		Path effectiveStagingDir = stagingDirectory;
 		if (effectiveStagingDir == null) {
@@ -131,8 +158,11 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 						"StreamingSnapshotWriter cryptographic signing is not yet implemented for v0.11; use impulse-cli");
 			}
 
-			// 1. Assign IDs & fail-fast validate unsupported v0.11 configurations
+			// 1. Assign IDs & fail-fast validate unsupported or invalid configurations
 			List<String> domainNames = new ArrayList<>(domains.keySet());
+			if (domainNames.size() > 0xFFFF) {
+				throw new IllegalArgumentException("Domain count exceeds uint16 limit: " + domainNames.size());
+			}
 			Map<String, Integer> domainNameToId = new HashMap<>();
 			for (int i = 0; i < domainNames.size(); i++) {
 				String dName = domainNames.get(i);
@@ -142,10 +172,20 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 							"StreamingSnapshotWriter does not yet support primary key indices on domain '" + dName
 									+ "'; use impulse-cli");
 				}
+				long card = dom.getCardinality();
+				PrimitiveWidth idWidth = dom.getIdWidth();
+				if ((idWidth == PrimitiveWidth.UINT16 && card > 0x10000L)
+						|| (idWidth == PrimitiveWidth.UINT32 && card > 0x1_0000_0000L)) {
+					throw new IllegalArgumentException("Domain '" + dName + "' cardinality " + card
+							+ " exceeds configured idWidth " + idWidth + " capacity");
+				}
 				domainNameToId.put(dName, i);
 			}
 
 			List<String> relationNames = new ArrayList<>(relations.keySet());
+			if (relationNames.size() > 0xFFFF) {
+				throw new IllegalArgumentException("Relation count exceeds uint16 limit: " + relationNames.size());
+			}
 			// Spec §3.3: Relation Directory MUST be ordered by (SrcDomainID, TgtDomainID)
 			relationNames.sort((a, b) -> {
 				RelationDefinition ra = relations.get(a);
@@ -159,9 +199,7 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 				int tb = domainNameToId.getOrDefault(rb.getTargetDomain(), Integer.MAX_VALUE);
 				return Integer.compare(ta, tb);
 			});
-			Map<String, Integer> relationNameToId = new HashMap<>();
-			for (int i = 0; i < relationNames.size(); i++) {
-				String rName = relationNames.get(i);
+			for (String rName : relationNames) {
 				RelationDefinition relDef = relations.get(rName);
 				if (!relDef.getAttributes().isEmpty()) {
 					throw new UnsupportedOperationException(
@@ -179,7 +217,6 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 								+ topo.getValue() + " compression on '" + rName + "'; use impulse-cli");
 					}
 				}
-				relationNameToId.put(rName, i);
 			}
 
 			// 2. Build Shared String Table
@@ -229,12 +266,16 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 				List<StagedDomainAttr> attrs = new ArrayList<>();
 
 				if (specVersion >= 10 && dom != null) {
+					if (dom.getAttributes().size() > 0xFFFF) {
+						throw new IllegalArgumentException(
+								"Attribute count exceeds uint16 limit on domain '" + dName + "'");
+					}
 					int aIdx = 0;
 					for (Map.Entry<String, AttributeDataSource> entry : dom.getAttributes().entrySet()) {
 						String aName = entry.getKey();
 						AttributeDataSource ads = entry.getValue();
 						DataType dt = ads.dataType();
-						if (dt.isVariableLength() || dt == DataType.BOOL) {
+						if (dt.isVariableLength() || dt.baseCode() == DataType.BOOL.baseCode()) {
 							throw new UnsupportedOperationException(
 									"StreamingSnapshotWriter does not yet support attribute DataType." + dt
 											+ " on domain '" + dName + "." + aName + "'; use impulse-cli");
@@ -245,51 +286,117 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 						boolean isNullable = (nullability == Nullability.NULLABLE);
 
 						Path valFile = null;
-						long valBytes = 0;
-						if (isNullable) {
-							long numBits = dom.getCardinality();
-							long rawBitmapBytes = ((numBits + 63) / 64) * 8;
-							int paddedBitmapBytes = (int) ((rawBitmapBytes + 127) & ~127L);
-							valFile = Files.createTempFile(effectiveStagingDir,
-									"dom_" + dId + "_attr_" + aIdx + "_val_", ".bin");
-							stagedTempFiles.add(valFile);
-							byte[] valData = new byte[paddedBitmapBytes];
-							long fullBytes = numBits / 8L;
-							for (int bi = 0; bi < fullBytes; bi++) {
-								valData[bi] = (byte) 0xFF;
-							}
-							int remBits = (int) (numBits % 8L);
-							if (remBits > 0) {
-								valData[(int) fullBytes] = (byte) ((1 << remBits) - 1);
-							}
-							Files.write(valFile, valData);
-							valBytes = paddedBitmapBytes;
-						}
-
+						long valBytes = 0L;
 						Path dataFile = null;
-						long dataBytes = 0;
-						AttributeChunkIterator it = ads.iterator();
-						if (it != null && dom.getCardinality() > 0) {
+						long dataBytes = 0L;
+						long cardinality = dom.getCardinality();
+
+						if (cardinality > 0) {
+							AttributeChunkIterator it = ads.iterator();
+							if (it == null) {
+								throw new IllegalArgumentException(
+										"AttributeDataSource iterator cannot be null for non-empty domain '" + dName
+												+ "." + aName + "'");
+							}
+
 							dataFile = Files.createTempFile(effectiveStagingDir,
 									"dom_" + dId + "_attr_" + aIdx + "_data_", ".bin");
 							stagedTempFiles.add(dataFile);
+							if (isNullable) {
+								valFile = Files.createTempFile(effectiveStagingDir,
+										"dom_" + dId + "_attr_" + aIdx + "_val_", ".bin");
+								stagedTempFiles.add(valFile);
+							}
+
 							int elemBytes = Math.max(1, dt.totalValueBytes());
-							int chunkSize = (int) Math.min(65536L, Math.max(1L, dom.getCardinality()));
+							int chunkSize = (int) Math.min(65536L, cardinality);
 							long chunkByteSize = (long) chunkSize * elemBytes;
-							try (Arena chunkArena = Arena.ofConfined();
+							boolean[] chunkValidity = isNullable ? new boolean[chunkSize] : null;
+							long totalRead = 0L;
+
+							try (OffHeapArena chunkArena = OffHeapArena.ofConfined();
 									FileChannel fc = FileChannel.open(dataFile, StandardOpenOption.CREATE,
-											StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-								MemorySegment buf = chunkArena.allocate(chunkByteSize, 128);
+											StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+									FileChannel valFc = isNullable
+											? FileChannel.open(valFile, StandardOpenOption.CREATE,
+													StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)
+											: null) {
+								OffHeapSlice buf = chunkArena.allocate(chunkByteSize, 128L);
+								ByteBuffer valBuf = isNullable ? ByteBuffer.allocate(8192) : null;
+								byte currentValByte = 0;
+								long bitIndex = 0L;
+
 								while (it.hasNext()) {
-									int count = it.nextChunk(buf, chunkSize);
-									if (count <= 0)
+									int count;
+									if (isNullable) {
+										Arrays.fill(chunkValidity, false);
+										count = it.nextChunk(buf, chunkValidity, chunkSize);
+									} else {
+										count = it.nextChunk(buf, chunkSize);
+									}
+									if (count < 0 || count > chunkSize) {
+										throw new IllegalArgumentException(
+												"AttributeChunkIterator returned invalid count " + count + " (limit="
+														+ chunkSize + ") for '" + dName + "." + aName + "'");
+									}
+									if (count == 0) {
 										break;
+									}
+									if (totalRead + count > cardinality) {
+										throw new IllegalArgumentException("Attribute value count exceeds domain '"
+												+ dName + "' cardinality (" + cardinality + ") on '" + aName + "'");
+									}
+
 									long bytesToWrite = (long) count * elemBytes;
-									ByteBuffer writeBuf = buf.asSlice(0, bytesToWrite).asByteBuffer();
+									ByteBuffer writeBuf = buf.asByteBuffer(0L, bytesToWrite);
 									while (writeBuf.hasRemaining()) {
 										fc.write(writeBuf);
 									}
 									dataBytes += bytesToWrite;
+
+									if (isNullable) {
+										for (int i = 0; i < count; i++) {
+											if (chunkValidity[i]) {
+												currentValByte |= (byte) (1 << (int) (bitIndex & 7L));
+											}
+											bitIndex++;
+											if ((bitIndex & 7L) == 0L) {
+												if (!valBuf.hasRemaining()) {
+													flushBuffer(valFc, valBuf);
+												}
+												valBuf.put(currentValByte);
+												currentValByte = 0;
+											}
+										}
+									}
+									totalRead += count;
+								}
+
+								if (totalRead != cardinality) {
+									throw new IllegalArgumentException("Attribute value count mismatch on '" + dName
+											+ "." + aName + "': declared=" + cardinality + ", actual=" + totalRead);
+								}
+
+								if (isNullable) {
+									if ((bitIndex & 7L) != 0L) {
+										if (!valBuf.hasRemaining()) {
+											flushBuffer(valFc, valBuf);
+										}
+										valBuf.put(currentValByte);
+									}
+									long bytesWritten = (bitIndex + 7L) / 8L;
+									long rawBitmapBytes = ((cardinality + 63L) / 64L) * 8L;
+									long paddedBitmapBytes = (rawBitmapBytes + 127L) & ~127L;
+									long zeroPad = paddedBitmapBytes - bytesWritten;
+									while (zeroPad > 0L) {
+										if (!valBuf.hasRemaining()) {
+											flushBuffer(valFc, valBuf);
+										}
+										valBuf.put((byte) 0);
+										zeroPad--;
+									}
+									flushBuffer(valFc, valBuf);
+									valBytes = paddedBitmapBytes;
 								}
 							}
 						}
@@ -325,30 +432,45 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 
 				int srcIdWidth = srcDom.getIdWidth().byteSize();
 				int tgtIdWidth = tgtDom.getIdWidth().byteSize();
+				if (specVersion < 11 && srcIdWidth != tgtIdWidth) {
+					throw new IllegalArgumentException(
+							"Mixed-width bipartite relation '" + rName + "' (srcIdWidth=" + srcIdWidth + ", tgtIdWidth="
+									+ tgtIdWidth + ") requires snapshot version 11 (v0.11.0); v0." + specVersion
+									+ " lacks per-domain dense_id_width for mixed-width bipartite CSR/CSC");
+				}
+
 				RelationDataSource rds = relDef.getDataSource();
-				long edgeCount = rds != null ? rds.getEdgeCount() : 0;
-				int edgeIndexWidth = (srcDom.getCardinality() > 4_000_000_000L || edgeCount > 4_000_000_000L) ? 8 : 4;
+				long edgeCount = rds != null ? rds.getEdgeCount() : 0L;
+				if (edgeCount < 0) {
+					throw new IllegalArgumentException(
+							"Relation '" + rName + "' declared negative edgeCount: " + edgeCount);
+				}
 				long srcNodeCountLong = srcDom.getCardinality();
 				long tgtNodeCountLong = tgtDom.getCardinality();
+				int edgeIndexWidth = selectEdgeIndexWidth(srcNodeCountLong, tgtNodeCountLong, edgeCount);
 
 				ExternalSortStaging.TopologyFiles csrFiles = null;
 				ExternalSortStaging.TopologyFiles cscFiles = null;
 				boolean includeCsc = relDef.includesTopology(Topology.CSC);
 
 				if (rds != null && edgeCount > 0) {
-					if (srcNodeCountLong > Integer.MAX_VALUE || tgtNodeCountLong > Integer.MAX_VALUE) {
+					if (srcNodeCountLong >= Integer.MAX_VALUE || tgtNodeCountLong >= Integer.MAX_VALUE) {
 						throw new UnsupportedOperationException(
-								"StreamingSnapshotWriter does not yet support materialized edges for domain cardinality > Integer.MAX_VALUE on '"
+								"StreamingSnapshotWriter does not yet support materialized edges for domain cardinality >= Integer.MAX_VALUE on '"
 										+ rName + "'");
 					}
 					int srcNodeCount = (int) srcNodeCountLong;
 					int tgtNodeCount = (int) tgtNodeCountLong;
 					EdgeChunkIterator edgeIt = rds.getEdges();
+					if (edgeIt == null) {
+						throw new IllegalArgumentException(
+								"RelationDataSource.getEdges() returned null for non-empty relation '" + rName + "'");
+					}
 					Path prefix = effectiveStagingDir.resolve("rel_" + relIdx);
 
-					try (FfmEdgeStreamReader reader = new FfmEdgeStreamReader(edgeIt, srcIdWidth, tgtIdWidth)) {
-						csrFiles = staging.buildCsr(srcNodeCount, edgeCount, tgtIdWidth, edgeIndexWidth, prefix,
-								reader);
+					try (OffHeapEdgeStreamReader reader = new OffHeapEdgeStreamReader(edgeIt, srcIdWidth, tgtIdWidth)) {
+						csrFiles = staging.buildCsr(srcNodeCount, tgtNodeCount, edgeCount, tgtIdWidth, edgeIndexWidth,
+								prefix, reader);
 						stagedFilesToClean.add(csrFiles);
 					}
 
@@ -356,8 +478,8 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 						var optCsc = rds.getTargetSortedEdges();
 						if (optCsc != null && optCsc.isPresent()) {
 							EdgeChunkIterator cscEdgeIt = optCsc.get();
-							try (FfmEdgeStreamReader rawCscReader = new FfmEdgeStreamReader(cscEdgeIt, srcIdWidth,
-									tgtIdWidth)) {
+							try (OffHeapEdgeStreamReader rawCscReader = new OffHeapEdgeStreamReader(cscEdgeIt,
+									srcIdWidth, tgtIdWidth)) {
 								// EdgeChunkIterator contract: srcIds = source node, tgtIds = target node
 								// (sorted by target). Invert (src, tgt) so buildCsr groups by target.
 								ExternalSortStaging.EdgeStreamReader swapped = new ExternalSortStaging.EdgeStreamReader() {
@@ -378,8 +500,8 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 										return rawCscReader.currentSrc(index);
 									}
 								};
-								cscFiles = staging.buildCsr(tgtNodeCount, edgeCount, srcIdWidth, edgeIndexWidth,
-										prefix.resolveSibling("csc_" + relIdx), swapped);
+								cscFiles = staging.buildCsr(tgtNodeCount, srcNodeCount, edgeCount, srcIdWidth,
+										edgeIndexWidth, prefix.resolveSibling("csc_" + relIdx), swapped);
 							}
 						} else {
 							cscFiles = staging.buildCscFromCsr(tgtNodeCount, edgeCount, srcIdWidth, tgtIdWidth,
@@ -495,14 +617,14 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 				relBuf.putShort((short) sr.relId);
 				relBuf.putShort((short) sr.srcDomId);
 				relBuf.putShort((short) sr.tgtDomId);
-				relBuf.put((byte) 0); // encoding_id = RAW
+				relBuf.put(CompressionScheme.RAW.encodingId()); // encoding_id = RAW (0x00)
 				relBuf.put((byte) sr.tgtIdWidth);
 				relBuf.put((byte) sr.edgeIndexWidth);
 				relBuf.put(new byte[3]); // reserved1
 				relBuf.putInt(rNameOff);
 				relBuf.putLong(sr.nodeCount);
 				relBuf.putLong(sr.edgeCount);
-				relBuf.putLong(sr.hasCsc ? 1L : 0L); // section_features (bit 0 = CSC)
+				relBuf.putLong(computeSectionFeatures(specVersion, sr.tgtIdWidth));
 				relBuf.putLong(csrRowOffOffset);
 				relBuf.putLong(csrRowOffBytes);
 				relBuf.putLong(csrColIdxOffset);
@@ -554,7 +676,7 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 					ByteBuffer domBuf = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
 					domBuf.putShort((short) dId);
 					domBuf.put(keyType);
-					domBuf.put(specVersion >= 11 ? (byte) dom.getIdWidth().byteSize() : (byte) 0); // dense_id_width
+					domBuf.put(specVersion >= 11 ? dom.getIdWidth().byteSize() : (byte) 0); // dense_id_width
 					domBuf.putInt(dNameOff);
 					domBuf.putLong(dom.getCardinality());
 					domBuf.putShort((short) attrs.size());
@@ -600,12 +722,18 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 			for (ByteBuffer rb : relEntries) {
 				dirTableOut.write(rb.array());
 			}
+			align128(dirTableOut);
 			align4k(dirTableOut);
+
+			if (dirTableOut.size() != alignedDirLen) {
+				throw new IllegalStateException("Directory table layout size mismatch: expected=" + alignedDirLen
+						+ ", actual=" + dirTableOut.size());
+			}
 
 			// 6. Build Header Page 0 (4096 bytes)
 			ByteBuffer hdrBuf = ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN);
 			hdrBuf.putInt(SPEC_MAGIC);
-			hdrBuf.putShort((short) specVersion);
+			hdrBuf.putShort(specVersion);
 			hdrBuf.putInt(4096); // data_offset
 			hdrBuf.putShort((short) domainNames.size());
 			hdrBuf.putShort((short) relationNames.size());
@@ -619,7 +747,7 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 			uuidBuf.putLong(snapUuid.getLeastSignificantBits());
 			hdrBuf.put(uuidBuf.array());
 
-			// Compute CRC-16
+			// Compute CRC-16-CCITT over bytes [0x00 .. 0x3D]
 			byte[] hdrBytes = hdrBuf.array();
 			short crc = (short) computeCrc16(hdrBytes, 0, 0x3E);
 			hdrBuf.putShort(0x3E, crc);
@@ -628,12 +756,12 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 				hdrBuf.putShort(0x40, (short) 0); // index_count = 0
 			}
 
-			// 7. Stream all bytes with rolling SHA-256
+			// 7. Stream all payload bytes [0, footer_start) with rolling SHA-256
 			MessageDigest sha256;
 			try {
 				sha256 = MessageDigest.getInstance("SHA-256");
 			} catch (NoSuchAlgorithmException e) {
-				throw new RuntimeException("SHA-256 not available", e);
+				throw new IllegalStateException("SHA-256 not available", e);
 			}
 
 			DigestWritableChannel digestChannel = new DigestWritableChannel(channel, sha256);
@@ -695,22 +823,30 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 				}
 			}
 
-			// 7. Write Footer Block (4KB aligned)
+			// 8. Write Footer Block (4KB aligned) per FORMAT_SPECIFICATION.md §6.3
 			long footerStartOffset = (currentStreamOffset + 4095) & ~4095;
 			if (footerStartOffset > currentStreamOffset) {
 				int diff = (int) (footerStartOffset - currentStreamOffset);
 				digestChannel.write(ByteBuffer.wrap(pad4k, 0, diff));
 				currentStreamOffset = footerStartOffset;
 			}
+			if (digestChannel.bytesWritten() != footerStartOffset) {
+				throw new IllegalStateException("Digested byte count mismatch before footer: expected="
+						+ footerStartOffset + ", actual=" + digestChannel.bytesWritten());
+			}
+
+			// Canonical SHA-256 digest over [0, footer_start) stored as 64-char lowercase
+			// hex under "impulse.sha256"
+			String payloadSha256Hex = HexFormat.of().formatHex(sha256.digest());
 
 			ByteArrayOutputStream footerOut = new ByteArrayOutputStream();
 
-			// Custom metadata stream
 			Map<String, byte[]> allMetadata = new LinkedHashMap<>();
 			for (var e : stringMetadata.entrySet()) {
 				allMetadata.put(e.getKey(), e.getValue().getBytes(StandardCharsets.UTF_8));
 			}
 			allMetadata.putAll(binaryMetadata);
+			allMetadata.put(FOOTER_SHA256_KEY, payloadSha256Hex.getBytes(StandardCharsets.UTF_8));
 
 			ByteBuffer metaCountBuf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN);
 			metaCountBuf.putInt(allMetadata.size());
@@ -718,6 +854,10 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 
 			for (var entry : allMetadata.entrySet()) {
 				byte[] kb = entry.getKey().getBytes(StandardCharsets.UTF_8);
+				if (kb.length > 0xFFFF) {
+					throw new IllegalArgumentException(
+							"Footer metadata key exceeds uint16 byte length limit: " + entry.getKey());
+				}
 				ByteBuffer kBuf = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN);
 				kBuf.putShort((short) kb.length);
 				footerOut.write(kBuf.array());
@@ -730,39 +870,18 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 				footerOut.write(vb);
 			}
 
-			// Mandatory SHA-256 Checksum (32 bytes)
-			byte[] payloadDigest = sha256.digest();
-			footerOut.write(payloadDigest);
-
-			// Optional Cryptographic Signature Block
-			if (privateKey != null) {
-				try {
-					Signature sig = Signature.getInstance("SHA256withRSA"); // or Ed25519 if supported
-					sig.initSign(privateKey);
-					sig.update(payloadDigest);
-					byte[] signatureBytes = sig.sign();
-
-					ByteBuffer sigHdr = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN);
-					sigHdr.putInt(signatureBytes.length);
-					footerOut.write(sigHdr.array());
-					footerOut.write(signatureBytes);
-				} catch (Exception e) {
-					throw new IOException("Failed to sign snapshot payload", e);
-				}
-			}
-
 			// Pad footer so total file size satisfies 128-byte hardware alignment,
-			// with 16-byte trailer remaining strictly at EOF (segSize - 16).
+			// with 16-byte trailer remaining strictly at EOF (file_size - 16).
 			int footerPadRem = (footerOut.size() + 16) % 128;
 			if (footerPadRem != 0) {
 				footerOut.write(new byte[128 - footerPadRem]);
 			}
 
 			// 16-byte Footer Trailer at EOF
-			long footerLen = footerOut.size() + 16;
+			long footerLen = footerOut.size() + 16L;
 			ByteBuffer trailerBuf = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
 			trailerBuf.putLong(footerLen);
-			trailerBuf.putInt(specVersion); // 10 or 9
+			trailerBuf.putInt(specVersion);
 			trailerBuf.putInt(SPEC_MAGIC); // 0x494D5053
 			footerOut.write(trailerBuf.array());
 
@@ -794,6 +913,17 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 		}
 	}
 
+	private static void flushBuffer(FileChannel ch, ByteBuffer buf) throws IOException {
+		if (buf.position() == 0) {
+			return;
+		}
+		buf.flip();
+		while (buf.hasRemaining()) {
+			ch.write(buf);
+		}
+		buf.clear();
+	}
+
 	private static long writeStagedFileAligned(WritableByteChannel channel, Path file, long currentOffset,
 			byte[] pad128) throws IOException {
 		long target128 = (currentOffset + 127) & ~127;
@@ -804,23 +934,14 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 		}
 
 		try (FileChannel fileChannel = FileChannel.open(file, StandardOpenOption.READ)) {
-			if (channel instanceof FileChannel fc) {
-				long size = fileChannel.size();
-				long transferred = 0;
-				while (transferred < size) {
-					transferred += fileChannel.transferTo(transferred, size - transferred, fc);
+			ByteBuffer buf = ByteBuffer.allocateDirect(256 * 1024);
+			while (fileChannel.read(buf) > 0) {
+				buf.flip();
+				while (buf.hasRemaining()) {
+					channel.write(buf);
 				}
-				currentOffset += size;
-			} else {
-				ByteBuffer buf = ByteBuffer.allocateDirect(256 * 1024);
-				while (fileChannel.read(buf) > 0) {
-					buf.flip();
-					while (buf.hasRemaining()) {
-						channel.write(buf);
-					}
-					currentOffset += buf.position();
-					buf.clear();
-				}
+				currentOffset += buf.position();
+				buf.clear();
 			}
 		}
 		return currentOffset;
@@ -855,28 +976,28 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 		return crc & 0xFFFF;
 	}
 
-	private record StagedRel(int relId, int srcDomId, int tgtDomId, int tgtIdWidth, int edgeIndexWidth, long nodeCount,
-			long edgeCount, ExternalSortStaging.TopologyFiles csr, ExternalSortStaging.TopologyFiles csc,
-			boolean hasCsc) {
-	}
-
 	private static final class DigestWritableChannel implements WritableByteChannel {
 		private final WritableByteChannel delegate;
 		private final MessageDigest digest;
+		private long bytesWritten;
 
 		DigestWritableChannel(WritableByteChannel delegate, MessageDigest digest) {
 			this.delegate = delegate;
 			this.digest = digest;
 		}
 
+		long bytesWritten() {
+			return bytesWritten;
+		}
+
 		@Override
 		public int write(ByteBuffer src) throws IOException {
-			int pos = src.position();
 			int remaining = src.remaining();
 			digest.update(src.duplicate());
 			while (src.hasRemaining()) {
 				delegate.write(src);
 			}
+			bytesWritten += remaining;
 			return remaining;
 		}
 
@@ -891,23 +1012,22 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 		}
 	}
 
-	private static final class FfmEdgeStreamReader implements ExternalSortStaging.EdgeStreamReader, AutoCloseable {
+	private static final class OffHeapEdgeStreamReader implements ExternalSortStaging.EdgeStreamReader, AutoCloseable {
 		private static final int CHUNK_LIMIT = 65536;
 		private final EdgeChunkIterator iterator;
 		private final int srcIdWidth;
 		private final int tgtIdWidth;
-		private final Arena arena;
-		private final MemorySegment srcSeg;
-		private final MemorySegment tgtSeg;
-		private int currentCount = 0;
+		private final OffHeapArena arena;
+		private final OffHeapSlice srcSeg;
+		private final OffHeapSlice tgtSeg;
 
-		FfmEdgeStreamReader(EdgeChunkIterator iterator, int srcIdWidth, int tgtIdWidth) {
+		OffHeapEdgeStreamReader(EdgeChunkIterator iterator, int srcIdWidth, int tgtIdWidth) {
 			this.iterator = iterator;
 			this.srcIdWidth = srcIdWidth;
 			this.tgtIdWidth = tgtIdWidth;
-			this.arena = Arena.ofConfined();
-			this.srcSeg = arena.allocate((long) CHUNK_LIMIT * srcIdWidth, 128);
-			this.tgtSeg = arena.allocate((long) CHUNK_LIMIT * tgtIdWidth, 128);
+			this.arena = OffHeapArena.ofConfined();
+			this.srcSeg = arena.allocate((long) CHUNK_LIMIT * srcIdWidth, 128L);
+			this.tgtSeg = arena.allocate((long) CHUNK_LIMIT * tgtIdWidth, 128L);
 		}
 
 		@Override
@@ -931,68 +1051,22 @@ public final class StreamingSnapshotWriter implements SnapshotBuilder {
 
 		@Override
 		public int readNextChunk() {
-			currentCount = iterator.nextChunk(srcSeg, tgtSeg, CHUNK_LIMIT);
-			return currentCount;
+			return iterator.nextChunk(srcSeg, tgtSeg, CHUNK_LIMIT);
 		}
-
-		private static final ValueLayout.OfShort LE_SHORT = ValueLayout.JAVA_SHORT_UNALIGNED
-				.withOrder(ByteOrder.LITTLE_ENDIAN);
-		private static final ValueLayout.OfInt LE_INT = ValueLayout.JAVA_INT_UNALIGNED
-				.withOrder(ByteOrder.LITTLE_ENDIAN);
-		private static final ValueLayout.OfLong LE_LONG = ValueLayout.JAVA_LONG_UNALIGNED
-				.withOrder(ByteOrder.LITTLE_ENDIAN);
 
 		@Override
 		public long currentSrc(int index) {
-			if (srcIdWidth == 2) {
-				return Short.toUnsignedInt(srcSeg.getAtIndex(LE_SHORT, index));
-			} else if (srcIdWidth == 8) {
-				return srcSeg.getAtIndex(LE_LONG, index);
-			} else {
-				return Integer.toUnsignedLong(srcSeg.getAtIndex(LE_INT, index));
-			}
+			return srcSeg.readUnsignedWidthLE(index, srcIdWidth);
 		}
 
 		@Override
 		public long currentTgt(int index) {
-			if (tgtIdWidth == 2) {
-				return Short.toUnsignedInt(tgtSeg.getAtIndex(LE_SHORT, index));
-			} else if (tgtIdWidth == 8) {
-				return tgtSeg.getAtIndex(LE_LONG, index);
-			} else {
-				return Integer.toUnsignedLong(tgtSeg.getAtIndex(LE_INT, index));
-			}
+			return tgtSeg.readUnsignedWidthLE(index, tgtIdWidth);
 		}
 
 		@Override
 		public ByteBuffer currentTgtBuffer(int count, int tgtIdWidth) {
-			return tgtSeg.asSlice(0, (long) count * tgtIdWidth).asByteBuffer();
-		}
-
-		@Override
-		public void accumulateRowOffsets(int[] rowOffsets, int count, int srcNodeCount) {
-			if (srcIdWidth == 4) {
-				for (int i = 0; i < count; i++) {
-					int u = srcSeg.getAtIndex(LE_INT, i);
-					if (u >= 0 && u < srcNodeCount) {
-						rowOffsets[u + 1]++;
-					}
-				}
-			} else if (srcIdWidth == 2) {
-				for (int i = 0; i < count; i++) {
-					int u = Short.toUnsignedInt(srcSeg.getAtIndex(LE_SHORT, i));
-					if (u < srcNodeCount) {
-						rowOffsets[u + 1]++;
-					}
-				}
-			} else {
-				for (int i = 0; i < count; i++) {
-					long u = srcSeg.getAtIndex(LE_LONG, i);
-					if (u >= 0 && u < srcNodeCount) {
-						rowOffsets[(int) u + 1]++;
-					}
-				}
-			}
+			return tgtSeg.asByteBuffer(0L, (long) count * tgtIdWidth);
 		}
 	}
 }

@@ -1,5 +1,7 @@
 package org.impulsegraph.builder.benchmark;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.builder.api.*;
 import org.impulsegraph.builder.spi.EdgeChunkIterator;
 import org.impulsegraph.builder.spi.RelationDataSource;
@@ -11,9 +13,6 @@ import org.junit.jupiter.api.Test;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -178,7 +177,7 @@ public class HetionetSnapshotBuilderBenchmarkTest {
 			// 5. Validate Against hetionet.v09.imps Baseline
 			System.out.println("Validating generated snapshot vs baseline hetionet.v09.imps...");
 
-			try (Arena arena = Arena.ofConfined()) {
+			try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 				BinarySnapshotLoader.LoadedSnapshot baseSnapshot = BinarySnapshotLoader.loadSnapshot(HETIONET_V09,
 						arena);
 				BinarySnapshotLoader.LoadedSnapshot genSnapshot = BinarySnapshotLoader.loadSnapshot(tempSnapshot,
@@ -301,14 +300,14 @@ public class HetionetSnapshotBuilderBenchmarkTest {
 				}
 
 				@Override
-				public int nextChunk(MemorySegment srcIds, MemorySegment tgtIds, int limit) {
+				public int nextChunk(OffHeapSlice srcIds, OffHeapSlice tgtIds, int limit) {
 					int count = 0;
 					while (pos < edges.length && count < limit) {
 						long e = edges[pos++];
 						int u = (int) (e >>> 32);
 						int v = (int) e;
-						srcIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, count, u);
-						tgtIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, count, v);
+						srcIds.setIntAtIndexLE(count, u);
+						tgtIds.setIntAtIndexLE(count, v);
 						count++;
 					}
 					return count;

@@ -1,13 +1,11 @@
 package org.impulsegraph.storage.csr;
 
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -26,7 +24,7 @@ class Decimal64StorageTest {
 	@Test
 	@DisplayName("Roundtrip valid DECIMAL64(10, 2) non-nullable and nullable domain attributes")
 	void testDecimal64RoundTrip(@TempDir Path tempDir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			RelationSnapshot rel = new RelationSnapshot(arena, 4, 2, new int[]{0, 1, 2, 2, 2}, new int[]{1, 2});
 			GraphSnapshot graph = new GraphSnapshot(arena, Map.of("rel", rel));
 
@@ -71,10 +69,9 @@ class Decimal64StorageTest {
 			assertThat(balAttr.dataOffset() & 127L).isZero();
 			assertThat(balAttr.dataBytes()).isEqualTo(32L);
 
-			MemorySegment balSeg = dom.getAttributeSegment("balance");
-			ValueLayout.OfLong leLong = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+			OffHeapSlice balSeg = dom.getAttributeSegment("balance");
 			for (int i = 0; i < balances.length; i++) {
-				assertThat(balSeg.get(leLong, i * 8L)).isEqualTo(balances[i]);
+				assertThat(balSeg.getLongAtIndexLE(i)).isEqualTo(balances[i]);
 			}
 
 			BinarySnapshotLoader.LoadedAttribute amtAttr = dom.getAttribute("amount");
@@ -86,11 +83,11 @@ class Decimal64StorageTest {
 			assertThat(amtAttr.validityOffset() & 127L).isZero();
 			assertThat(amtAttr.dataOffset() & 127L).isZero();
 
-			MemorySegment amtVal = dom.getValiditySegment("amount");
-			assertThat(amtVal.get(ValueLayout.JAVA_BYTE, 0L)).isEqualTo((byte) 0x0D);
-			MemorySegment amtSeg = dom.getAttributeSegment("amount");
+			OffHeapSlice amtVal = dom.getValiditySegment("amount");
+			assertThat(amtVal.getByte(0L)).isEqualTo((byte) 0x0D);
+			OffHeapSlice amtSeg = dom.getAttributeSegment("amount");
 			for (int i = 0; i < amounts.length; i++) {
-				assertThat(amtSeg.get(leLong, i * 8L)).isEqualTo(amounts[i]);
+				assertThat(amtSeg.getLongAtIndexLE(i)).isEqualTo(amounts[i]);
 			}
 		}
 	}
@@ -98,31 +95,30 @@ class Decimal64StorageTest {
 	@Test
 	@DisplayName("DefaultSnapshotBuilder preserves DECIMAL64 precision, scale, and dimension on relation attributes")
 	void testRelationDecimal64ReserializePreservesPrecisionScale() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			long[] weights = {1500L, -250L};
-			MemorySegment weightSeg = arena.allocate(weights.length * 8L, 8);
-			ValueLayout.OfLong leLong = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+			OffHeapSlice weightSeg = arena.allocate(weights.length * 8L, 8);
 			for (int i = 0; i < weights.length; i++) {
-				weightSeg.set(leLong, i * 8L, weights[i]);
+				weightSeg.setLongAtIndexLE(i, weights[i]);
 			}
-			MemorySegment rowSeg = arena.allocate(5 * 4L, 4);
-			rowSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, 0, 0);
-			rowSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, 1, 1);
-			rowSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, 2, 2);
-			rowSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, 3, 2);
-			rowSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, 4, 2);
-			MemorySegment colSeg = arena.allocate(2 * 4L, 4);
-			colSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, 0, 1);
-			colSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, 1, 2);
+			OffHeapSlice rowSeg = arena.allocate(5 * 4L, 4);
+			rowSeg.setIntAtIndexLE(0, 0);
+			rowSeg.setIntAtIndexLE(1, 1);
+			rowSeg.setIntAtIndexLE(2, 2);
+			rowSeg.setIntAtIndexLE(3, 2);
+			rowSeg.setIntAtIndexLE(4, 2);
+			OffHeapSlice colSeg = arena.allocate(2 * 4L, 4);
+			colSeg.setIntAtIndexLE(0, 1);
+			colSeg.setIntAtIndexLE(1, 2);
 
-			RelationSnapshot rel = new RelationSnapshot(arena, 4, 2, rowSeg, colSeg, MemorySegment.NULL,
-					MemorySegment.NULL, java.util.List.of(weightSeg), java.util.List.of(MemorySegment.NULL), (byte) 4,
+			RelationSnapshot rel = new RelationSnapshot(arena, 4, 2, rowSeg, colSeg, OffHeapSlice.NULL,
+					OffHeapSlice.NULL, java.util.List.of(weightSeg), java.util.List.of(OffHeapSlice.NULL), (byte) 4,
 					(byte) 4, (byte) 4);
 			rel.setAttributeNames(java.util.List.of("fee"));
 			rel.setAttributeTypeCodes(java.util.List.of(TYPE_DECIMAL64));
 			rel.setLoadedAttributes(java.util.List
 					.of(new BinarySnapshotLoader.LoadedAttribute("fee", TYPE_DECIMAL64, 1, 12, 4, 0, 0, 0, 16, 0, 0)),
-					java.util.List.of(MemorySegment.NULL));
+					java.util.List.of(OffHeapSlice.NULL));
 
 			GraphSnapshot graph = new GraphSnapshot(arena, Map.of("TRANSFER", rel));
 			byte[] snap1 = new DefaultSnapshotBuilder().withVersion((short) 11)
@@ -178,7 +174,7 @@ class Decimal64StorageTest {
 	}
 
 	private void assertInvalidDecimal64Rejected(int precision, int scale, int payloadBytes, boolean nullable) {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			RelationSnapshot rel = new RelationSnapshot(arena, 4, 0, new int[]{0, 0, 0, 0, 0}, new int[]{});
 			GraphSnapshot graph = new GraphSnapshot(arena, Map.of("rel", rel));
 			byte[] data = new byte[payloadBytes];

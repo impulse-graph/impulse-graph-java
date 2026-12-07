@@ -1,10 +1,9 @@
 package org.impulsegraph.storage.stats;
 
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.api.stats.AttributeStatistics;
 import org.impulsegraph.api.stats.AttributeStatistics.Monotonicity;
 
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -14,8 +13,8 @@ import java.util.Set;
  */
 public class AttributeStatisticsCalculator {
 
-	public static AttributeStatistics calculateInt32(String name, MemorySegment segment, int count) {
-		if (segment == null || segment.equals(MemorySegment.NULL) || count <= 0) {
+	public static AttributeStatistics calculateInt32(String name, OffHeapSlice segment, int count) {
+		if (segment == null || segment.isNull() || count <= 0) {
 			return AttributeStatistics.empty(name);
 		}
 
@@ -33,7 +32,7 @@ public class AttributeStatisticsCalculator {
 		boolean first = true;
 
 		for (int i = 0; i < count; i++) {
-			int val = segment.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, i);
+			int val = segment.getIntAtIndexLE(i);
 			if (val == Integer.MIN_VALUE) { // Sentinel null representation
 				nullCount++;
 				continue;
@@ -83,8 +82,8 @@ public class AttributeStatisticsCalculator {
 				nullCount, distinct.size(), mono, nullCount > 0);
 	}
 
-	public static AttributeStatistics calculateFloat64(String name, MemorySegment segment, int count) {
-		if (segment == null || segment.equals(MemorySegment.NULL) || count <= 0) {
+	public static AttributeStatistics calculateFloat64(String name, OffHeapSlice segment, int count) {
+		if (segment == null || segment.isNull() || count <= 0) {
 			return AttributeStatistics.empty(name);
 		}
 
@@ -102,7 +101,7 @@ public class AttributeStatisticsCalculator {
 		boolean first = true;
 
 		for (int i = 0; i < count; i++) {
-			double val = segment.getAtIndex(ValueLayout.JAVA_DOUBLE_UNALIGNED, i);
+			double val = segment.getDoubleAtIndexLE(i);
 			if (Double.isNaN(val)) {
 				nullCount++;
 				continue;

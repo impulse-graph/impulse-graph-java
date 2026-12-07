@@ -27,7 +27,7 @@ import org.impulsegraph.vm.CompiledQuery;
 import org.impulsegraph.vm.DefaultImpulseQueryEvaluator;
 import org.impulsegraph.vm.VmLaneFrontier;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -320,7 +320,7 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 			List<ImpScmNode> scSteps = new ArrayList<>(steps);
 			scSteps.add(ScmLaneSetCover.greedy(Math.max(1, maxNodes), 0L));
 			ScmProgram prog = new ScmProgram(scSteps);
-			try (Arena arena = Arena.ofConfined()) {
+			try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 				CompiledQuery cq = DefaultImpulseQueryEvaluator.compileAst(prog, snapshot, arena);
 				Object raw = cq.execute(snapshot, 0L, arena);
 				if (raw instanceof int[] arr) {
@@ -338,7 +338,7 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 	@Override
 	public MultiLaneResult collect() {
 		ScmProgram prog = new ScmProgram(steps);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			CompiledQuery cq = DefaultImpulseQueryEvaluator.compileAst(prog, snapshot, arena);
 			Object raw = cq.execute(snapshot, 0L, arena);
 			org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain loadedDom = (snapshot instanceof org.impulsegraph.storage.csr.GraphSnapshot gs)
@@ -375,7 +375,7 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 		List<ImpScmNode> qSteps = new ArrayList<>(steps);
 		qSteps.add(ScmLaneFilterQuorum.of(Math.max(1, minLanes)));
 		ScmProgram prog = new ScmProgram(qSteps);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			CompiledQuery cq = DefaultImpulseQueryEvaluator.compileAst(prog, snapshot, arena);
 			Object raw = cq.execute(snapshot, 0L, arena);
 			if (raw instanceof ImpulseBitSet bs) {

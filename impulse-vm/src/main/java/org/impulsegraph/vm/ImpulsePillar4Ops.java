@@ -2,6 +2,7 @@ package org.impulsegraph.vm;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import org.impulsegraph.api.memory.OffHeapSlice;
 
 import static org.impulsegraph.vm.ImpulseIsaTables.*;
 
@@ -266,6 +267,25 @@ public final class ImpulsePillar4Ops {
 				}
 				return ws.arena.allocStr(out, n);
 			}
+			case ImpulseVector.TAG_EMB -> {
+				int dim = off.embDim();
+				double[][] out = ws.arena.allocDouble2DZeroed(n);
+				if (dim > 0) {
+					for (int i = 0; i < n; i++) {
+						if (!ImpulsePillar4MathOps.laneActive(mask, i))
+							continue;
+						if (idxValid != null && !idxValid[i])
+							continue;
+						int idx = indices[i];
+						if (idx >= 0 && idx < count && off.isValidAt(idx)) {
+							double[] row = ws.arena.allocDouble(dim);
+							off.readEmbRow(idx, dim, row);
+							out[i] = row;
+						}
+					}
+				}
+				return ws.arena.allocEmb(dim, out, n);
+			}
 			default -> {
 				return ws.arena.allocI64(ws.arena.allocLong(0), 0, ws.arena.allocLongZeroed(1));
 			}
@@ -483,10 +503,9 @@ public final class ImpulsePillar4Ops {
 		int n = off.count();
 		int vwords = Math.max(1, (n + 63) >>> 6);
 		int base = off.typeCode() & 0x7F;
-		java.lang.foreign.MemorySegment dataSeg = off.dataSeg();
-		java.lang.foreign.MemorySegment validSeg = off.validSeg();
-		boolean hasValidSeg = off.nullable() && validSeg != null
-				&& !validSeg.equals(java.lang.foreign.MemorySegment.NULL);
+		OffHeapSlice dataSeg = off.dataSeg();
+		OffHeapSlice validSeg = off.validSeg();
+		boolean hasValidSeg = off.nullable() && validSeg != null && !validSeg.isNull();
 		int tag = off.elemTag();
 
 		if (tag == ImpulseVector.TAG_F64) {
@@ -498,7 +517,7 @@ public final class ImpulsePillar4Ops {
 					valid[vwords - 1] = (1L << (n & 63)) - 1L;
 				if (base == 6) {
 					for (int i = 0; i < n; i++) {
-						float f = dataSeg.get(java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED, (long) i << 2);
+						float f = dataSeg.getFloatAtIndexLE(i);
 						if (Float.isNaN(f)) {
 							out[i] = 0.0;
 							valid[i >>> 6] &= ~(1L << (i & 63));
@@ -508,7 +527,7 @@ public final class ImpulsePillar4Ops {
 					}
 				} else {
 					for (int i = 0; i < n; i++) {
-						double d = dataSeg.get(java.lang.foreign.ValueLayout.JAVA_DOUBLE_UNALIGNED, (long) i << 3);
+						double d = dataSeg.getDoubleAtIndexLE(i);
 						if (Double.isNaN(d)) {
 							out[i] = 0.0;
 							valid[i >>> 6] &= ~(1L << (i & 63));
@@ -523,9 +542,8 @@ public final class ImpulsePillar4Ops {
 				if (base == 6) {
 					for (int i = 0; i < n; i++) {
 						long bIdx = i >>> 3;
-						if (bIdx < vSize && (validSeg.get(java.lang.foreign.ValueLayout.JAVA_BYTE, bIdx)
-								& (1 << (i & 7))) != 0) {
-							float f = dataSeg.get(java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED, (long) i << 2);
+						if (bIdx < vSize && (validSeg.getByte(bIdx) & (1 << (i & 7))) != 0) {
+							float f = dataSeg.getFloatAtIndexLE(i);
 							if (!Float.isNaN(f)) {
 								out[i] = f;
 								valid[i >>> 6] |= (1L << (i & 63));
@@ -535,9 +553,8 @@ public final class ImpulsePillar4Ops {
 				} else {
 					for (int i = 0; i < n; i++) {
 						long bIdx = i >>> 3;
-						if (bIdx < vSize && (validSeg.get(java.lang.foreign.ValueLayout.JAVA_BYTE, bIdx)
-								& (1 << (i & 7))) != 0) {
-							double d = dataSeg.get(java.lang.foreign.ValueLayout.JAVA_DOUBLE_UNALIGNED, (long) i << 3);
+						if (bIdx < vSize && (validSeg.getByte(bIdx) & (1 << (i & 7))) != 0) {
+							double d = dataSeg.getDoubleAtIndexLE(i);
 							if (!Double.isNaN(d)) {
 								out[i] = d;
 								valid[i >>> 6] |= (1L << (i & 63));
@@ -557,19 +574,19 @@ public final class ImpulsePillar4Ops {
 				switch (base) {
 					case 1 -> {
 						for (int i = 0; i < n; i++)
-							out[i] = dataSeg.get(java.lang.foreign.ValueLayout.JAVA_BYTE, i);
+							out[i] = dataSeg.getByte(i);
 					}
 					case 2 -> {
 						for (int i = 0; i < n; i++)
-							out[i] = dataSeg.get(java.lang.foreign.ValueLayout.JAVA_SHORT_UNALIGNED, (long) i << 1);
+							out[i] = dataSeg.getShortAtIndexLE(i);
 					}
 					case 3 -> {
 						for (int i = 0; i < n; i++)
-							out[i] = dataSeg.get(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, (long) i << 2);
+							out[i] = dataSeg.getIntAtIndexLE(i);
 					}
 					default -> {
 						for (int i = 0; i < n; i++)
-							out[i] = dataSeg.get(java.lang.foreign.ValueLayout.JAVA_LONG_UNALIGNED, (long) i << 3);
+							out[i] = dataSeg.getLongAtIndexLE(i);
 					}
 				}
 			} else {
@@ -577,15 +594,27 @@ public final class ImpulsePillar4Ops {
 				long vSize = validSeg.byteSize();
 				for (int i = 0; i < n; i++) {
 					long bIdx = i >>> 3;
-					if (bIdx < vSize
-							&& (validSeg.get(java.lang.foreign.ValueLayout.JAVA_BYTE, bIdx) & (1 << (i & 7))) != 0) {
+					if (bIdx < vSize && (validSeg.getByte(bIdx) & (1 << (i & 7))) != 0) {
 						out[i] = off.readI64(i);
 						valid[i >>> 6] |= (1L << (i & 63));
 					}
 				}
 			}
 			return (tag == ImpulseVector.TAG_U64) ? ws.arena.allocU64(out, n, valid) : ws.arena.allocI64(out, n, valid);
-		} else {
+		} else if (tag == ImpulseVector.TAG_EMB) {
+			int dim = off.embDim();
+			double[][] out = ws.arena.allocDouble2DZeroed(n);
+			if (dim > 0) {
+				for (int i = 0; i < n; i++) {
+					if (off.isValidAt(i)) {
+						double[] row = ws.arena.allocDouble(dim);
+						off.readEmbRow(i, dim, row);
+						out[i] = row;
+					}
+				}
+			}
+			return ws.arena.allocEmb(dim, out, n);
+		} else if (tag == ImpulseVector.TAG_STR) {
 			String[] out = ws.arena.allocStringZeroed(n);
 			for (int i = 0; i < n; i++) {
 				if (off.isValidAt(i)) {
@@ -593,6 +622,8 @@ public final class ImpulsePillar4Ops {
 				}
 			}
 			return ws.arena.allocStr(out, n);
+		} else {
+			return ws.arena.allocI64(ws.arena.allocLong(0), 0, ws.arena.allocLongZeroed(1));
 		}
 	}
 
@@ -2362,12 +2393,9 @@ public final class ImpulsePillar4Ops {
 		long hiBits = ws.rRegs[s3];
 
 		if (loValid) {
-			if (off != null && off.elemTag() != ImpulseVector.TAG_STR) {
-				execIndexScanOffHeap(view, domId, attrId, off, subop, loBits, hiValid, hiBits, out);
+			if (off != null) {
+				execIndexScanOffHeap(ws, view, domId, attrId, off, subop, loBits, hiValid, hiBits, out);
 			} else {
-				if (col == null) {
-					col = materializeOffHeapColumn(ws, off);
-				}
 				execIndexScanVector(ws, col, subop, loBits, hiValid, hiBits, out);
 			}
 		}
@@ -2557,7 +2585,54 @@ public final class ImpulsePillar4Ops {
 		return lo;
 	}
 
-	private static void execIndexScanOffHeap(ImpulseSnapshotView view, int domId, int attrId,
+	private static int lowerBoundPermStr(ImpulseSnapshotView.OffHeapSecondaryIndex perm,
+			ImpulseSnapshotView.OffHeapAttrColumn off, int count, byte[] keyUtf8) {
+		int lo = 0;
+		int hi = count;
+		while (lo < hi) {
+			int mid = (lo + hi) >>> 1;
+			int u = perm.permNodeId(mid);
+			if (u >= 0 && u < off.count() && off.isValidAt(u) && off.compareUtf8(u, keyUtf8) < 0) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		return lo;
+	}
+
+	private static int upperBoundPermStr(ImpulseSnapshotView.OffHeapSecondaryIndex perm,
+			ImpulseSnapshotView.OffHeapAttrColumn off, int count, byte[] keyUtf8) {
+		int lo = 0;
+		int hi = count;
+		while (lo < hi) {
+			int mid = (lo + hi) >>> 1;
+			int u = perm.permNodeId(mid);
+			if (u >= 0 && u < off.count() && off.isValidAt(u) && off.compareUtf8(u, keyUtf8) <= 0) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		return lo;
+	}
+
+	private static boolean matchStrSubop(int subop, ImpulseSnapshotView.OffHeapAttrColumn off, int u, byte[] loUtf8,
+			byte[] hiUtf8) {
+		int cmpLo = off.compareUtf8(u, loUtf8);
+		return switch (subop) {
+			case SUBOP_INDEX_SCAN_EQ -> cmpLo == 0;
+			case SUBOP_INDEX_SCAN_BETWEEN_CC -> hiUtf8 != null && cmpLo >= 0 && off.compareUtf8(u, hiUtf8) <= 0;
+			case SUBOP_INDEX_SCAN_BETWEEN_CO -> hiUtf8 != null && cmpLo >= 0 && off.compareUtf8(u, hiUtf8) < 0;
+			case SUBOP_INDEX_SCAN_LT -> cmpLo < 0;
+			case SUBOP_INDEX_SCAN_LE -> cmpLo <= 0;
+			case SUBOP_INDEX_SCAN_GT -> cmpLo > 0;
+			case SUBOP_INDEX_SCAN_GE -> cmpLo >= 0;
+			default -> false;
+		};
+	}
+
+	private static void execIndexScanOffHeap(ImpulseWorkspace ws, ImpulseSnapshotView view, int domId, int attrId,
 			ImpulseSnapshotView.OffHeapAttrColumn off, int subop, long loBits, boolean hiValid, long hiBits,
 			ImpulseFrontier out) {
 		int n = off.count();
@@ -2869,6 +2944,81 @@ public final class ImpulsePillar4Ops {
 					continue;
 				}
 				if (matchF64Subop(subop, off.readF64(u), loF, hiValid, hiF)) {
+					out.add(u);
+				}
+			}
+			return;
+		}
+
+		if (tag == ImpulseVector.TAG_STR) {
+			String loStr = ws.resolveScalarStr(loBits);
+			if (loStr == null) {
+				return;
+			}
+			String hiStr = hiValid ? ws.resolveScalarStr(hiBits) : null;
+			byte[] loUtf8 = loStr.getBytes(StandardCharsets.UTF_8);
+			byte[] hiUtf8 = (hiStr != null) ? hiStr.getBytes(StandardCharsets.UTF_8) : null;
+			if ((subop == SUBOP_INDEX_SCAN_BETWEEN_CC && (hiUtf8 == null || Arrays.compareUnsigned(loUtf8, hiUtf8) > 0))
+					|| (subop == SUBOP_INDEX_SCAN_BETWEEN_CO
+							&& (hiUtf8 == null || Arrays.compareUnsigned(loUtf8, hiUtf8) >= 0))) {
+				return;
+			}
+
+			// Path 1: Physical Permutation Index (0x01) — O(log N + K) zero-copy UTF-8
+			// binary search (zero Java String allocations).
+			ImpulseSnapshotView.OffHeapSecondaryIndex perm = view.getPermutationIndex(domId, attrId);
+			if (perm != null && (!off.nullable() || perm.permIsNullsLast())) {
+				int pCount = Math.min(perm.permCount(), n);
+				int startPos;
+				int endPos;
+				switch (subop) {
+					case SUBOP_INDEX_SCAN_EQ -> {
+						startPos = lowerBoundPermStr(perm, off, pCount, loUtf8);
+						endPos = upperBoundPermStr(perm, off, pCount, loUtf8);
+					}
+					case SUBOP_INDEX_SCAN_BETWEEN_CC -> {
+						startPos = lowerBoundPermStr(perm, off, pCount, loUtf8);
+						endPos = upperBoundPermStr(perm, off, pCount, hiUtf8);
+					}
+					case SUBOP_INDEX_SCAN_BETWEEN_CO -> {
+						startPos = lowerBoundPermStr(perm, off, pCount, loUtf8);
+						endPos = lowerBoundPermStr(perm, off, pCount, hiUtf8);
+					}
+					case SUBOP_INDEX_SCAN_LT -> {
+						startPos = 0;
+						endPos = lowerBoundPermStr(perm, off, pCount, loUtf8);
+					}
+					case SUBOP_INDEX_SCAN_LE -> {
+						startPos = 0;
+						endPos = upperBoundPermStr(perm, off, pCount, loUtf8);
+					}
+					case SUBOP_INDEX_SCAN_GT -> {
+						startPos = upperBoundPermStr(perm, off, pCount, loUtf8);
+						endPos = validEndPerm(perm, off, pCount);
+					}
+					case SUBOP_INDEX_SCAN_GE -> {
+						startPos = lowerBoundPermStr(perm, off, pCount, loUtf8);
+						endPos = validEndPerm(perm, off, pCount);
+					}
+					default -> {
+						return;
+					}
+				}
+				for (int pos = startPos; pos < endPos; pos++) {
+					int u = perm.permNodeId(pos);
+					if (u >= 0 && u < n && off.isValidAt(u)) {
+						out.add(u);
+					}
+				}
+				return;
+			}
+
+			// Path 2: Direct zero-copy off-heap UTF-8 byte scan (zero String allocations)
+			for (int u = 0; u < n; u++) {
+				if (!off.isValidAt(u)) {
+					continue;
+				}
+				if (matchStrSubop(subop, off, u, loUtf8, hiUtf8)) {
 					out.add(u);
 				}
 			}

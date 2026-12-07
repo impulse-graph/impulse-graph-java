@@ -27,7 +27,7 @@ public class DefaultImpulseEngineProvider implements ImpulseEngineProvider {
 	}
 
 	@Override
-	public ImpulseGraphSnapshot loadSnapshot(java.nio.file.Path path, java.lang.foreign.Arena arena) {
+	public ImpulseGraphSnapshot loadSnapshot(java.nio.file.Path path, org.impulsegraph.api.memory.OffHeapArena arena) {
 		try {
 			return org.impulsegraph.storage.csr.BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 		} catch (java.io.IOException e) {

@@ -15,9 +15,9 @@ import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
+import org.impulsegraph.vm.TestSegmentHelper;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.within;
 @DisplayName("Issue #25 Item 5: Multi-Lane, Knowledge Graph & GraphRAG Fluent API Tests")
 public class MultiLaneAndKgFluentApiTest {
 
-	private static ImpulseGraphSnapshot createKgSnapshot(Arena arena) {
+	private static ImpulseGraphSnapshot createKgSnapshot(OffHeapArena arena) {
 		// 5 nodes:
 		// knows: 0 -> {2}, 1 -> {2, 3}, 2 -> {4}, 3 -> {4}, 4 -> {}
 		// cites: 0 -> {3}, 1 -> {3}, 2 -> {}, 3 -> {}, 4 -> {}
@@ -41,26 +41,22 @@ public class MultiLaneAndKgFluentApiTest {
 		// 2D embeddings for 5 nodes:
 		// 0: [1.0, 0.0], 1: [0.0, 1.0], 2: [0.9, 0.1], 3: [0.6, 0.8], 4: [0.5, 0.5]
 		float[] embs = {1.0f, 0.0f, 0.0f, 1.0f, 0.9f, 0.1f, 0.6f, 0.8f, 0.5f, 0.5f};
-		MemorySegment embSeg = arena.allocate(embs.length * 4L);
+		OffHeapSlice embSeg = arena.allocate(embs.length * 4L, 4L);
 		for (int i = 0; i < embs.length; i++) {
-			embSeg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, (long) i * 4L, embs[i]);
+			embSeg.setFloatAtIndexLE(i, embs[i]);
 		}
 
-		RelationSnapshot knowsRel = new RelationSnapshot(arena, 5, 5, knowsOffsets, knowsTargets);
 		// CSC for knows: 0 <- {}, 1 <- {}, 2 <- {0, 1}, 3 <- {1}, 4 <- {2, 3}
 		int[] knowsCscOff = {0, 0, 0, 2, 3, 5};
 		int[] knowsCscTgt = {0, 1, 1, 2, 3};
-		MemorySegment cscOffSeg = arena.allocate(knowsCscOff.length * 4L);
-		for (int i = 0; i < knowsCscOff.length; i++) {
-			cscOffSeg.setAtIndex(ValueLayout.JAVA_INT, i, knowsCscOff[i]);
-		}
-		MemorySegment cscTgtSeg = arena.allocate(knowsCscTgt.length * 4L);
-		for (int i = 0; i < knowsCscTgt.length; i++) {
-			cscTgtSeg.setAtIndex(ValueLayout.JAVA_INT, i, knowsCscTgt[i]);
-		}
-		knowsRel.setCscSegments(cscOffSeg, cscTgtSeg);
-		knowsRel.getAttributeSegments().add(embSeg);
+		OffHeapSlice roSeg = TestSegmentHelper.allocateInts(arena, knowsOffsets);
+		OffHeapSlice ctSeg = TestSegmentHelper.allocateInts(arena, knowsTargets);
+		OffHeapSlice cscOffSeg = TestSegmentHelper.allocateInts(arena, knowsCscOff);
+		OffHeapSlice cscTgtSeg = TestSegmentHelper.allocateInts(arena, knowsCscTgt);
+		RelationSnapshot knowsRel = new RelationSnapshot(arena, 5, 5, roSeg, ctSeg, cscOffSeg, cscTgtSeg,
+				new java.util.ArrayList<>(List.of(embSeg)), List.of(), (byte) 4, (byte) 4, (byte) 4);
 		knowsRel.setAttributeNames(List.of("emb"));
+		knowsRel.setAttributeTypeCodes(List.of((byte) 12));
 		RelationSnapshot citesRel = new RelationSnapshot(arena, 5, 2, citesOffsets, citesTargets);
 
 		Map<String, RelationSnapshot> relMap = new LinkedHashMap<>();
@@ -78,14 +74,14 @@ public class MultiLaneAndKgFluentApiTest {
 				"emb", (byte) 12, 2, 0L, 0L, 0L, embs.length * 4L, 0L, 0L);
 		org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain entityDom = new org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain(
 				0, "Entity", (byte) 0, (byte) 4, 5L, 0xFFFF, List.of(embAttr), List.of(embSeg),
-				List.of(MemorySegment.NULL), List.of(MemorySegment.NULL));
+				List.of(OffHeapSlice.NULL), List.of(OffHeapSlice.NULL));
 		return new GraphSnapshot(arena, relMap, meta, Map.of(), Map.of("Entity", entityDom));
 	}
 
 	@Test
 	@DisplayName("DomainView.multiLane().fromSeeds / fromKeySeeds executes 64-lane traversal, quorum filtering, and Steiner subgraph extraction")
 	public void testMultiLaneSeedsQuorumAndSteinerSubgraph() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			ImpulseGraphSnapshot snap = createKgSnapshot(arena);
 			DomainView entity = new DefaultDomainView(snap, "Entity", 0, 5);
 
@@ -127,7 +123,7 @@ public class MultiLaneAndKgFluentApiTest {
 	@Test
 	@DisplayName("DomainView.multiLane().fromKeyGroups and findKeySetCoverPairs find exact 2-node covers")
 	public void testMultiLaneGroupsAndPairSetCover() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			ImpulseGraphSnapshot snap = createKgSnapshot(arena);
 			DomainView entity = new DefaultDomainView(snap, "Entity", 0, 5);
 
@@ -151,7 +147,7 @@ public class MultiLaneAndKgFluentApiTest {
 	@Test
 	@DisplayName("DomainView.vectorSearch and Traversal multi-relation / undirected hops + rerank().topKKeys()")
 	public void testVectorSearchAndMultiRelationTraversalWithRerank() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			ImpulseGraphSnapshot snap = createKgSnapshot(arena);
 			DomainView entity = new DefaultDomainView(snap, "Entity", 0, 5);
 

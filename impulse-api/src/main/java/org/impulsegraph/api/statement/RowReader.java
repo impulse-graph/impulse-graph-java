@@ -53,6 +53,22 @@ public interface RowReader extends AutoCloseable {
 	String getString(String columnName);
 
 	/**
+	 * Returns {@code true} if the value at the given 0-indexed column is Kleene
+	 * {@code NULL} on the current row.
+	 */
+	default boolean isNull(int columnIndex) {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if the value for the given column name is Kleene
+	 * {@code NULL} on the current row.
+	 */
+	default boolean isNull(String columnName) {
+		return false;
+	}
+
+	/**
 	 * Returns the total number of columns in the result set.
 	 */
 	int getColumnCount();

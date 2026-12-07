@@ -226,6 +226,67 @@ class ImpulseLayoutsV0_9Test {
 		assertThat(bb.getShort(HDR_OFF_HEADER_CHECKSUM)).isEqualTo((short) 0xABCD);
 	}
 
+	@Test
+	@DisplayName("Test struct layout terminal field boundaries and pure-constant isolation")
+	void testStructLayoutBoundariesAndPureConstants() {
+		assertThat(HDR_OFF_HEADER_PADDING + 4032).isEqualTo(HEADER_BYTES);
+		assertThat(DOM_OFF_NODE_COUNT + 8).isEqualTo(DOMAIN_ENTRY_BYTES);
+		assertThat(REL_OFF_RESERVED2 + 22).isEqualTo(RELATION_ENTRY_BYTES);
+		assertThat(ATTR_OFF_OFFSETS_BYTES + 8).isEqualTo(ATTR_DESCRIPTOR_BYTES);
+		assertThat(IDX_OFF_RESERVED_PADDING + 24).isEqualTo(INDEX_ENTRY_BYTES);
+		assertThat(FTR_OFF_FOOTER_MAGIC + 4).isEqualTo(FOOTER_TRAILER_BYTES);
+		for (var f : ImpulseLayoutsV0_9.class.getDeclaredFields()) {
+			assertThat(f.getType().isPrimitive()).isTrue();
+		}
+	}
+
+	@Test
+	@DisplayName("Test Relation Directory Entry binary serialization round-trip")
+	void testRelationDirectoryBinarySerializationRoundTrip() {
+		byte[] buffer = new byte[RELATION_ENTRY_BYTES];
+		ByteBuffer bb = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
+
+		bb.putShort(REL_OFF_RELATION_ID, (short) 1);
+		bb.putShort(REL_OFF_SRC_DOMAIN_ID, (short) 0);
+		bb.putShort(REL_OFF_TGT_DOMAIN_ID, (short) 2);
+		bb.put(REL_OFF_ENCODING_ID, (byte) 0);
+		bb.put(REL_OFF_NODE_ID_WIDTH, (byte) 4);
+		bb.put(REL_OFF_EDGE_INDEX_WIDTH, (byte) 4);
+		bb.putInt(REL_OFF_NAME_OFFSET, 128);
+		bb.putLong(REL_OFF_NODE_COUNT, 100_000L);
+		bb.putLong(REL_OFF_EDGE_COUNT, 500_000L);
+		bb.putLong(REL_OFF_SECTION_FEATURES, 0x01L);
+		bb.putLong(REL_OFF_CSR_ROW_OFF_OFFSET, 8192L);
+		bb.putLong(REL_OFF_CSR_ROW_OFF_BYTES, 400_004L);
+		bb.putLong(REL_OFF_CSR_COL_IDX_OFFSET, 409600L);
+		bb.putLong(REL_OFF_CSR_COL_IDX_BYTES, 2_000_000L);
+		bb.putLong(REL_OFF_CSC_ROW_OFF_OFFSET, 2_409_600L);
+		bb.putLong(REL_OFF_CSC_ROW_OFF_BYTES, 400_004L);
+		bb.putLong(REL_OFF_CSC_COL_IDX_OFFSET, 2_809_728L);
+		bb.putLong(REL_OFF_CSC_COL_IDX_BYTES, 2_000_000L);
+		bb.putShort(REL_OFF_ATTR_COUNT, (short) 2);
+
+		assertThat(bb.getShort(REL_OFF_RELATION_ID)).isEqualTo((short) 1);
+		assertThat(bb.getShort(REL_OFF_SRC_DOMAIN_ID)).isEqualTo((short) 0);
+		assertThat(bb.getShort(REL_OFF_TGT_DOMAIN_ID)).isEqualTo((short) 2);
+		assertThat(bb.get(REL_OFF_ENCODING_ID)).isEqualTo((byte) 0);
+		assertThat(bb.get(REL_OFF_NODE_ID_WIDTH)).isEqualTo((byte) 4);
+		assertThat(bb.get(REL_OFF_EDGE_INDEX_WIDTH)).isEqualTo((byte) 4);
+		assertThat(bb.getInt(REL_OFF_NAME_OFFSET)).isEqualTo(128);
+		assertThat(bb.getLong(REL_OFF_NODE_COUNT)).isEqualTo(100_000L);
+		assertThat(bb.getLong(REL_OFF_EDGE_COUNT)).isEqualTo(500_000L);
+		assertThat(bb.getLong(REL_OFF_SECTION_FEATURES)).isEqualTo(0x01L);
+		assertThat(is128ByteAligned(bb.getLong(REL_OFF_CSR_ROW_OFF_OFFSET))).isTrue();
+		assertThat(bb.getLong(REL_OFF_CSR_ROW_OFF_BYTES)).isEqualTo(400_004L);
+		assertThat(is128ByteAligned(bb.getLong(REL_OFF_CSR_COL_IDX_OFFSET))).isTrue();
+		assertThat(bb.getLong(REL_OFF_CSR_COL_IDX_BYTES)).isEqualTo(2_000_000L);
+		assertThat(is128ByteAligned(bb.getLong(REL_OFF_CSC_ROW_OFF_OFFSET))).isTrue();
+		assertThat(bb.getLong(REL_OFF_CSC_ROW_OFF_BYTES)).isEqualTo(400_004L);
+		assertThat(is128ByteAligned(bb.getLong(REL_OFF_CSC_COL_IDX_OFFSET))).isTrue();
+		assertThat(bb.getLong(REL_OFF_CSC_COL_IDX_BYTES)).isEqualTo(2_000_000L);
+		assertThat(bb.getShort(REL_OFF_ATTR_COUNT)).isEqualTo((short) 2);
+	}
+
 	public static boolean is128ByteAligned(long offset) {
 		return (offset & 0x7FL) == 0;
 	}

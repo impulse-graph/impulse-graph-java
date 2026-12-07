@@ -8,8 +8,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -38,7 +38,7 @@ class StorageOpsAndMBeanTest {
 		@Test
 		@DisplayName("MBean delegates queries, memory, and relation counts to active snapshot")
 		void testMBeanWithActiveSnapshot() {
-			try (Arena arena = Arena.ofShared()) {
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
 				int[] offsets = new int[]{0, 2, 3};
 				int[] targets = new int[]{1, 2, 0};
 				RelationSnapshot rel = new RelationSnapshot(arena, 2, 3, offsets, targets);
@@ -75,7 +75,7 @@ class StorageOpsAndMBeanTest {
 		@Test
 		@DisplayName("Health indicator reports UP with detailed runtime metrics when snapshot is active")
 		void testHealthReportWithActiveSnapshot() {
-			try (Arena arena = Arena.ofShared()) {
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
 				int[] offsets = new int[]{0, 1};
 				int[] targets = new int[]{0};
 				RelationSnapshot rel = new RelationSnapshot(arena, 1, 1, offsets, targets);
@@ -112,7 +112,7 @@ class StorageOpsAndMBeanTest {
 		@Test
 		@DisplayName("Enter, exit, isDrained, and awaitDrained query lifecycle")
 		void testQueryDrainingLifecycle() throws Exception {
-			try (Arena arena = Arena.ofShared()) {
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
 				GraphSnapshot snapshot = new GraphSnapshot(arena, Map.of());
 				assertThat(snapshot.isDrained()).isTrue();
 				assertThat(snapshot.getActiveQueryCount()).isEqualTo(0L);
@@ -156,16 +156,16 @@ class StorageOpsAndMBeanTest {
 		@Test
 		@DisplayName("Drain and close terminates cleanly")
 		void testDrainAndClose() throws Exception {
-			Arena arena = Arena.ofShared();
+			OffHeapArena arena = OffHeapArena.ofShared();
 			GraphSnapshot snapshot = new GraphSnapshot(arena, Map.of());
 			snapshot.drainAndClose(500, TimeUnit.MILLISECONDS);
-			assertThat(arena.scope().isAlive()).isFalse();
+			assertThat(arena.isAlive()).isFalse();
 		}
 
 		@Test
 		@DisplayName("Relation lookup normalizations: exact, case-insensitive, and prefix normalization")
 		void testRelationLookupNormalizations() {
-			try (Arena arena = Arena.ofShared()) {
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
 				int[] offsets = new int[]{0, 1};
 				int[] targets = new int[]{0};
 				RelationSnapshot rel = new RelationSnapshot(arena, 1, 1, offsets, targets);
@@ -198,7 +198,7 @@ class StorageOpsAndMBeanTest {
 		@Test
 		@DisplayName("Domain metadata and schema inspection")
 		void testDomainMetadataAndSchema() {
-			try (Arena arena = Arena.ofShared()) {
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
 				Map<String, String> meta = Map.of("domain.User.id", "0", "domain.0.name", "User",
 						"domain.User.nodeCount", "15000", "checksum", "abc123");
 				GraphSnapshot snapshot = new GraphSnapshot(arena, Map.of(), meta);
@@ -220,7 +220,7 @@ class StorageOpsAndMBeanTest {
 		@Test
 		@DisplayName("GraphStatistics aggregation over relation snapshots")
 		void testGraphStatistics() {
-			try (Arena arena = Arena.ofShared()) {
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
 				int[] offsets = new int[]{0, 2};
 				int[] targets = new int[]{0, 1};
 				RelationSnapshot rel = new RelationSnapshot(arena, 1, 2, offsets, targets);
@@ -244,16 +244,16 @@ class StorageOpsAndMBeanTest {
 		@Test
 		@DisplayName("RelationSnapshot variable widths, edge index 8, node id 2 and 8")
 		void testVariableWidths() {
-			try (Arena arena = Arena.ofShared()) {
-				MemorySegment rowOffsets = arena.allocate(24);
-				rowOffsets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_LONG_UNALIGNED, 0, 0L);
-				rowOffsets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_LONG_UNALIGNED, 1, 2L);
-				rowOffsets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_LONG_UNALIGNED, 2, 3L);
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
+				OffHeapSlice rowOffsets = arena.allocate(24);
+				rowOffsets.setLongAtIndexLE(0, 0L);
+				rowOffsets.setLongAtIndexLE(1, 2L);
+				rowOffsets.setLongAtIndexLE(2, 3L);
 
-				MemorySegment colTargets = arena.allocate(6);
-				colTargets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_SHORT_UNALIGNED, 0, (short) 10);
-				colTargets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_SHORT_UNALIGNED, 1, (short) 20);
-				colTargets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_SHORT_UNALIGNED, 2, (short) 30);
+				OffHeapSlice colTargets = arena.allocate(6);
+				colTargets.setShortAtIndexLE(0, (short) 10);
+				colTargets.setShortAtIndexLE(1, (short) 20);
+				colTargets.setShortAtIndexLE(2, (short) 30);
 
 				RelationSnapshot rel = new RelationSnapshot(arena, 2, 3, rowOffsets, colTargets, null, null,
 						java.util.List.of(), java.util.List.of(), (byte) 2, (byte) 2, (byte) 8);
@@ -278,8 +278,8 @@ class StorageOpsAndMBeanTest {
 				assertThat(rel.getTargets(-1)).isEmpty();
 				assertThat(rel.getTargets(5)).isEmpty();
 
-				MemorySegment seg8 = arena.allocate(8);
-				seg8.setAtIndex(java.lang.foreign.ValueLayout.JAVA_LONG_UNALIGNED, 0, 9999L);
+				OffHeapSlice seg8 = arena.allocate(8);
+				seg8.setLongAtIndexLE(0, 9999L);
 				assertThat(RelationSnapshot.readNodeId(seg8, 0, (byte) 8)).isEqualTo(9999);
 				assertThat(RelationSnapshot.readNodeId(seg8, 0, (byte) 4)).isEqualTo(9999);
 			}
@@ -288,23 +288,29 @@ class StorageOpsAndMBeanTest {
 		@Test
 		@DisplayName("RelationSnapshot CSC operations and SIMD traversal")
 		void testCscAndSimd() {
-			try (Arena arena = Arena.ofShared()) {
-				int[] csrOffsets = new int[]{0, 2, 3};
-				int[] csrTargets = new int[]{1, 2, 0};
-				RelationSnapshot rel = new RelationSnapshot(arena, 3, 3, csrOffsets, csrTargets);
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
+				OffHeapSlice csrOff = arena.allocate(16);
+				csrOff.setIntAtIndexLE(0, 0);
+				csrOff.setIntAtIndexLE(1, 2);
+				csrOff.setIntAtIndexLE(2, 3);
+				csrOff.setIntAtIndexLE(3, 3);
+				OffHeapSlice csrTgt = arena.allocate(12);
+				csrTgt.setIntAtIndexLE(0, 1);
+				csrTgt.setIntAtIndexLE(1, 2);
+				csrTgt.setIntAtIndexLE(2, 0);
 
-				MemorySegment cscOffsets = arena.allocate(16);
-				cscOffsets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, 0, 0);
-				cscOffsets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, 1, 1);
-				cscOffsets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, 2, 2);
-				cscOffsets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, 3, 3);
+				OffHeapSlice cscOffsets = arena.allocate(16);
+				cscOffsets.setIntAtIndexLE(0, 0);
+				cscOffsets.setIntAtIndexLE(1, 1);
+				cscOffsets.setIntAtIndexLE(2, 2);
+				cscOffsets.setIntAtIndexLE(3, 3);
 
-				MemorySegment cscTargets = arena.allocate(12);
-				cscTargets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, 0, 2);
-				cscTargets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, 1, 0);
-				cscTargets.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, 2, 0);
+				OffHeapSlice cscTargets = arena.allocate(12);
+				cscTargets.setIntAtIndexLE(0, 2);
+				cscTargets.setIntAtIndexLE(1, 0);
+				cscTargets.setIntAtIndexLE(2, 0);
 
-				rel.setCscSegments(cscOffsets, cscTargets);
+				RelationSnapshot rel = new RelationSnapshot(arena, 3, 3, csrOff, csrTgt, cscOffsets, cscTargets);
 				assertThat(rel.hasCsc()).isTrue();
 				assertThat(rel.getCscRowOffsetsSegment()).isEqualTo(cscOffsets);
 				assertThat(rel.getCscColumnTargetsSegment()).isEqualTo(cscTargets);
@@ -342,16 +348,16 @@ class StorageOpsAndMBeanTest {
 		@Test
 		@DisplayName("RelationSnapshot SIMD filtered float comparisons and metadata injection")
 		void testSimdFilteredFloatAndMetadata() {
-			try (Arena arena = Arena.ofShared()) {
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
 				int[] offsets = new int[]{0, 4};
 				int[] targets = new int[]{0, 1, 2, 3};
 				RelationSnapshot rel = new RelationSnapshot(arena, 1, 4, offsets, targets);
 
-				MemorySegment attr = arena.allocate(16);
-				attr.setAtIndex(java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED, 0, 1.0f);
-				attr.setAtIndex(java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED, 1, 2.0f);
-				attr.setAtIndex(java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED, 2, 3.0f);
-				attr.setAtIndex(java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED, 3, 4.0f);
+				OffHeapSlice attr = arena.allocate(16);
+				attr.setFloatAtIndexLE(0, 1.0f);
+				attr.setFloatAtIndexLE(1, 2.0f);
+				attr.setFloatAtIndexLE(2, 3.0f);
+				attr.setFloatAtIndexLE(3, 4.0f);
 
 				org.impulsegraph.api.bitset.OffHeapBitSet bs = new org.impulsegraph.api.bitset.OffHeapBitSet(arena, 10);
 
@@ -439,7 +445,7 @@ class StorageOpsAndMBeanTest {
 		@Test
 		@DisplayName("SIMD Vector API 64-element vectorized comparison loop with all operators")
 		void testSimdVectorApiLoop() {
-			try (Arena arena = Arena.ofShared()) {
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
 				int n = 64;
 				int[] offsets = new int[]{0, n};
 				int[] targets = new int[n];
@@ -447,9 +453,9 @@ class StorageOpsAndMBeanTest {
 					targets[i] = i;
 				RelationSnapshot rel = new RelationSnapshot(arena, 1, n, offsets, targets);
 
-				MemorySegment attr = arena.allocate((long) n * 4);
+				OffHeapSlice attr = arena.allocate((long) n * 4);
 				for (int i = 0; i < n; i++) {
-					attr.setAtIndex(java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED, i, (float) i);
+					attr.setFloatAtIndexLE(i, (float) i);
 				}
 
 				org.impulsegraph.api.bitset.OffHeapBitSet bs = new org.impulsegraph.api.bitset.OffHeapBitSet(arena, n);
@@ -510,7 +516,7 @@ class StorageOpsAndMBeanTest {
 			BinarySnapshotLoader.LoadedRelation r1 = new BinarySnapshotLoader.LoadedRelation(0, 0, 0, (byte) 0,
 					(byte) 4, (byte) 4, 10L, 20L, 0L, 44L, 44L, 80L, java.util.List.of());
 
-			Arena arena = Arena.ofShared();
+			OffHeapArena arena = OffHeapArena.ofShared();
 			GraphSnapshot graph = new GraphSnapshot(arena, Map.of());
 			BinarySnapshotLoader.DefaultLoadedSnapshot snap = new BinarySnapshotLoader.DefaultLoadedSnapshot(
 					BinarySnapshotLoader.SNAPSHOT_MAGIC, (short) 9, graph, Map.of(0, d1), Map.of("User", d1),
@@ -553,14 +559,14 @@ class StorageOpsAndMBeanTest {
 		@Test
 		@DisplayName("RelationSnapshot boundary and width branches")
 		void testRelationSnapshotAdditionalBranches() {
-			try (Arena arena = Arena.ofShared()) {
+			try (OffHeapArena arena = OffHeapArena.ofShared()) {
 				// Width 8 columns and edge indices
-				MemorySegment rowOff = arena.allocate(16);
-				rowOff.setAtIndex(java.lang.foreign.ValueLayout.JAVA_LONG_UNALIGNED, 0, 0L);
-				rowOff.setAtIndex(java.lang.foreign.ValueLayout.JAVA_LONG_UNALIGNED, 1, 1L);
+				OffHeapSlice rowOff = arena.allocate(16);
+				rowOff.setLongAtIndexLE(0, 0L);
+				rowOff.setLongAtIndexLE(1, 1L);
 
-				MemorySegment colTgt = arena.allocate(8);
-				colTgt.setAtIndex(java.lang.foreign.ValueLayout.JAVA_LONG_UNALIGNED, 0, 42L);
+				OffHeapSlice colTgt = arena.allocate(8);
+				colTgt.setLongAtIndexLE(0, 42L);
 
 				RelationSnapshot rel8 = new RelationSnapshot(arena, 1, 1, rowOff, colTgt, null, null,
 						java.util.List.of(), java.util.List.of(), (byte) 8, (byte) 8, (byte) 8);
@@ -576,7 +582,7 @@ class StorageOpsAndMBeanTest {
 				assertThat(rel8.getStatistics()).isSameAs(stats);
 
 				// Null and empty segment guards
-				RelationSnapshot relNull = new RelationSnapshot(arena, 0, 0, MemorySegment.NULL, MemorySegment.NULL);
+				RelationSnapshot relNull = new RelationSnapshot(arena, 0, 0, OffHeapSlice.NULL, OffHeapSlice.NULL);
 				assertThat(relNull.getRowOffsets()).isEmpty();
 				assertThat(relNull.getColumnIndices()).isEmpty();
 				assertThat(relNull.getDegree(0)).isEqualTo(0);

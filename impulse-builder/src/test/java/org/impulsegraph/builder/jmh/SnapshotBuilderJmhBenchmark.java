@@ -1,5 +1,6 @@
 package org.impulsegraph.builder.jmh;
 
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.builder.api.DomainDefinition;
 import org.impulsegraph.builder.api.RelationDefinition;
 import org.impulsegraph.builder.api.SnapshotBuilder;
@@ -11,10 +12,6 @@ import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.options.Options;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
 
-import java.io.File;
-import java.io.IOException;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -151,11 +148,11 @@ public class SnapshotBuilderJmhBenchmark {
 						}
 
 						@Override
-						public int nextChunk(MemorySegment srcIds, MemorySegment tgtIds, int limit) {
+						public int nextChunk(OffHeapSlice srcIds, OffHeapSlice tgtIds, int limit) {
 							int n = Math.min(limit, data.count - cursor);
 							for (int i = 0; i < n; i++) {
-								srcIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, i, data.srcIds[cursor + i]);
-								tgtIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, i, data.tgtIds[cursor + i]);
+								srcIds.setIntAtIndexLE(i, data.srcIds[cursor + i]);
+								tgtIds.setIntAtIndexLE(i, data.tgtIds[cursor + i]);
 							}
 							cursor += n;
 							return n;

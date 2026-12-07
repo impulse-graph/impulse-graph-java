@@ -7,9 +7,8 @@ import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.util.List;
 import java.util.Map;
 
@@ -21,14 +20,14 @@ public class DomainTraversalTest {
 	@Test
 	@DisplayName("Single Seed and Batch Seeds Frontier Traversal")
 	public void testDomainFrontierTraversal() {
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			// Relation "knows":
 			// node 0 -> [1, 2]
 			// node 1 -> [2, 3]
 			// node 2 -> [3]
 			// node 3 -> []
-			MemorySegment offsets = TestSegmentHelper.allocateInts(arena, 0, 2, 4, 5, 5);
-			MemorySegment targets = TestSegmentHelper.allocateInts(arena, 1, 2, 2, 3, 3);
+			OffHeapSlice offsets = TestSegmentHelper.allocateInts(arena, 0, 2, 4, 5, 5);
+			OffHeapSlice targets = TestSegmentHelper.allocateInts(arena, 1, 2, 2, 3, 3);
 			RelationSnapshot rel = new RelationSnapshot(arena, 4, 5, offsets, targets);
 
 			ImpulseGraphSnapshot snap = new GraphSnapshot(arena, Map.of("knows", rel));

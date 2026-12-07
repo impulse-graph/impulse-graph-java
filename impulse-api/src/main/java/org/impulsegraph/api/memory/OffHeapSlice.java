@@ -38,13 +38,17 @@ public final class OffHeapSlice {
 	}
 
 	public static OffHeapSlice of(MemorySegment segment) {
-		if (segment == null || (segment.address() == 0L && segment.byteSize() == 0L)) {
+		if (segment == null || (segment.isNative() && segment.address() == 0L && segment.byteSize() == 0L)) {
 			return NULL;
 		}
 		return new OffHeapSlice(segment);
 	}
 
 	public static OffHeapSlice ofArray(byte[] array) {
+		return new OffHeapSlice(MemorySegment.ofArray(array));
+	}
+
+	public static OffHeapSlice ofArray(short[] array) {
 		return new OffHeapSlice(MemorySegment.ofArray(array));
 	}
 
@@ -62,6 +66,10 @@ public final class OffHeapSlice {
 
 	public static OffHeapSlice ofArray(double[] array) {
 		return new OffHeapSlice(MemorySegment.ofArray(array));
+	}
+
+	public static OffHeapSlice ofBuffer(ByteBuffer buffer) {
+		return new OffHeapSlice(MemorySegment.ofBuffer(buffer));
 	}
 
 	/**
@@ -82,11 +90,15 @@ public final class OffHeapSlice {
 	}
 
 	public boolean isNull() {
-		return segment.address() == 0L && segment.byteSize() == 0L;
+		return segment.isNative() && segment.address() == 0L && segment.byteSize() == 0L;
 	}
 
 	public boolean isAlive() {
 		return segment.scope().isAlive();
+	}
+
+	public boolean isReadOnly() {
+		return segment.isReadOnly();
 	}
 
 	public OffHeapSlice slice(long offset, long byteSize) {
@@ -113,6 +125,21 @@ public final class OffHeapSlice {
 		segment.set(SHORT_LE, offset, value);
 	}
 
+	private static long checkedIndexOffset(long index, int shift) {
+		if (Long.compareUnsigned(index, Long.MAX_VALUE >>> shift) > 0) {
+			throw new IndexOutOfBoundsException("Element index out of range: " + index);
+		}
+		return index << shift;
+	}
+
+	public short getShortAtIndexLE(long index) {
+		return segment.get(SHORT_LE, checkedIndexOffset(index, 1));
+	}
+
+	public void setShortAtIndexLE(long index, short value) {
+		segment.set(SHORT_LE, checkedIndexOffset(index, 1), value);
+	}
+
 	public int getIntLE(long offset) {
 		return segment.get(INT_LE, offset);
 	}
@@ -122,11 +149,11 @@ public final class OffHeapSlice {
 	}
 
 	public int getIntAtIndexLE(long index) {
-		return segment.get(INT_LE, index << 2);
+		return segment.get(INT_LE, checkedIndexOffset(index, 2));
 	}
 
 	public void setIntAtIndexLE(long index, int value) {
-		segment.set(INT_LE, index << 2, value);
+		segment.set(INT_LE, checkedIndexOffset(index, 2), value);
 	}
 
 	public long getLongLE(long offset) {
@@ -138,11 +165,11 @@ public final class OffHeapSlice {
 	}
 
 	public long getLongAtIndexLE(long index) {
-		return segment.get(LONG_LE, index << 3);
+		return segment.get(LONG_LE, checkedIndexOffset(index, 3));
 	}
 
 	public void setLongAtIndexLE(long index, long value) {
-		segment.set(LONG_LE, index << 3, value);
+		segment.set(LONG_LE, checkedIndexOffset(index, 3), value);
 	}
 
 	/** Big-endian 64-bit read (e.g., RFC 4122 UUID128 network byte order). */
@@ -163,6 +190,14 @@ public final class OffHeapSlice {
 		segment.set(FLOAT_LE, offset, value);
 	}
 
+	public float getFloatAtIndexLE(long index) {
+		return segment.get(FLOAT_LE, checkedIndexOffset(index, 2));
+	}
+
+	public void setFloatAtIndexLE(long index, float value) {
+		segment.set(FLOAT_LE, checkedIndexOffset(index, 2), value);
+	}
+
 	public double getDoubleLE(long offset) {
 		return segment.get(DOUBLE_LE, offset);
 	}
@@ -172,24 +207,37 @@ public final class OffHeapSlice {
 	}
 
 	public double getDoubleAtIndexLE(long index) {
-		return segment.get(DOUBLE_LE, index << 3);
+		return segment.get(DOUBLE_LE, checkedIndexOffset(index, 3));
 	}
 
 	public void setDoubleAtIndexLE(long index, double value) {
-		segment.set(DOUBLE_LE, index << 3, value);
+		segment.set(DOUBLE_LE, checkedIndexOffset(index, 3), value);
 	}
 
 	/**
 	 * Reads an unsigned little-endian integer of width 2, 4, or 8 bytes at element
-	 * {@code index}.
+	 * {@code index} using overflow-checked index scaling.
 	 */
 	public long readUnsignedWidthLE(long index, int width) {
 		return switch (width) {
-			case 2 -> Short.toUnsignedLong(segment.get(SHORT_LE, index << 1));
-			case 4 -> Integer.toUnsignedLong(segment.get(INT_LE, index << 2));
-			case 8 -> segment.get(LONG_LE, index << 3);
+			case 2 -> Short.toUnsignedLong(segment.get(SHORT_LE, checkedIndexOffset(index, 1)));
+			case 4 -> Integer.toUnsignedLong(segment.get(INT_LE, checkedIndexOffset(index, 2)));
+			case 8 -> segment.get(LONG_LE, checkedIndexOffset(index, 3));
 			default -> throw new IllegalArgumentException("Unsupported integer width: " + width);
 		};
+	}
+
+	/**
+	 * Writes a little-endian integer of width 2, 4, or 8 bytes at element
+	 * {@code index} using overflow-checked index scaling.
+	 */
+	public void writeUnsignedWidthLE(long index, int width, long value) {
+		switch (width) {
+			case 2 -> segment.set(SHORT_LE, checkedIndexOffset(index, 1), (short) value);
+			case 4 -> segment.set(INT_LE, checkedIndexOffset(index, 2), (int) value);
+			case 8 -> segment.set(LONG_LE, checkedIndexOffset(index, 3), value);
+			default -> throw new IllegalArgumentException("Unsupported integer width: " + width);
+		}
 	}
 
 	public void fill(byte value) {
@@ -212,6 +260,38 @@ public final class OffHeapSlice {
 		MemorySegment.copy(src, srcOffset, this.segment, ValueLayout.JAVA_BYTE, dstOffset, length);
 	}
 
+	public void copyToIntArrayLE(long srcOffset, int[] dst, int dstOffset, int count) {
+		MemorySegment.copy(this.segment, INT_LE, srcOffset, dst, dstOffset, count);
+	}
+
+	public void copyFromIntArrayLE(int[] src, int srcOffset, long dstOffset, int count) {
+		MemorySegment.copy(src, srcOffset, this.segment, INT_LE, dstOffset, count);
+	}
+
+	public void copyToLongArrayLE(long srcOffset, long[] dst, int dstOffset, int count) {
+		MemorySegment.copy(this.segment, LONG_LE, srcOffset, dst, dstOffset, count);
+	}
+
+	public void copyFromLongArrayLE(long[] src, int srcOffset, long dstOffset, int count) {
+		MemorySegment.copy(src, srcOffset, this.segment, LONG_LE, dstOffset, count);
+	}
+
+	public void copyToFloatArrayLE(long srcOffset, float[] dst, int dstOffset, int count) {
+		MemorySegment.copy(this.segment, FLOAT_LE, srcOffset, dst, dstOffset, count);
+	}
+
+	public void copyFromFloatArrayLE(float[] src, int srcOffset, long dstOffset, int count) {
+		MemorySegment.copy(src, srcOffset, this.segment, FLOAT_LE, dstOffset, count);
+	}
+
+	public void copyToDoubleArrayLE(long srcOffset, double[] dst, int dstOffset, int count) {
+		MemorySegment.copy(this.segment, DOUBLE_LE, srcOffset, dst, dstOffset, count);
+	}
+
+	public void copyFromDoubleArrayLE(double[] src, int srcOffset, long dstOffset, int count) {
+		MemorySegment.copy(src, srcOffset, this.segment, DOUBLE_LE, dstOffset, count);
+	}
+
 	public byte[] toByteArray(long offset, int length) {
 		byte[] out = new byte[length];
 		copyToByteArray(offset, out, 0, length);
@@ -222,7 +302,31 @@ public final class OffHeapSlice {
 		return segment.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
 	}
 
+	public ByteBuffer asByteBuffer(long offset, long length) {
+		return segment.asSlice(offset, length).asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
+	}
+
 	public long mismatch(OffHeapSlice other) {
 		return segment.mismatch(other.segment);
+	}
+
+	public long mismatch(long srcOffset, long srcEndOffset, OffHeapSlice other, long dstOffset, long dstEndOffset) {
+		return MemorySegment.mismatch(this.segment, srcOffset, srcEndOffset, other.segment, dstOffset, dstEndOffset);
+	}
+
+	@Override
+	public boolean equals(Object obj) {
+		if (this == obj) {
+			return true;
+		}
+		if (!(obj instanceof OffHeapSlice other)) {
+			return false;
+		}
+		return this.segment.equals(other.segment);
+	}
+
+	@Override
+	public int hashCode() {
+		return segment.hashCode();
 	}
 }

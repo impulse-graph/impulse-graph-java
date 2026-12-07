@@ -1,6 +1,6 @@
 package org.impulsegraph.builder.spi;
 
-import java.lang.foreign.MemorySegment;
+import org.impulsegraph.api.memory.OffHeapSlice;
 
 /**
  * Optional lifecycle hook that observes attribute chunks as they are streamed,
@@ -13,11 +13,11 @@ public interface StatCollector {
 	 * Called for each chunk of attribute values written to the stream.
 	 *
 	 * @param segment
-	 *            memory segment containing the chunk data
+	 *            off-heap slice containing the chunk data
 	 * @param count
 	 *            number of values present in the chunk
 	 */
-	void observeChunk(MemorySegment segment, int count);
+	void observeChunk(OffHeapSlice segment, int count);
 
 	/**
 	 * Finalizes and serializes the statistics metadata payload to be stored in the
