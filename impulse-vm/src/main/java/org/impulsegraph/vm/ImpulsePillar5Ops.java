@@ -343,7 +343,10 @@ public final class ImpulsePillar5Ops {
 	}
 
 	private static void writeF1Bit(ImpulseWorkspace ws, int dst, int domId, int domCard, ImpulseFrontier src) {
-		ws.fRegs[dst].copyFrom(src);
+		int card = src.cardinality();
+		int[] ids = ws.arena.allocInt(Math.max(1, card));
+		int cnt = src.toSortedArrayInto(ids);
+		ws.fRegs[dst].initFromValidatedIds(domId, domCard, ids, cnt, ws.geometry, true);
 		ws.setFInitialized(dst, true);
 	}
 
@@ -357,7 +360,11 @@ public final class ImpulsePillar5Ops {
 			if (!v.isValidAt(i))
 				out[i] = 0.0;
 			else
-				out[i] = (v.elemTag == ImpulseVector.TAG_F64) ? v.f64Data[i] : (double) v.i64Data[i];
+				out[i] = (v.elemTag == ImpulseVector.TAG_F64)
+						? v.f64Data[i]
+						: (v.elemTag == ImpulseVector.TAG_U64
+								? ImpulseMath.u64ToF64(v.i64Data[i])
+								: (double) v.i64Data[i]);
 		}
 		return out;
 	}
@@ -1059,19 +1066,22 @@ public final class ImpulsePillar5Ops {
 					continue;
 				boolean has = ((valid[l >>> 6] >>> (l & 63)) & 1L) != 0L;
 				if (subop == 0) {
-					double s = has ? (acc[l] + v) : v;
-					if (Double.isNaN(s)) {
-						valid[l >>> 6] &= ~(1L << (l & 63));
-					} else {
-						acc[l] = s;
-						valid[l >>> 6] |= (1L << (l & 63));
-					}
+					acc[l] = has ? (acc[l] + v) : v;
+					valid[l >>> 6] |= (1L << (l & 63));
 				} else if (subop == 1) {
 					acc[l] = has ? ImpulsePillar4MathOps.ieeeMinF64(acc[l], v) : v;
 					valid[l >>> 6] |= (1L << (l & 63));
 				} else if (subop == 2) {
 					acc[l] = has ? ImpulsePillar4MathOps.ieeeMaxF64(acc[l], v) : v;
 					valid[l >>> 6] |= (1L << (l & 63));
+				}
+			}
+		}
+		if (subop == 0) {
+			for (int l = 0; l < ac; l++) {
+				if (Double.isNaN(acc[l])) {
+					acc[l] = 0.0;
+					valid[l >>> 6] &= ~(1L << (l & 63));
 				}
 			}
 		}
@@ -1538,6 +1548,15 @@ public final class ImpulsePillar5Ops {
 			}
 		}
 
+		if (semi == 3) {
+			for (int idx = 0; idx < totalOut; idx++) {
+				if (outValid[idx] != 0 && Double.isNaN(outVals[idx])) {
+					outVals[idx] = 0.0;
+					outValid[idx] = 0;
+				}
+			}
+		}
+
 		ws.vVectors[dst] = makeLaneStateFlat(ws, outDom, nOut, k, outVals, outValid, outWit, outWitValid);
 		ws.zf = (hits == 0);
 		ws.st = (hits == 0);
@@ -1770,14 +1789,17 @@ public final class ImpulsePillar5Ops {
 					hasMx = true;
 				}
 				if (cnt > 0) {
-					out[u] = switch (subop) {
+					double res = switch (subop) {
 						case 0 -> mn;
 						case 1 -> mx;
 						case 2 -> sum;
 						default -> sum / cnt;
 					};
-					valid[u >>> 6] |= (1L << (u & 63));
-					any = true;
+					if (!Double.isNaN(res)) {
+						out[u] = res;
+						valid[u >>> 6] |= (1L << (u & 63));
+						any = true;
+					}
 				}
 			}
 			ws.vVectors[dst] = ws.arena.allocF64(out, n, valid);
@@ -1884,8 +1906,11 @@ public final class ImpulsePillar5Ops {
 							: (v.elemTag == ImpulseVector.TAG_U64
 									? ImpulseMath.u64ToF64(v.i64Data[i])
 									: (double) v.i64Data[i]);
-					out[i] = x / norm;
-					valid[i >>> 6] |= (1L << (i & 63));
+					double y = x / norm;
+					if (!Double.isNaN(y)) {
+						out[i] = y;
+						valid[i >>> 6] |= (1L << (i & 63));
+					}
 				}
 			}
 			ws.vVectors[dst] = ws.arena.allocF64(out, n, valid);
@@ -1937,7 +1962,14 @@ public final class ImpulsePillar5Ops {
 				} else {
 					offCol.readEmbRow(u, dim, copy);
 				}
-				ws.vVectors[dst] = ws.arena.allocF64(copy, dim, ws.arena.allocValidAllTrue(dim));
+				long[] vBits = ws.arena.allocValidAllTrue(dim);
+				for (int i = 0; i < dim; i++) {
+					if (Double.isNaN(copy[i])) {
+						copy[i] = 0.0;
+						vBits[i >>> 6] &= ~(1L << (i & 63));
+					}
+				}
+				ws.vVectors[dst] = ws.arena.allocF64(copy, dim, vBits);
 				ws.zf = false;
 			}
 			ws.pc++;
@@ -1980,7 +2012,14 @@ public final class ImpulsePillar5Ops {
 			for (int i = 0; i < dim; i++)
 				acc[i] *= inv;
 		}
-		ws.vVectors[dst] = ws.arena.allocF64(acc, dim, ws.arena.allocValidAllTrue(dim));
+		long[] vBits = ws.arena.allocValidAllTrue(dim);
+		for (int i = 0; i < dim; i++) {
+			if (Double.isNaN(acc[i])) {
+				acc[i] = 0.0;
+				vBits[i >>> 6] &= ~(1L << (i & 63));
+			}
+		}
+		ws.vVectors[dst] = ws.arena.allocF64(acc, dim, vBits);
 		ws.zf = (cnt == 0);
 		ws.pc++;
 	}

@@ -462,7 +462,9 @@ public final class ImpulseMath {
 	}
 
 	public static double u64ToF64(long r) {
-		return (r >= 0L) ? (double) r : (((double) (r >>> 1)) * 2.0 + (double) (r & 1L));
+		// Exact single-rounding IEEE-754 uint64_t -> double (round-to-nearest-even
+		// across all 2^64 values)
+		return (r >= 0L) ? (double) r : ((double) ((r >>> 1) | (r & 1L))) * 2.0;
 	}
 
 	public static float unaryF32(int funcId, float x) {

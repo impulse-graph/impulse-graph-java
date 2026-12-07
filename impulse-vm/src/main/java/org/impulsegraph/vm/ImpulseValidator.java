@@ -387,7 +387,9 @@ public final class ImpulseValidator {
 			pc += ext ? 2 : 1;
 		}
 
-		// Pass 3: Reject OP_SAMPLE_NEIGHBORS.vec_wr (subop=1) inside any CFG loop cycle
+		// Pass 3: Reject OP_SAMPLE_NEIGHBORS.vec_wr (subop=1) inside any CFG/call-graph
+		// cycle
+		// or reachable from any OP_CALL site that itself lies in a CFG/call-graph cycle
 		pc = 0;
 		while (pc < n) {
 			long w = words[pc];
@@ -395,7 +397,7 @@ public final class ImpulseValidator {
 			int subop = (int) ((w >>> 8) & 0xFL);
 			boolean ext = ((w >>> 12) & FLAG_EXTENDED) != 0;
 			if (op == OP_SAMPLE_NEIGHBORS && subop == 1
-					&& isInCfgCycleInto(words, pc, ws.arena.valVisited, ws.arena.valStack)) {
+					&& isSampleVecWrInCycleInto(words, pc, ws.arena.valVisited, ws.arena.valStack)) {
 				ws.status = IMPULSE_VM_ERR_VALIDATION_FAILED;
 				ws.pc = pc;
 				return false;
@@ -405,17 +407,16 @@ public final class ImpulseValidator {
 		return true;
 	}
 
-	private static boolean isInCfgCycleInto(long[] words, int targetPc, boolean[] visited, int[] stack) {
+	private static boolean cfgReachesInto(long[] words, int startPc, int targetPc, boolean[] visited, int[] stack) {
 		final int n = words.length;
+		if (startPc < 0 || startPc >= n)
+			return false;
+		if (startPc == targetPc)
+			return true;
 		java.util.Arrays.fill(visited, 0, n, false);
 		int top = 0;
-		int start = targetPc + ((((words[targetPc] >>> 12) & FLAG_EXTENDED) != 0) ? 2 : 1);
-		if (start >= 0 && start < n) {
-			if (start == targetPc)
-				return true;
-			visited[start] = true;
-			stack[top++] = start;
-		}
+		visited[startPc] = true;
+		stack[top++] = startPc;
 		while (top > 0) {
 			int cur = stack[--top];
 			long w = words[cur];
@@ -424,26 +425,7 @@ public final class ImpulseValidator {
 			int nextPc = cur + (ext ? 2 : 1);
 			int imm32 = (int) (w >>> 32);
 			switch (op) {
-				case OP_HALT, OP_TRAP, OP_THROW -> {
-				}
-				case OP_RET -> {
-					// Follow return edges to all OP_CALL return sites so cycles through subroutines
-					// cannot bypass Pass 3 forbidden-in-cycle validation (HIGH-15).
-					for (int c = 0; c < n;) {
-						long cw = words[c];
-						int cop = (int) (cw & 0xFFL);
-						int cLen = (((cw >>> 12) & FLAG_EXTENDED) != 0) ? 2 : 1;
-						if (cop == OP_CALL) {
-							int retPc = c + cLen;
-							if (retPc == targetPc)
-								return true;
-							if (retPc >= 0 && retPc < n && !visited[retPc]) {
-								visited[retPc] = true;
-								stack[top++] = retPc;
-							}
-						}
-						c += cLen;
-					}
+				case OP_HALT, OP_TRAP, OP_THROW, OP_RET -> {
 				}
 				case OP_JMP -> {
 					int t = cur + imm32;
@@ -476,6 +458,31 @@ public final class ImpulseValidator {
 					}
 				}
 			}
+		}
+		return false;
+	}
+
+	private static boolean isInCfgCycleInto(long[] words, int pc, boolean[] visited, int[] stack) {
+		int start = pc + ((((words[pc] >>> 12) & FLAG_EXTENDED) != 0) ? 2 : 1);
+		return cfgReachesInto(words, start, pc, visited, stack);
+	}
+
+	private static boolean isSampleVecWrInCycleInto(long[] words, int targetPc, boolean[] visited, int[] stack) {
+		if (isInCfgCycleInto(words, targetPc, visited, stack))
+			return true;
+		final int n = words.length;
+		for (int c = 0; c < n;) {
+			long cw = words[c];
+			int cop = (int) (cw & 0xFFL);
+			int cLen = (((cw >>> 12) & FLAG_EXTENDED) != 0) ? 2 : 1;
+			if (cop == OP_CALL) {
+				int callee = c + (int) (cw >>> 32);
+				if (callee >= 0 && callee < n && cfgReachesInto(words, callee, targetPc, visited, stack)
+						&& isInCfgCycleInto(words, c, visited, stack)) {
+					return true;
+				}
+			}
+			c += cLen;
 		}
 		return false;
 	}
