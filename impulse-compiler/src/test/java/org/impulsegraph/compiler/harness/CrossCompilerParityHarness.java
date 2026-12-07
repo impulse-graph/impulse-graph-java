@@ -1,16 +1,13 @@
 package org.impulsegraph.compiler.harness;
 
-import org.impulsegraph.api.ImpulseGraphSnapshot;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.compiler.impscm.ImpScmCompiler;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.impulsegraph.storage.csr.GraphSnapshot;
 import org.impulsegraph.storage.csr.RelationSnapshot;
-import org.impulsegraph.vm.CompiledQuery;
 import org.impulsegraph.vm.*;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
@@ -18,14 +15,15 @@ import java.util.Map;
 
 public class CrossCompilerParityHarness {
 
-	private static MemorySegment allocInts(Arena arena, int... vals) {
-		MemorySegment seg = arena.allocate(ValueLayout.JAVA_INT, vals.length);
-		for (int i = 0; i < vals.length; i++)
-			seg.setAtIndex(ValueLayout.JAVA_INT, i, vals[i]);
+	private static OffHeapSlice allocInts(OffHeapArena arena, int... vals) {
+		OffHeapSlice seg = arena.allocate((long) vals.length * Integer.BYTES, Integer.BYTES);
+		for (int i = 0; i < vals.length; i++) {
+			seg.setIntAtIndexLE(i, vals[i]);
+		}
 		return seg;
 	}
 
-	private static GraphSnapshot buildRebacSnapshot(Arena arena) {
+	private static GraphSnapshot buildRebacSnapshot(OffHeapArena arena) {
 		RelationSnapshot rMember = new RelationSnapshot(arena, 2, 1, allocInts(arena, 0, 1, 1), allocInts(arena, 0));
 		rMember.setCatalogMetadata(0, 0, 1, (byte) 1, 0L, null);
 		RelationSnapshot rGroup = new RelationSnapshot(arena, 3, 2, allocInts(arena, 0, 1, 2, 2),
@@ -41,7 +39,7 @@ public class CrossCompilerParityHarness {
 				Map.of(), Map.of(), doms);
 	}
 
-	private static GraphSnapshot buildChainSnapshot(Arena arena) {
+	private static GraphSnapshot buildChainSnapshot(OffHeapArena arena) {
 		RelationSnapshot rel = new RelationSnapshot(arena, 5, 4, allocInts(arena, 0, 1, 2, 3, 4, 4),
 				allocInts(arena, 1, 2, 3, 4));
 		rel.setCatalogMetadata(0, 0, 0, (byte) 1, 0L, null);
@@ -56,7 +54,7 @@ public class CrossCompilerParityHarness {
 		String path = args[1];
 		boolean opt = !"0".equals(args[2]);
 		String snapKind = args[3];
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			String src = Files.readString(Path.of(path));
 			GraphSnapshot snap = "rebac".equals(snapKind) ? buildRebacSnapshot(arena) : buildChainSnapshot(arena);
 			ImpScmCompiler.CompileResult cr;
@@ -69,8 +67,9 @@ public class CrossCompilerParityHarness {
 			}
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			int[] domCards = new int[view.domainCards.length];
-			for (int i = 0; i < domCards.length; i++)
+			for (int i = 0; i < domCards.length; i++) {
 				domCards[i] = (int) view.domainCards[i];
+			}
 			ImpulseInterpreter.SnapshotBinding binding = new ImpulseInterpreter.SnapshotBinding(domCards, view);
 			ImpulseWorkspace ws = new ImpulseWorkspace(16);
 			for (int p = 4; p < args.length; p++) {
@@ -80,14 +79,16 @@ public class CrossCompilerParityHarness {
 			ImpulseInterpreter.execute(cr.codeWords(), binding, ws);
 			StringBuilder outJson = new StringBuilder("[");
 			for (int s = 0; s < cr.outputNames().size(); s++) {
-				if (s > 0)
+				if (s > 0) {
 					outJson.append(",");
+				}
 				ImpulseVector v = ws.outputs.get(s);
 				outJson.append("[");
 				if (v != null && v.i64Data != null) {
 					for (int k = 0; k < v.length; k++) {
-						if (k > 0)
+						if (k > 0) {
 							outJson.append(",");
+						}
 						outJson.append(v.i64Data[k]);
 					}
 				}
@@ -109,46 +110,8 @@ public class CrossCompilerParityHarness {
 			runImpscm(args);
 			return;
 		}
-		if (args.length < 2) {
-			System.err.println(
-					"{\"status\": \"error\", \"error\": \"Usage: java CrossCompilerParityHarness <type> <expr>\"}");
-			System.exit(1);
-		}
-
-		String type = args[0]; // "filter" or "project"
-		String expr = args[1];
-
-		try (Arena arena = Arena.ofConfined()) {
-			RelationSnapshot rel = new RelationSnapshot(arena, 4, 3, arena.allocate(16), arena.allocate(12));
-			ImpulseGraphSnapshot snapshot = new GraphSnapshot(arena, Map.of("ROAD", rel));
-
-			org.impulsegraph.compiler.registry.QueryCompilerEngine engine = new org.impulsegraph.compiler.registry.QueryCompilerEngine();
-			org.impulsegraph.compiler.ast.ScmProgram ast;
-
-			if (type.equals("project")) {
-				ast = org.impulsegraph.compiler.ast.ScmProgram.of(
-						org.impulsegraph.compiler.ast.ScmWalk.forward("ROAD")
-								.withShaderSteps(java.util.List.of(new org.impulsegraph.compiler.ast.ScmStreamProject(
-										new org.impulsegraph.compiler.ast.ScmCelExpr(expr)))),
-						org.impulsegraph.compiler.ast.ScmCollect.bitset());
-			} else {
-				ast = org.impulsegraph.compiler.ast.ScmProgram.of(
-						org.impulsegraph.compiler.ast.ScmWalk.forward("ROAD",
-								new org.impulsegraph.compiler.ast.ScmCelExpr(expr)),
-						org.impulsegraph.compiler.ast.ScmCollect.bitset());
-			}
-
-			org.impulsegraph.compiler.registry.QueryObject q = engine.compileStage1("test", "", ast,
-					org.impulsegraph.compiler.trace.CompilerOptions.DEFAULT);
-			CompiledQuery cq = engine.compileStage2(q, snapshot, arena,
-					org.impulsegraph.compiler.trace.CompilerOptions.DEFAULT);
-
-			byte[] bytes = cq.v11().impbBytes();
-			System.out.println("{\"status\": \"ok\", \"hex\": \"" + HexFormat.of().formatHex(bytes) + "\"}");
-
-		} catch (Exception e) {
-			System.err.println("{\"status\": \"error\", \"error\": \"" + e.getMessage() + "\"}");
-			System.exit(1);
-		}
+		System.err.println(
+				"{\"status\": \"error\", \"error\": \"Usage: java CrossCompilerParityHarness --v11-impscm <path> <opt:0|1> <snap:rebac|chain> [param...]\"}");
+		System.exit(1);
 	}
 }

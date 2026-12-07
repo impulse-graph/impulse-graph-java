@@ -1,7 +1,6 @@
 package org.impulsegraph.compiler.cypher;
 
 import nl.jqno.equalsverifier.EqualsVerifier;
-import org.impulsegraph.compiler.ast.*;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -387,7 +386,7 @@ public class CypherLexerAndParserTest {
 	}
 
 	// =========================================================================
-	// 5. CypherCompiler
+	// 5. CypherCompiler (v0.11 ImpScheme Lowering)
 	// =========================================================================
 	@Nested
 	@DisplayName("5. CypherCompiler Tests")
@@ -396,96 +395,69 @@ public class CypherLexerAndParserTest {
 		@Test
 		@DisplayName("Validation: Null query string throws NullPointerException")
 		void testNullQueryThrows() {
-			assertThatThrownBy(() -> CypherCompiler.compile((String) null)).isInstanceOf(NullPointerException.class)
-					.hasMessageContaining("cypherQuery must not be null");
+			assertThatThrownBy(() -> CypherCompiler.lowerToImpScheme((String) null, null))
+					.isInstanceOf(NullPointerException.class).hasMessageContaining("cypherQuery must not be null");
 		}
 
 		@Test
-		@DisplayName("Compilation: Lowers basic MATCH to ScmProgram with ScmWalk and ScmCollect")
+		@DisplayName("Compilation: Lowers basic MATCH to v0.11 ImpScheme walk and collect")
 		void testBasicCompilation() {
 			String cypher = "MATCH (u:User)-[:FRIEND]->(f:User) RETURN f";
-			CypherCompiler.CompilationResult result = CypherCompiler.compile(cypher);
+			String scm = CypherCompiler.lowerToImpScheme(cypher, null);
 
-			assertNotNull(result);
-			assertEquals("u", result.seedVariable());
-			assertNull(result.seedParameterOrValue());
-
-			ScmProgram prog = result.ast();
-			assertNotNull(prog);
-			assertEquals(2, prog.steps().size());
-
-			assertThat(prog.steps().get(0)).isInstanceOf(ScmWalk.class);
-			ScmWalk walk = (ScmWalk) prog.steps().get(0);
-			assertEquals("FRIEND", walk.relationName());
-			assertEquals(ScmWalk.Direction.FORWARD_CSR, walk.direction());
-
-			assertThat(prog.steps().get(1)).isInstanceOf(ScmCollect.class);
-			assertEquals(ScmCollect.Format.BITSET, ((ScmCollect) prog.steps().get(1)).format());
+			assertThat(scm).contains("(domain-all \"User\")");
+			assertThat(scm).contains("(walk :fwd \"FRIEND\" f0)");
+			assertThat(scm).contains("(collect :frontier-ids \"f\"");
 		}
 
 		@Test
 		@DisplayName("Seed Binding: Extracts seed node parameter from WHERE clause")
 		void testSeedParameterExtraction() {
 			String cypher = "MATCH (u:User)-[:FRIEND]->(f:User) WHERE u.id == $startNode RETURN f";
-			CypherCompiler.CompilationResult result = CypherCompiler.compile(cypher);
+			String scm = CypherCompiler.lowerToImpScheme(cypher, null);
 
-			assertEquals("u", result.seedVariable());
-			assertEquals("$startNode", result.seedParameterOrValue());
+			assertThat(scm).contains("(param $startNode (id \"User\"))");
+			assertThat(scm).contains("(seed \"User\" $startNode)");
 		}
 
 		@Test
-		@DisplayName("Edge Predicates: Attaches edge filter expressions into ScmWalk shader")
+		@DisplayName("Edge Predicates: Lowers edge filter expressions into edge-stream where clause")
 		void testEdgePredicateLowering() {
 			String cypher = "MATCH (u:User)-[r:RATED]->(m:Movie) WHERE r.stars >= 4 RETURN m";
-			CypherCompiler.CompilationResult result = CypherCompiler.compile(cypher);
+			String scm = CypherCompiler.lowerToImpScheme(cypher, null);
 
-			ScmProgram prog = result.ast();
-			ScmWalk walk = (ScmWalk) prog.steps().get(0);
-
-			assertEquals("RATED", walk.relationName());
-			assertEquals(1, walk.shaderSteps().size());
-			assertThat(walk.shaderSteps().get(0)).isInstanceOf(ScmCelExpr.class);
-			ScmCelExpr cel = (ScmCelExpr) walk.shaderSteps().get(0);
-			assertThat(cel.rawText()).contains("edge.stars >= 4");
+			assertThat(scm).contains("[__ek1 4]");
+			assertThat(scm).contains("(edge-stream :fwd \"RATED\"");
+			assertThat(scm).contains("(>= (edge-attr r \"stars\") __ek1)");
 		}
 
 		@Test
-		@DisplayName("Multi-Hop Expansion: Unrolls variable-length hops into multiple ScmWalk steps")
+		@DisplayName("Multi-Hop Expansion: Lowers bounded hops to walk-bounded")
 		void testMultiHopExpansion() {
 			String cypher = "MATCH (u:User)-[:KNOWS*3]->(f:User) RETURN f";
-			CypherCompiler.CompilationResult result = CypherCompiler.compile(cypher);
+			String scm = CypherCompiler.lowerToImpScheme(cypher, null);
 
-			ScmProgram prog = result.ast();
-			// 3 walk steps + 1 collect step = 4 steps
-			assertEquals(4, prog.steps().size());
-			for (int i = 0; i < 3; i++) {
-				assertThat(prog.steps().get(i)).isInstanceOf(ScmWalk.class);
-				assertEquals("KNOWS", ((ScmWalk) prog.steps().get(i)).relationName());
-			}
-			assertThat(prog.steps().get(3)).isInstanceOf(ScmCollect.class);
+			assertThat(scm).contains("(walk-bounded :fwd \"KNOWS\" f0 3 3)");
+			assertThat(scm).contains("(collect :frontier-ids");
 		}
 
 		@Test
-		@DisplayName("Reverse Walks: Compiles incoming relationships into REVERSE_CSC walks")
+		@DisplayName("Reverse Walks: Compiles incoming relationships into :rev walks")
 		void testReverseWalkCompilation() {
 			String cypher = "MATCH (u:User)<-[:FOLLOWS]-(f:User) RETURN f";
-			CypherCompiler.CompilationResult result = CypherCompiler.compile(cypher);
+			String scm = CypherCompiler.lowerToImpScheme(cypher, null);
 
-			ScmProgram prog = result.ast();
-			ScmWalk walk = (ScmWalk) prog.steps().get(0);
-			assertEquals("FOLLOWS", walk.relationName());
-			assertEquals(ScmWalk.Direction.REVERSE_CSC, walk.direction());
+			assertThat(scm).contains("(walk :rev \"FOLLOWS\" f0)");
 		}
 
 		@Test
-		@DisplayName("Projections: RETURN count(v) lowers to SCALAR collection")
+		@DisplayName("Projections: RETURN count(v) lowers to cardinality + :scalar collection")
 		void testCountProjection() {
 			String cypher = "MATCH (u:User)-[:FRIEND]->(f:User) RETURN count(f)";
-			CypherCompiler.CompilationResult result = CypherCompiler.compile(cypher);
+			String scm = CypherCompiler.lowerToImpScheme(cypher, null);
 
-			ScmProgram prog = result.ast();
-			ScmCollect col = (ScmCollect) prog.steps().get(1);
-			assertEquals(ScmCollect.Format.SCALAR, col.format());
+			assertThat(scm).contains("(cardinality ");
+			assertThat(scm).contains("(collect :scalar ");
 		}
 	}
 }

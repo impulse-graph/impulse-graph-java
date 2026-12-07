@@ -12,7 +12,7 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -92,7 +92,7 @@ class ImpScmWalkFilterFusionTest {
 	 * 5500]
 	 */
 	private static Path buildSnapshot(Path dir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			int n = 6;
 			int[] rowOffsets = {0, 5, 6, 7, 8, 9, 9};
 			int[] colTargets = {1, 2, 3, 4, 5, 5, 5, 5, 5};
@@ -134,7 +134,7 @@ class ImpScmWalkFilterFusionTest {
 	@Test
 	void forwardWalkAndFilterFusesForm1AndForm2IncludingFlipped(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -186,7 +186,7 @@ class ImpScmWalkFilterFusionTest {
 	@Test
 	void reverseWalkAndFilterFusesWithRevSubop(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -223,7 +223,7 @@ class ImpScmWalkFilterFusionTest {
 	@Test
 	void nullableTargetAttributeExcludesNullUnderEqAndNe(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -262,7 +262,7 @@ class ImpScmWalkFilterFusionTest {
 	@Test
 	void fusedMorselInteractsWithMorselBlockBackwardDce(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -288,7 +288,7 @@ class ImpScmWalkFilterFusionTest {
 	@Test
 	void dynamicParamRhsFusesAndMatchesUnfusedAcrossValues(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -324,7 +324,7 @@ class ImpScmWalkFilterFusionTest {
 	@Test
 	void gracefulFallbackWhenFlagOffOrDecimal64Attr(@TempDir Path tempDir) throws Exception {
 		Path path = buildSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);
@@ -362,7 +362,7 @@ class ImpScmWalkFilterFusionTest {
 	@Test
 	void crossDomainForwardAndReverseWalkFilterFusion(@TempDir Path tempDir) throws Exception {
 		Path path;
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			int nPersons = 4;
 			int nItems = 6; // nItems > nPersons so Item IDs 4, 5 test tgtDom cardinality bounds
 			// Person(0) -> Item(1):
@@ -382,16 +382,16 @@ class ImpScmWalkFilterFusionTest {
 
 			var csrOffSeg = arena.allocate(4L * rowOffsets.length, 4);
 			for (int i = 0; i < rowOffsets.length; i++)
-				csrOffSeg.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, i, rowOffsets[i]);
+				csrOffSeg.setIntAtIndexLE(i, rowOffsets[i]);
 			var csrColSeg = arena.allocate(4L * colTargets.length, 4);
 			for (int i = 0; i < colTargets.length; i++)
-				csrColSeg.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, i, colTargets[i]);
+				csrColSeg.setIntAtIndexLE(i, colTargets[i]);
 			var cscOffSeg = arena.allocate(4L * cscOffsets.length, 4);
 			for (int i = 0; i < cscOffsets.length; i++)
-				cscOffSeg.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, i, cscOffsets[i]);
+				cscOffSeg.setIntAtIndexLE(i, cscOffsets[i]);
 			var cscSrcSeg = arena.allocate(4L * cscSources.length, 4);
 			for (int i = 0; i < cscSources.length; i++)
-				cscSrcSeg.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, i, cscSources[i]);
+				cscSrcSeg.setIntAtIndexLE(i, cscSources[i]);
 
 			RelationSnapshot bought = new RelationSnapshot(arena, nPersons, colTargets.length, csrOffSeg, csrColSeg,
 					cscOffSeg, cscSrcSeg);
@@ -406,7 +406,7 @@ class ImpScmWalkFilterFusionTest {
 			Files.write(path, bytes);
 		}
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{4, 6}, view);
@@ -503,7 +503,7 @@ class ImpScmWalkFilterFusionTest {
 	@Test
 	void f64NaNNotEqualDropsNaNInBothFusedAndUnfused(@TempDir Path tempDir) throws Exception {
 		Path path;
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			int n = 6;
 			int[] rowOffsets = {0, 5, 5, 5, 5, 5, 5};
 			int[] colTargets = {1, 2, 3, 4, 5};
@@ -520,7 +520,7 @@ class ImpScmWalkFilterFusionTest {
 			Files.write(path, bytes);
 		}
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{6}, view);

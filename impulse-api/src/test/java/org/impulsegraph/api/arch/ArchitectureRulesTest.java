@@ -7,7 +7,6 @@ import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
 import com.tngtech.archunit.lang.ArchRule;
-import org.impulsegraph.compiler.ast.ImpScmNode;
 
 @AnalyzeClasses(packages = "org.impulsegraph", importOptions = {ImportOption.DoNotIncludeTests.class})
 public class ArchitectureRulesTest {
@@ -34,20 +33,10 @@ public class ArchitectureRulesTest {
 			.resideInAnyPackage("org.impulsegraph.storage..", "org.impulsegraph.vm..");
 
 	/**
-	 * Enforces compiler AST isolation: AST intermediate representation nodes must
-	 * not depend on schema code generation packages.
+	 * Enforces Wave 7 legacy AST removal: the retired org.impulsegraph.compiler.ast
+	 * package must never reappear in impulse-api.
 	 */
 	@ArchTest
-	public static final ArchRule astShouldNotDependOnSchema = noClasses().that()
-			.resideInAPackage("org.impulsegraph.compiler.ast..").should().dependOnClassesThat()
-			.resideInAPackage("org.impulsegraph.api.schema..");
-
-	/**
-	 * All Scm* AST node implementations in org.impulsegraph.compiler.ast must
-	 * implement the root ImpScmNode interface.
-	 */
-	@ArchTest
-	public static final ArchRule allScmNodesImplementImpScmNode = classes().that()
-			.resideInAPackage("org.impulsegraph.compiler.ast").and().haveSimpleNameStartingWith("Scm").should()
-			.beAssignableTo(ImpScmNode.class);
+	public static final ArchRule noLegacyCompilerAstClasses = noClasses().should()
+			.resideInAPackage("org.impulsegraph.compiler.ast..");
 }

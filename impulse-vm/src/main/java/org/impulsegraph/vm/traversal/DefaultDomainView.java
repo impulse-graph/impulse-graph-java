@@ -2,21 +2,18 @@ package org.impulsegraph.vm.traversal;
 
 import org.impulsegraph.api.ImpulseGraphSnapshot;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
-import org.impulsegraph.api.bitset.OffHeapBitSet;
+import org.impulsegraph.api.context.GraphContext;
+import org.impulsegraph.api.context.QueryLanguage;
+import org.impulsegraph.api.context.QueryParams;
+import org.impulsegraph.api.context.QueryResult;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.api.traversal.DomainView;
 import org.impulsegraph.api.traversal.MultiLaneBuilder;
 import org.impulsegraph.api.traversal.Traversal;
-import org.impulsegraph.compiler.ast.ScmCollect;
-import org.impulsegraph.compiler.ast.ScmProgram;
-import org.impulsegraph.compiler.ast.ScmVectorAnnSearch;
-import org.impulsegraph.vm.CompiledQuery;
-import org.impulsegraph.vm.DefaultImpulseQueryEvaluator;
 
-import org.impulsegraph.api.memory.OffHeapArena;
-import org.impulsegraph.api.memory.OffHeapSlice;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Domain Anchor Context implementation.
@@ -102,11 +99,7 @@ public class DefaultDomainView implements DomainView {
 
 	@Override
 	public Traversal<ImpulseBitSet> all() {
-		ImpulseBitSet bs = OffHeapBitSet.heapBacked((int) Math.max(1L, nodeCount));
-		for (int i = 0; i < nodeCount; i++) {
-			bs.set(i);
-		}
-		return new DefaultTraversal<>(snapshot, domainName, bs);
+		return new DefaultTraversal<>(snapshot, domainName, null);
 	}
 
 	@Override
@@ -294,23 +287,59 @@ public class DefaultDomainView implements DomainView {
 		if (queryVector == null || queryVector.length == 0 || topK <= 0) {
 			return from(new long[0]);
 		}
-		List<Float> qList = new ArrayList<>(queryVector.length);
-		for (float f : queryVector) {
-			qList.add(f);
+		String attrName = (indexOrAttr != null && !indexOrAttr.isBlank())
+				? indexOrAttr
+				: DefaultMultiLaneResult.findNodeEmbeddingAttr(snapshot, domainName);
+		if (attrName == null || attrName.isBlank()) {
+			throw new UnsupportedOperationException(
+					"vectorSearch requires a node embedding attribute on domain '" + domainName + "'");
 		}
-		ScmProgram prog = new ScmProgram(
-				List.of(ScmVectorAnnSearch.fromInlineVector(qList, topK, 0, false), ScmCollect.vector()));
-		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
-			CompiledQuery cq = DefaultImpulseQueryEvaluator.compileAst(prog, snapshot, arena);
-			Object res = cq.execute(snapshot, 0L, arena);
-			if (res instanceof int[] arr) {
-				long[] seeds = new long[arr.length];
-				for (int i = 0; i < arr.length; i++) {
-					seeds[i] = arr[i];
-				}
-				return from(seeds);
+		String resolvedDom = resolveDomainName();
+		String scm = "(query (param $__qvec (vec f64)) (param $__k i64) (collect :vec \"ids\" (vector-ann \""
+				+ escapeScm(resolvedDom) + "\" \"" + escapeScm(attrName) + "\" $__qvec $__k)))";
+		QueryParams params = QueryParams.builder().bindFloatVector("__qvec", queryVector).bindLong("__k", topK).build();
+		try (GraphContext ctx = GraphContext.of(snapshot)) {
+			QueryResult qr = ctx.execute(QueryLanguage.IMPSCHEME, scm, params);
+			return from(qr.toNodeVector());
+		}
+	}
+
+	private String resolveDomainName() {
+		Set<String> doms = snapshot.getDomainNames();
+		if (doms == null || doms.isEmpty()) {
+			return domainName;
+		}
+		if (doms.contains(domainName)) {
+			return domainName;
+		}
+		for (String d : doms) {
+			if (d.equalsIgnoreCase(domainName)) {
+				return d;
 			}
 		}
-		return from(new long[0]);
+		if (doms.size() == 1) {
+			return doms.iterator().next();
+		}
+		return domainName;
+	}
+
+	private static String escapeScm(String s) {
+		if (s == null || s.isEmpty()) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder(s.length() + 4);
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			switch (c) {
+				case '\\' -> sb.append("\\\\");
+				case '"' -> sb.append("\\\"");
+				case '\n' -> sb.append("\\n");
+				case '\r' -> sb.append("\\r");
+				case '\t' -> sb.append("\\t");
+				case '\0' -> sb.append("\\0");
+				default -> sb.append(c);
+			}
+		}
+		return sb.toString();
 	}
 }

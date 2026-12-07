@@ -2,6 +2,7 @@ package org.impulsegraph.kotlin
 
 import org.impulsegraph.api.ArgType
 import org.impulsegraph.api.bitset.ImpulseBitSet
+import org.impulsegraph.api.memory.OffHeapArena
 import org.impulsegraph.compiler.cel.CelCompiler
 import org.impulsegraph.storage.csr.BinarySnapshotLoader
 import org.impulsegraph.storage.csr.DefaultSnapshotBuilder
@@ -14,8 +15,6 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import java.lang.foreign.Arena
-import java.lang.foreign.ValueLayout
 import java.math.BigDecimal
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -125,7 +124,7 @@ class ImpulseKotlinDecimal64Test {
             }
             notValidity[0] = validMask.toByte()
 
-            Arena.ofConfined().use { arena ->
+            OffHeapArena.ofConfined().use { arena ->
                 val rel = RelationSnapshot(arena, 4, 2, intArrayOf(0, 1, 2, 2, 2), intArrayOf(1, 2))
                 val graph = GraphSnapshot(arena, mapOf("transfer" to rel))
                 val builder =
@@ -175,7 +174,7 @@ class ImpulseKotlinDecimal64Test {
                 assertTrue(notAttr.isNullable)
                 assertEquals(18, notAttr.precision())
                 assertEquals(2, notAttr.scale())
-                val validityByte = dom.getValiditySegment("notional").get(ValueLayout.JAVA_BYTE, 0L).toInt()
+                val validityByte = dom.getValiditySegment("notional").getByte(0L).toInt()
                 assertEquals(0x0D, validityByte and 0xFF)
             }
 
@@ -192,9 +191,10 @@ class ImpulseKotlinDecimal64Test {
                 }.collectBitSet()
 
             assertEquals(minNotional, filterQuery.parameters["@minNotional"])
-            val ast = filterQuery.exportAst()
-            assertTrue(ast.contains("node.balance >= decimal(\"100.00\", 10, 2)"))
-            assertTrue(ast.contains("edge.fee <= decimal(\"1.25\", 10, 2)"))
+            val ast = filterQuery.toImpScheme()
+            assertEquals(ast, filterQuery.exportAst())
+            assertTrue(ast.contains("node.balance >= decimal(\\\"100.00\\\", 10, 2)"))
+            assertTrue(ast.contains("edge.fee <= decimal(\\\"1.25\\\", 10, 2)"))
 
             val compiledNodeCel = CelCompiler.compileToImpScheme("node.balance >= decimal(\"100.00\", 10, 2)")
             assertTrue(compiledNodeCel.contains("(dec \"100.00\" 10 2)"))

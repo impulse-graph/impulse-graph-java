@@ -2,22 +2,22 @@ package org.impulsegraph.scala
 
 import org.impulsegraph.api.{ArgType, ReturnType}
 import org.impulsegraph.api.bitset.ImpulseBitSet
+import org.impulsegraph.api.memory.{OffHeapArena, OffHeapSlice}
 import org.impulsegraph.storage.csr.{DefaultSnapshotBuilder, GraphSnapshot, RelationSnapshot}
-import org.junit.jupiter.api.Assertions.{assertEquals, assertFalse, assertNotNull, assertTrue}
+import org.junit.jupiter.api.Assertions.{assertEquals, assertFalse, assertNotNull, assertThrows, assertTrue}
 import org.junit.jupiter.api.Test
 
-import java.lang.foreign.{Arena, ValueLayout}
 import java.nio.file.Files
 import java.util
 
 class ImpulseScalaMcdcTest:
 
-  private def allocInts(arena: Arena, values: Int*) =
-    val seg = arena.allocate(ValueLayout.JAVA_INT.byteSize() * values.length, ValueLayout.JAVA_INT.byteAlignment())
-    for (v, i) <- values.zipWithIndex do seg.setAtIndex(ValueLayout.JAVA_INT, i.toLong, v)
+  private def allocInts(arena: OffHeapArena, values: Int*): OffHeapSlice =
+    val seg = arena.allocate(4L * values.length, 4L)
+    for (v, i) <- values.zipWithIndex do seg.setIntAtIndexLE(i.toLong, v)
     seg
 
-  private def createSyntheticGraph(arena: Arena): GraphSnapshot =
+  private def createSyntheticGraph(arena: OffHeapArena): GraphSnapshot =
     val fRow = allocInts(arena, 0, 1, 2, 3, 3)
     val fCol = allocInts(arena, 1, 2, 3)
     val fCscRow = allocInts(arena, 0, 0, 1, 2, 3)
@@ -40,15 +40,23 @@ class ImpulseScalaMcdcTest:
       bindParameter("d", 3.5d)
       bindParameter("f", 1.5f)
       bindParameter("b", true)
+      bindParameter("sh", 3.toShort)
+      bindParameter("by", 4.toByte)
       bindParameter("s", "abc")
       bindParameter("nid", NodeId(7L))
-      bindParameter("other", List(1, 2))
       bindParameters(Map("k" -> 42))
       walkEdge(RelationName("follows"))
     }.collectCount()
 
+    val unsupportedParamQuery = impulseQuery[java.lang.Long] {
+      input("User", NodeId(0L))
+      bindParameter("other", List(1, 2))
+      walkEdge(RelationName("follows"))
+    }.collectCount()
+    assertEquals(List(1, 2), unsupportedParamQuery.getParameters.get("other"))
+
     // Verify bindParameter rejects null value eagerly
-    org.junit.jupiter.api.Assertions.assertThrows(
+    assertThrows(
       classOf[NullPointerException],
       () =>
         impulseQuery[java.lang.Long] {
@@ -57,7 +65,8 @@ class ImpulseScalaMcdcTest:
         }
     )
 
-    assertNotNull(seededCount.getAst)
+    assertNotNull(seededCount.toImpScheme())
+    assertEquals(seededCount.toImpScheme(), seededCount.exportAst())
     assertTrue(seededCount.exportAst().contains("follows"))
     assertNotNull(seededCount.getOperationName)
     assertNotNull(seededCount.getParameters)
@@ -68,9 +77,11 @@ class ImpulseScalaMcdcTest:
       walkEdge(RelationName("follows"))
     }.collectBitSet()
 
-    Arena.ofConfined().use { arena =>
+    OffHeapArena.ofConfined().use { arena =>
       val snap = createSyntheticGraph(arena)
       assertEquals(java.lang.Long.valueOf(1L), snap(seededCount))
+      assertThrows(classOf[IllegalArgumentException], () => snap(unsupportedParamQuery))
+      assertTrue(seededCount.disassemble(snap).nonEmpty)
       val bs = snap(seededBitSet)
       assertEquals(1, bs.cardinality())
       assertTrue(bs.containsNode(1))
@@ -218,11 +229,16 @@ class ImpulseScalaMcdcTest:
 
     val tmp = Files.createTempFile("scala-mcdc-snap", ".imps")
     try
-      Arena.ofConfined().use { writeArena =>
+      OffHeapArena.ofConfined().use { writeArena =>
         Files.write(tmp, DefaultSnapshotBuilder.writeSnapshotBytes(createSyntheticGraph(writeArena)))
       }
       val loaded = ImpulseSnapshots.load(tmp)
       loaded.close()
+      OffHeapArena.ofConfined().use { loadArena =>
+        val arenaLoaded = ImpulseSnapshots.load(tmp, loadArena)
+        assertEquals(3L, arenaLoaded.getEdgeCount("follows"))
+        arenaLoaded.close()
+      }
       val edgeCnt = ImpulseSnapshots.withSnapshot(tmp) { snap =>
         snap.getEdgeCount("follows")
       }

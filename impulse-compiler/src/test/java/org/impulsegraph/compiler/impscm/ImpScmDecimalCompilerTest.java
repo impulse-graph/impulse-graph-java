@@ -12,9 +12,8 @@ import org.impulsegraph.vm.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import java.lang.management.ManagementFactory;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -233,7 +232,7 @@ class ImpScmDecimalCompilerTest {
 
 		// Compiled node-filter on a real .imps snapshot: verify exact results AND ZERO
 		// runtime rescale opcodes!
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// Prices: [-20.00, -19.99, 19.99, 20.00, 25.00]
 			long[] prices = {-2000L, -1999L, 1999L, 2000L, 2500L};
 			ByteBuffer pBuf = ByteBuffer.allocate(prices.length * 8).order(ByteOrder.LITTLE_ENDIAN);
@@ -366,28 +365,27 @@ class ImpScmDecimalCompilerTest {
 		byte[] feeValid = new byte[128];
 		feeValid[0] = (byte) 0x0D; // bits 0, 2, 3 set (edge 1 is NULL)
 
-		try (Arena arena = Arena.ofConfined()) {
-			ValueLayout.OfLong leLong = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-			MemorySegment rowSeg = arena.allocate((long) (N + 1) * 4L, 4);
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			OffHeapSlice rowSeg = arena.allocate((long) (N + 1) * 4L, 4);
 			int[] roff = {0, 2, 3, 4, 4};
 			for (int i = 0; i <= N; i++)
-				rowSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, i, roff[i]);
-			MemorySegment colSeg = arena.allocate((long) E * 4L, 4);
+				rowSeg.setIntAtIndexLE(i, roff[i]);
+			OffHeapSlice colSeg = arena.allocate((long) E * 4L, 4);
 			int[] ctgt = {1, 2, 2, 3};
 			for (int i = 0; i < E; i++)
-				colSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, i, ctgt[i]);
+				colSeg.setIntAtIndexLE(i, ctgt[i]);
 
-			MemorySegment amtSeg = arena.allocate((long) E * 8L, 8);
-			MemorySegment feeSeg = arena.allocate((long) E * 8L, 8);
+			OffHeapSlice amtSeg = arena.allocate((long) E * 8L, 8);
+			OffHeapSlice feeSeg = arena.allocate((long) E * 8L, 8);
 			for (int i = 0; i < E; i++) {
-				amtSeg.set(leLong, (long) i * 8L, amounts[i]);
-				feeSeg.set(leLong, (long) i * 8L, fees[i]);
+				amtSeg.setLongAtIndexLE(i, amounts[i]);
+				feeSeg.setLongAtIndexLE(i, fees[i]);
 			}
-			MemorySegment feeValSeg = arena.allocate(128, 8);
-			feeValSeg.set(ValueLayout.JAVA_BYTE, 0L, feeValid[0]);
+			OffHeapSlice feeValSeg = arena.allocate(128, 8);
+			feeValSeg.setByte(0L, feeValid[0]);
 
-			RelationSnapshot rel = new RelationSnapshot(arena, N, E, rowSeg, colSeg, MemorySegment.NULL,
-					MemorySegment.NULL, List.of(amtSeg, feeSeg), List.of(MemorySegment.NULL, feeValSeg), (byte) 4,
+			RelationSnapshot rel = new RelationSnapshot(arena, N, E, rowSeg, colSeg, OffHeapSlice.NULL,
+					OffHeapSlice.NULL, List.of(amtSeg, feeSeg), List.of(OffHeapSlice.NULL, feeValSeg), (byte) 4,
 					(byte) 4, (byte) 4);
 			rel.setAttributeNames(List.of("amount", "fee"));
 			rel.setAttributeTypeCodes(List.of(TYPE_DECIMAL64, TYPE_DECIMAL64_NULLABLE));
@@ -395,7 +393,7 @@ class ImpScmDecimalCompilerTest {
 					new BinarySnapshotLoader.LoadedAttribute("amount", TYPE_DECIMAL64, 1, 10, 2, 0, 0, 0, E * 8L, 0, 0),
 					new BinarySnapshotLoader.LoadedAttribute("fee", TYPE_DECIMAL64_NULLABLE, 1, 10, 2, 0, 128L, 0,
 							E * 8L, 0, 0)),
-					List.of(MemorySegment.NULL, MemorySegment.NULL));
+					List.of(OffHeapSlice.NULL, OffHeapSlice.NULL));
 
 			GraphSnapshot raw = new GraphSnapshot(arena, Map.of("TRANSFER", rel));
 			ByteBuffer balBuf = ByteBuffer.allocate(N * 8).order(ByteOrder.LITTLE_ENDIAN);
@@ -570,7 +568,7 @@ class ImpScmDecimalCompilerTest {
 		// - divs: DECIMAL(15, 2) [1000000000000.00, 0.00]
 		// - intCol: I64 [10, 25]
 		// - fltCol: F64 [10.5, 25.5]
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			final int N = 2;
 			long[] bigVals = {9_007_199_254_740_992L, 9_007_199_254_740_993L};
 			long[] largeVals = {100_000_000_000_000L, 100_000_000_000_000L};

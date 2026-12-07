@@ -15,6 +15,7 @@ import org.impulsegraph.api.context.QueryWorkspace;
 import org.impulsegraph.api.context.StaleEpochException;
 import org.impulsegraph.api.context.WorkspaceAcquireTimeoutException;
 import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.metrics.ImpulseMetricsRegistry;
 import org.impulsegraph.api.meta.DomainMeta;
 import org.impulsegraph.api.meta.SnapshotHeader;
 import org.impulsegraph.api.spi.ImpulseCompilerRegistry;
@@ -76,8 +77,9 @@ public final class GraphContextImpl implements GraphContext {
 	}
 
 	private record BoundPlan(ImpulseImpbContainer container, ImpulseMethodHandleCompiler.CompiledProgram jitProgram,
-			Map<String, Integer> paramNameToId, List<OutputColumnMeta> outputSchema, int startDomainId, int finalFReg,
-			boolean scalarResult, boolean allowLegacySeedSlot0) {
+			Map<String, Integer> paramNameToId, Map<Integer, Integer> frontierParamDomainIds,
+			List<OutputColumnMeta> outputSchema, int startDomainId, int finalFReg, boolean scalarResult,
+			boolean allowLegacySeedSlot0) {
 	}
 
 	private static final class ActiveEpoch {
@@ -529,7 +531,16 @@ public final class GraphContextImpl implements GraphContext {
 		// Retire blueEpoch outside swapLock; if drainTimeout expires, refcount-driven
 		// retirement still closes blueEpoch automatically when the last session
 		// finishes.
+		ImpulseMetricsRegistry metrics = ImpulseMetricsRegistry.getInstance();
+		boolean trackMetrics = (metrics != ImpulseMetricsRegistry.NoopMetricsRegistry.INSTANCE);
+		if (trackMetrics) {
+			metrics.recordSnapshotSwap();
+		}
+		long drainStart = trackMetrics ? System.nanoTime() : 0L;
 		blue.retireAndAwaitDrain(config.drainTimeout().toNanos());
+		if (trackMetrics) {
+			metrics.recordSnapshotDrain(System.nanoTime() - drainStart);
+		}
 	}
 
 	private void recompileForSwap(ActiveEpoch blue, ActiveEpoch green) {
@@ -618,6 +629,9 @@ public final class GraphContextImpl implements GraphContext {
 			acquiredCallerWs = qwi;
 		}
 
+		ImpulseMetricsRegistry metrics = ImpulseMetricsRegistry.getInstance();
+		boolean trackMetrics = (metrics != ImpulseMetricsRegistry.NoopMetricsRegistry.INSTANCE);
+		long execStart = trackMetrics ? System.nanoTime() : 0L;
 		try {
 			ws.resetAllWithBindings();
 			plan.container().loadIntoWorkspace(ws);
@@ -637,8 +651,17 @@ public final class GraphContextImpl implements GraphContext {
 						+ " (gasLimit=" + config.defaultGasLimit() + ")");
 			}
 
-			return DefaultQueryResult.materialize(ws, ep.generation, plan.startDomainId(), plan.finalFReg(),
-					plan.scalarResult(), plan.outputSchema(), ep.maxDomainCard);
+			DefaultQueryResult res = DefaultQueryResult.materialize(ws, ep.generation, plan.startDomainId(),
+					plan.finalFReg(), plan.scalarResult(), plan.outputSchema(), ep.maxDomainCard);
+			if (trackMetrics) {
+				metrics.recordQueryExecution(System.nanoTime() - execStart);
+			}
+			return res;
+		} catch (RuntimeException | Error e) {
+			if (trackMetrics) {
+				metrics.recordQueryError("execute");
+			}
+			throw e;
 		} finally {
 			ws.params.clear();
 			if (borrowedFromPool) {
@@ -651,16 +674,24 @@ public final class GraphContextImpl implements GraphContext {
 
 	private BoundPlan resolveOrCompilePlan(ActiveEpoch ep, QueryLanguage language, String source,
 			Map<String, String> paramTypes) {
+		ImpulseMetricsRegistry metrics = ImpulseMetricsRegistry.getInstance();
+		boolean trackMetrics = (metrics != ImpulseMetricsRegistry.NoopMetricsRegistry.INSTANCE);
 		Map<String, String> referencedParamTypes = normalizeAndFilterParamTypes(language, source, paramTypes);
 		PlanKey key = new PlanKey(language, source, referencedParamTypes);
 		BoundPlan hit = ep.pinnedPlans.get(key);
 		if (hit != null) {
+			if (trackMetrics) {
+				metrics.recordCacheHit();
+			}
 			return hit;
 		}
 		int maxCap = config.maxCachedPlans();
 		if (maxCap > 0) {
 			hit = ep.getAdHoc(key);
 			if (hit != null) {
+				if (trackMetrics) {
+					metrics.recordCacheHit();
+				}
 				return hit;
 			}
 		}
@@ -669,6 +700,9 @@ public final class GraphContextImpl implements GraphContext {
 		CompletableFuture<BoundPlan> created = new CompletableFuture<>();
 		CompletableFuture<BoundPlan> inFlight = ep.inFlightCompiles.putIfAbsent(key, created);
 		if (inFlight != null) {
+			if (trackMetrics) {
+				metrics.recordCacheHit();
+			}
 			return joinCompile(inFlight);
 		}
 		try {
@@ -676,9 +710,23 @@ public final class GraphContextImpl implements GraphContext {
 			if (doubleCheck == null && maxCap > 0) {
 				doubleCheck = ep.getAdHoc(key);
 			}
-			BoundPlan compiled = (doubleCheck != null) ? doubleCheck : compilePlan(ep, key);
-			if (doubleCheck == null && maxCap > 0 && !ep.pinnedPlans.containsKey(key)) {
-				ep.putAdHoc(key, compiled, maxCap);
+			BoundPlan compiled;
+			if (doubleCheck != null) {
+				if (trackMetrics) {
+					metrics.recordCacheHit();
+				}
+				compiled = doubleCheck;
+			} else {
+				if (trackMetrics) {
+					if (metrics.getOffHeapMemoryBytes() == 0L) {
+						metrics.setOffHeapMemoryBytes(ep.snapshot.getOffHeapMemorySizeBytes());
+					}
+					metrics.recordCacheMiss();
+				}
+				compiled = compilePlan(ep, key);
+				if (maxCap > 0 && !ep.pinnedPlans.containsKey(key)) {
+					ep.putAdHoc(key, compiled, maxCap);
+				}
 			}
 			created.complete(compiled);
 			return compiled;
@@ -706,23 +754,60 @@ public final class GraphContextImpl implements GraphContext {
 	}
 
 	private BoundPlan compilePlan(ActiveEpoch ep, PlanKey key) {
-		ImpulseQueryCompiler compiler = ImpulseCompilerRegistry.getCompiler();
-		ImpulseQueryCompiler.CompiledPlanSpec spec = compiler.compile(key.language(), key.source(), ep.snapshot,
-				key.paramTypes());
-		ImpulseImpbContainer container = ImpulseImpbContainer.decode(spec.impbBytes());
-
-		ImpulseMethodHandleCompiler.CompiledProgram jit = null;
+		ImpulseMetricsRegistry metrics = ImpulseMetricsRegistry.getInstance();
+		boolean trackMetrics = (metrics != ImpulseMetricsRegistry.NoopMetricsRegistry.INSTANCE);
+		long compileStart = trackMetrics ? System.nanoTime() : 0L;
 		try {
-			ImpulseMethodHandleCompiler.CompiledProgram candidate = ImpulseMethodHandleCompiler
-					.compileValidated(container.codeWords, ep.binding);
-			if (candidate != null && candidate.isValid()) {
-				jit = candidate;
+			ImpulseQueryCompiler compiler = ImpulseCompilerRegistry.getCompiler();
+			ImpulseQueryCompiler.CompiledPlanSpec spec = compiler.compile(key.language(), key.source(), ep.snapshot,
+					key.paramTypes());
+			ImpulseImpbContainer container = ImpulseImpbContainer.decode(spec.impbBytes());
+			Map<Integer, Integer> frontierParamDoms = extractFrontierParamDomainIds(container.codeWords);
+
+			ImpulseMethodHandleCompiler.CompiledProgram jit = null;
+			try {
+				ImpulseMethodHandleCompiler.CompiledProgram candidate = ImpulseMethodHandleCompiler
+						.compileValidated(container.codeWords, ep.binding);
+				if (candidate != null && candidate.isValid()) {
+					jit = candidate;
+				}
+			} catch (RuntimeException ignored) {
+				// Fall back cleanly to ImpulseInterpreter.executePreValidated
 			}
-		} catch (RuntimeException ignored) {
-			// Fall back cleanly to ImpulseInterpreter.executePreValidated
+			if (trackMetrics) {
+				metrics.recordQueryCompile(System.nanoTime() - compileStart);
+			}
+			return new BoundPlan(container, jit, spec.paramNameToId(), frontierParamDoms, spec.outputSchema(),
+					spec.startDomainId(), spec.finalFReg(), spec.scalarResult(), spec.allowLegacySeedSlot0());
+		} catch (RuntimeException | Error e) {
+			if (trackMetrics) {
+				metrics.recordQueryError("compile");
+			}
+			throw e;
 		}
-		return new BoundPlan(container, jit, spec.paramNameToId(), spec.outputSchema(), spec.startDomainId(),
-				spec.finalFReg(), spec.scalarResult(), spec.allowLegacySeedSlot0());
+	}
+
+	static Map<Integer, Integer> extractFrontierParamDomainIds(long[] codeWords) {
+		Map<Integer, Integer> map = null;
+		for (int i = 0; i < codeWords.length; i++) {
+			long w = codeWords[i];
+			int op = (int) (w & 0xFFL);
+			int sub = (int) ((w >>> 8) & 0xFL);
+			int fl = (int) ((w >>> 12) & 0xFL);
+			if (op == ImpulseIsaTables.OP_LOAD_PARAM && sub == ImpulseIsaTables.SUBOP_LOAD_PARAM_FRONTIER) {
+				int imm = (int) (w >>> 32);
+				int pid = imm & 0xFFFF;
+				int domId = (imm >>> 16) & 0xFFFF;
+				if (map == null) {
+					map = new LinkedHashMap<>();
+				}
+				map.putIfAbsent(pid, domId);
+			}
+			if ((fl & ImpulseIsaTables.FLAG_EXTENDED) != 0) {
+				i++;
+			}
+		}
+		return map != null ? Map.copyOf(map) : Map.of();
 	}
 
 	private static Map<String, String> normalizeAndFilterParamTypes(QueryLanguage language, String source,
@@ -911,10 +996,11 @@ public final class GraphContextImpl implements GraphContext {
 						"Bound parameter '" + name + "' is not declared or supported by this compiled query (declared: "
 								+ nameToId.keySet() + ")");
 			}
+			int slotDomainId = plan.frontierParamDomainIds().getOrDefault(slot, plan.startDomainId());
 			if (plan.allowLegacySeedSlot0() && slot == 0 && isSeedKind(bv.kind())) {
-				ws.params.put(0, toFrontierEntry(bv, plan.startDomainId()));
+				ws.params.put(0, toFrontierEntry(bv, slotDomainId));
 			} else {
-				ws.params.put(slot, toParamEntry(bv, plan.startDomainId()));
+				ws.params.put(slot, toParamEntry(bv, slotDomainId));
 			}
 		}
 		if (plan.allowLegacySeedSlot0() && !ws.params.containsKey(0)) {

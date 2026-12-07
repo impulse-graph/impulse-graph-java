@@ -1,30 +1,14 @@
 package org.impulsegraph.compiler.impk;
 
+import org.impulsegraph.api.Decimal64;
 import org.impulsegraph.api.ImpulseGraphSnapshot;
 import org.impulsegraph.api.RelationSnapshot;
-import org.impulsegraph.compiler.ast.ImpScmNode;
-import org.impulsegraph.compiler.ast.ScmCollect;
-import org.impulsegraph.compiler.ast.ScmLaneFilterQuorum;
-import org.impulsegraph.compiler.ast.ScmLaneInitGroups;
-import org.impulsegraph.compiler.ast.ScmLaneInitSeeds;
-import org.impulsegraph.compiler.ast.ScmLanePruneMask;
-import org.impulsegraph.compiler.ast.ScmLaneReduceAnd;
-import org.impulsegraph.compiler.ast.ScmLaneReduceAttr;
-import org.impulsegraph.compiler.ast.ScmLaneSetCover;
-import org.impulsegraph.compiler.ast.ScmLaneSetEdgeMask;
-import org.impulsegraph.compiler.ast.ScmLaneWalk;
-import org.impulsegraph.compiler.ast.ScmProgram;
-import org.impulsegraph.compiler.ast.ScmReduce;
-import org.impulsegraph.compiler.ast.ScmVectorAnnSearch;
-import org.impulsegraph.compiler.ast.ScmVectorRerankDot;
-import org.impulsegraph.compiler.ast.ScmWalk;
+import org.impulsegraph.compiler.cel.CelAstNode;
 import org.impulsegraph.compiler.impscm.ExprLowerer;
 import org.impulsegraph.compiler.impscm.ImpScmCompiler;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.impulsegraph.storage.csr.GraphSnapshot;
-import org.impulsegraph.vm.CompiledQuery;
 
-import java.lang.foreign.Arena;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -42,7 +26,7 @@ import java.util.Set;
 public final class ImpKCompiler {
 
 	public enum TokenType {
-		IDENT, PARAM, NUMBER, DECIMAL, STRING, EQUALS, COLON, PLUS, MINUS, STAR, SLASH, LPAREN, RPAREN, LBRACKET, RBRACKET, COMMA, SEMI, END
+		IDENT, PARAM, NUMBER, DECIMAL, STRING, EQUALS, COLON, PLUS, MINUS, STAR, AT, SLASH, LPAREN, RPAREN, LBRACKET, RBRACKET, COMMA, SEMI, END
 	}
 
 	public record Token(TokenType type, String text, double value) {
@@ -70,7 +54,11 @@ public final class ImpKCompiler {
 	}
 
 	private enum ValKind {
-		SCALAR, VEC, FRONTIER
+		SCALAR, VEC, FRONTIER, LANE_FRONTIER
+	}
+
+	private static String q(String s) {
+		return "\"" + ExprLowerer.escapeString(s) + "\"";
 	}
 
 	private ImpKCompiler() {
@@ -256,8 +244,11 @@ public final class ImpKCompiler {
 			} else if (c == '-') {
 				tokens.add(new Token(TokenType.MINUS, "-", 0.0));
 				i++;
-			} else if (c == '*' || c == '@') {
+			} else if (c == '*') {
 				tokens.add(new Token(TokenType.STAR, "*", 0.0));
+				i++;
+			} else if (c == '@') {
+				tokens.add(new Token(TokenType.AT, "@", 0.0));
 				i++;
 			} else if (c == '/') {
 				tokens.add(new Token(TokenType.SLASH, "/", 0.0));
@@ -323,6 +314,10 @@ public final class ImpKCompiler {
 						assigned = true;
 					} else {
 						pos[0] = saved;
+						if (isMalformedTypeAnnotation(tokens, saved)) {
+							throw new IllegalArgumentException(
+									"PARSE_ERROR: malformed type annotation for '" + target + "'");
+						}
 						assigned = true;
 					}
 				} else if (match(tokens, pos, TokenType.EQUALS)) {
@@ -342,6 +337,44 @@ public final class ImpKCompiler {
 		return statements;
 	}
 
+	private static boolean isMalformedTypeAnnotation(List<Token> tokens, int start) {
+		if (start >= tokens.size()) {
+			return false;
+		}
+		TokenType first = tokens.get(start).type();
+		if (first == TokenType.EQUALS) {
+			return true;
+		}
+		if (first != TokenType.IDENT) {
+			return false;
+		}
+		int i = start + 1;
+		if (i < tokens.size() && tokens.get(i).type() == TokenType.EQUALS) {
+			return true;
+		}
+		if (i < tokens.size() && tokens.get(i).type() == TokenType.LPAREN) {
+			int depth = 0;
+			while (i < tokens.size()) {
+				TokenType t = tokens.get(i).type();
+				if (t == TokenType.SEMI || t == TokenType.END) {
+					return false;
+				}
+				if (t == TokenType.LPAREN) {
+					depth++;
+				} else if (t == TokenType.RPAREN) {
+					depth--;
+					if (depth == 0) {
+						return i + 1 < tokens.size() && tokens.get(i + 1).type() == TokenType.EQUALS;
+					}
+				} else if (t == TokenType.EQUALS) {
+					return true;
+				}
+				i++;
+			}
+		}
+		return false;
+	}
+
 	private static String tryConsumeTypeAnnotation(List<Token> tokens, int[] pos) {
 		if (pos[0] >= tokens.size() || tokens.get(pos[0]).type() != TokenType.IDENT) {
 			return null;
@@ -356,20 +389,34 @@ public final class ImpKCompiler {
 			if (pos[0] >= tokens.size() || tokens.get(pos[0]).type() != TokenType.NUMBER) {
 				return null;
 			}
-			String p = tokens.get(pos[0]++).text();
+			String pText = tokens.get(pos[0]++).text();
 			if (!match(tokens, pos, TokenType.COMMA)) {
 				return null;
 			}
 			if (pos[0] >= tokens.size() || tokens.get(pos[0]).type() != TokenType.NUMBER) {
 				return null;
 			}
-			String s = tokens.get(pos[0]++).text();
+			String sText = tokens.get(pos[0]++).text();
 			if (!match(tokens, pos, TokenType.RPAREN)) {
 				return null;
 			}
-			return "DECIMAL(" + p + ", " + s + ")";
+			if (!pText.matches("\\d+") || !sText.matches("\\d+")) {
+				return null;
+			}
+			int pVal;
+			int sVal;
+			try {
+				pVal = Integer.parseInt(pText);
+				sVal = Integer.parseInt(sText);
+			} catch (NumberFormatException ex) {
+				return null;
+			}
+			Decimal64.validatePrecisionScale(pVal, sVal);
+			return "DECIMAL(" + pVal + ", " + sVal + ")";
 		}
-		if (upper.equals("FLOAT64") || upper.equals("F64") || upper.equals("INT64") || upper.equals("I64")) {
+		if (upper.equals("FLOAT64") || upper.equals("F64") || upper.equals("INT64") || upper.equals("I64")
+				|| upper.equals("UINT64") || upper.equals("U64") || upper.equals("BOOL") || upper.equals("BOOLEAN")
+				|| upper.equals("STR") || upper.equals("STRING")) {
 			pos[0]++;
 			return upper;
 		}
@@ -407,22 +454,28 @@ public final class ImpKCompiler {
 				&& !isBuiltinFn(first.text())) {
 			throw new IllegalArgumentException("Unsupported ImpK function: '" + first.text() + "'");
 		}
-		// Simple binary forms: y = A * x, z = v + w (check no further binary op)
+		// Matrix/graph multiply fast path: y = A @ x (strictly '@' token, never '*')
 		if (first.type() == TokenType.IDENT && pos[0] + 2 < tokens.size()
-				&& (tokens.get(pos[0] + 1).type() == TokenType.STAR || tokens.get(pos[0] + 1).type() == TokenType.PLUS)
-				&& tokens.get(pos[0] + 2).type() == TokenType.IDENT && isStatementBoundary(tokens, pos[0] + 3)
-				&& typeAnnotation.isEmpty()) {
+				&& tokens.get(pos[0] + 1).type() == TokenType.AT
+				&& (tokens.get(pos[0] + 2).type() == TokenType.IDENT
+						|| tokens.get(pos[0] + 2).type() == TokenType.PARAM)
+				&& isStatementBoundary(tokens, pos[0] + 3) && typeAnnotation.isEmpty()) {
 			String lhs = first.text();
-			TokenType op = tokens.get(pos[0] + 1).type();
 			String rhs = tokens.get(pos[0] + 2).text();
 			pos[0] += 3;
-			if (op == TokenType.STAR) {
-				statements.add(new ImpKStatement(target, ImpKOpType.MATRIX_VECTOR_MUL, lhs, rhs, "", 0.0, 10, 0, 0,
-						false, List.of(), List.of(), lhs + " * " + rhs, ""));
-			} else {
-				statements.add(new ImpKStatement(target, ImpKOpType.VECTOR_ADD, "", lhs, rhs, 0.0, 10, 0, 0, false,
-						List.of(), List.of(), lhs + " + " + rhs, ""));
-			}
+			statements.add(new ImpKStatement(target, ImpKOpType.MATRIX_VECTOR_MUL, lhs, rhs, "", 0.0, 10, 0, 0, false,
+					List.of(), List.of(), lhs + " @ " + rhs, ""));
+			return;
+		}
+		// Simple binary vector add form: z = v + w (check no further binary op)
+		if (first.type() == TokenType.IDENT && pos[0] + 2 < tokens.size()
+				&& tokens.get(pos[0] + 1).type() == TokenType.PLUS && tokens.get(pos[0] + 2).type() == TokenType.IDENT
+				&& isStatementBoundary(tokens, pos[0] + 3) && typeAnnotation.isEmpty()) {
+			String lhs = first.text();
+			String rhs = tokens.get(pos[0] + 2).text();
+			pos[0] += 3;
+			statements.add(new ImpKStatement(target, ImpKOpType.VECTOR_ADD, "", lhs, rhs, 0.0, 10, 0, 0, false,
+					List.of(), List.of(), lhs + " + " + rhs, ""));
 			return;
 		}
 		// General expression RHS (preserves bare scalar assignments like `n = 42;`,
@@ -506,7 +559,7 @@ public final class ImpKCompiler {
 			String attrName = requireIdentOrString(tokens, pos, fn + " attribute");
 			expect(tokens, pos, TokenType.RPAREN);
 			out.add(new ImpKStatement(target, ImpKOpType.LOAD_ATTR, dom, attrName, "", 0.0, 0, 0, 0, false, List.of(),
-					List.of(), fn + "(\"" + dom + "\", \"" + attrName + "\")", typeAnnotation));
+					List.of(), fn + "(" + q(dom) + ", " + q(attrName) + ")", typeAnnotation));
 			return;
 		}
 		if (fnLower.equals("sum") || fnLower.equals("min") || fnLower.equals("max")) {
@@ -539,6 +592,9 @@ public final class ImpKCompiler {
 		int depth = 1;
 		while (pos[0] < tokens.size() && tokens.get(pos[0]).type() != TokenType.END) {
 			Token tok = tokens.get(pos[0]);
+			if (tok.type() == TokenType.EQUALS || tok.type() == TokenType.COLON) {
+				throw new IllegalArgumentException("PARSE_ERROR: unexpected '" + tok.text() + "' in ImpK expression");
+			}
 			if (tok.type() == TokenType.IDENT && pos[0] + 1 < tokens.size()
 					&& tokens.get(pos[0] + 1).type() == TokenType.LPAREN && !isDecimalFn(tok.text())) {
 				throw new IllegalArgumentException("Unsupported ImpK function: '" + tok.text() + "'");
@@ -568,6 +624,9 @@ public final class ImpKCompiler {
 			if (parenDepth == 0 && sb.length() > 0 && isStatementBoundary(tokens, pos[0])) {
 				break;
 			}
+			if (tok.type() == TokenType.EQUALS || tok.type() == TokenType.COLON) {
+				throw new IllegalArgumentException("PARSE_ERROR: unexpected '" + tok.text() + "' in ImpK expression");
+			}
 			if (tok.type() == TokenType.IDENT && pos[0] + 1 < tokens.size()
 					&& tokens.get(pos[0] + 1).type() == TokenType.LPAREN && !isDecimalFn(tok.text())) {
 				throw new IllegalArgumentException("Unsupported ImpK function: '" + tok.text() + "'");
@@ -596,7 +655,7 @@ public final class ImpKCompiler {
 		}
 		switch (tok.type()) {
 			case DECIMAL -> sb.append(tok.text()).append('d');
-			case STRING -> sb.append('"').append(tok.text().replace("\\", "\\\\").replace("\"", "\\\"")).append('"');
+			case STRING -> sb.append(q(tok.text()));
 			default -> sb.append(tok.text());
 		}
 	}
@@ -652,7 +711,7 @@ public final class ImpKCompiler {
 			case "topk", "top_k" -> {
 				String vec = requireIdentParamOrString(tokens, pos, fn + " vector");
 				expect(tokens, pos, TokenType.COMMA);
-				int k = (int) consumeExactLong(tokens, pos, fn + " k");
+				int k = consumeExactInt(tokens, pos, fn + " k");
 				expect(tokens, pos, TokenType.RPAREN);
 				out.add(ImpKStatement.basic(target, ImpKOpType.TOP_K, "", vec, "", 0.0, k));
 			}
@@ -679,7 +738,7 @@ public final class ImpKCompiler {
 						qVar = requireIdentParamOrString(tokens, pos, fn + " query vector");
 					}
 					expect(tokens, pos, TokenType.COMMA);
-					k = (int) consumeExactLong(tokens, pos, fn + " k");
+					k = consumeExactInt(tokens, pos, fn + " k");
 					if (match(tokens, pos, TokenType.COMMA)) {
 						fusedLane = consumeBoolOrInt(tokens, pos);
 					}
@@ -690,9 +749,9 @@ public final class ImpKCompiler {
 						qVar = requireIdentParamOrString(tokens, pos, fn + " query vector");
 					}
 					expect(tokens, pos, TokenType.COMMA);
-					k = (int) consumeExactLong(tokens, pos, fn + " k");
+					k = consumeExactInt(tokens, pos, fn + " k");
 					if (match(tokens, pos, TokenType.COMMA)) {
-						attrId = (int) consumeExactLong(tokens, pos, fn + " attrId");
+						attrId = consumeExactInt(tokens, pos, fn + " attrId");
 					}
 					if (match(tokens, pos, TokenType.COMMA)) {
 						fusedLane = consumeBoolOrInt(tokens, pos);
@@ -718,14 +777,14 @@ public final class ImpKCompiler {
 					if (peekType(tokens, pos) == TokenType.IDENT || peekType(tokens, pos) == TokenType.STRING) {
 						metric = parseMetricName(requireIdentOrString(tokens, pos, fn + " metric"));
 					} else {
-						attrId = (int) consumeExactLong(tokens, pos, fn + " attrId");
+						attrId = consumeExactInt(tokens, pos, fn + " attrId");
 					}
 				}
 				if (match(tokens, pos, TokenType.COMMA)) {
 					if (peekType(tokens, pos) == TokenType.IDENT || peekType(tokens, pos) == TokenType.STRING) {
 						metric = parseMetricName(requireIdentOrString(tokens, pos, fn + " metric"));
 					} else {
-						metric = (int) consumeExactLong(tokens, pos, fn + " metric");
+						metric = consumeExactInt(tokens, pos, fn + " metric");
 					}
 				}
 				expect(tokens, pos, TokenType.RPAREN);
@@ -750,7 +809,7 @@ public final class ImpKCompiler {
 				List<Long> pairs = consumeLongBracketList(tokens, pos);
 				int numGroups = 1;
 				if (match(tokens, pos, TokenType.COMMA)) {
-					numGroups = (int) consumeExactLong(tokens, pos, fn + " numGroups");
+					numGroups = consumeExactInt(tokens, pos, fn + " numGroups");
 				}
 				expect(tokens, pos, TokenType.RPAREN);
 				out.add(new ImpKStatement(target, ImpKOpType.LANE_INIT_GROUPS, "", "", "", 0.0, 0, numGroups, 0, false,
@@ -803,14 +862,14 @@ public final class ImpKCompiler {
 			case "lane_prune", "lane_prune_mask" -> {
 				String fVar = requireIdentOrString(tokens, pos, fn + " frontier");
 				expect(tokens, pos, TokenType.COMMA);
-				int mode = (int) consumeExactLong(tokens, pos, fn + " mode");
+				int mode = consumeExactInt(tokens, pos, fn + " mode");
 				int arg0 = 0;
 				int arg1 = 0;
 				if (match(tokens, pos, TokenType.COMMA)) {
-					arg0 = (int) consumeExactLong(tokens, pos, fn + " arg0");
+					arg0 = consumeExactInt(tokens, pos, fn + " arg0");
 				}
 				if (match(tokens, pos, TokenType.COMMA)) {
-					arg1 = (int) consumeExactLong(tokens, pos, fn + " arg1");
+					arg1 = consumeExactInt(tokens, pos, fn + " arg1");
 				}
 				expect(tokens, pos, TokenType.RPAREN);
 				out.add(new ImpKStatement(target, ImpKOpType.LANE_PRUNE_MASK, "", fVar, "", 0.0, 0, mode, arg0,
@@ -819,7 +878,7 @@ public final class ImpKCompiler {
 			case "lane_quorum", "lane_filter_quorum" -> {
 				String fVar = requireIdentOrString(tokens, pos, fn + " frontier");
 				expect(tokens, pos, TokenType.COMMA);
-				int k = (int) consumeExactLong(tokens, pos, fn + " k");
+				int k = consumeExactInt(tokens, pos, fn + " k");
 				expect(tokens, pos, TokenType.RPAREN);
 				out.add(new ImpKStatement(target, ImpKOpType.LANE_FILTER_QUORUM, "", fVar, "", 0.0, k, 0, 0, false,
 						List.of(), List.of()));
@@ -832,10 +891,10 @@ public final class ImpKCompiler {
 			case "lane_reduce_attr" -> {
 				String fVar = requireIdentOrString(tokens, pos, fn + " frontier");
 				expect(tokens, pos, TokenType.COMMA);
-				int attrId = (int) consumeExactLong(tokens, pos, fn + " attrId");
+				int attrId = consumeExactInt(tokens, pos, fn + " attrId");
 				int redOp = 0;
 				if (match(tokens, pos, TokenType.COMMA)) {
-					redOp = (int) consumeExactLong(tokens, pos, fn + " redOp");
+					redOp = consumeExactInt(tokens, pos, fn + " redOp");
 				}
 				expect(tokens, pos, TokenType.RPAREN);
 				out.add(new ImpKStatement(target, ImpKOpType.LANE_REDUCE_ATTR, "", fVar, "", 0.0, 0, attrId, redOp,
@@ -847,12 +906,12 @@ public final class ImpKCompiler {
 				int targetMask = 0;
 				int mode = 0;
 				if (match(tokens, pos, TokenType.COMMA)) {
-					int arg1 = (int) consumeExactLong(tokens, pos, fn + " arg1");
+					int arg1 = consumeExactInt(tokens, pos, fn + " arg1");
 					if (match(tokens, pos, TokenType.COMMA)) {
 						maxNodes = arg1;
-						targetMask = (int) consumeExactLong(tokens, pos, fn + " targetMask");
+						targetMask = consumeExactInt(tokens, pos, fn + " targetMask");
 						if (match(tokens, pos, TokenType.COMMA)) {
-							mode = (int) consumeExactLong(tokens, pos, fn + " mode");
+							mode = consumeExactInt(tokens, pos, fn + " mode");
 						}
 					} else {
 						targetMask = arg1;
@@ -883,16 +942,6 @@ public final class ImpKCompiler {
 				&& (t2 == TokenType.STRING || t2 == TokenType.IDENT) && t3 == TokenType.COMMA;
 	}
 
-	public static ScmProgram compile(String script) {
-		List<ImpKStatement> stmts = parse(script);
-		return lowerToProgram(stmts);
-	}
-
-	public static CompiledQuery compileToExecutable(String script, ImpulseGraphSnapshot snapshot, Arena arena) {
-		ScmProgram prog = compile(script);
-		return CompiledQuery.fromBytecode(prog, snapshot);
-	}
-
 	/**
 	 * Lowers an ImpK script into canonical ImpScheme v0.11 S-expression IR.
 	 */
@@ -912,10 +961,20 @@ public final class ImpKCompiler {
 			throw new IllegalArgumentException("PARSE_ERROR: empty ImpK script");
 		}
 		Map<String, String> paramDecls = new LinkedHashMap<>();
+		Set<String> vectorParams = new LinkedHashSet<>();
 		if (explicitParamTypes != null) {
 			for (Map.Entry<String, String> e : explicitParamTypes.entrySet()) {
-				String pname = e.getKey().startsWith("$") ? e.getKey() : "$" + e.getKey();
-				paramDecls.put(pname, ExprLowerer.normalizeParamType(e.getValue()));
+				String rawKey = e.getKey();
+				if (rawKey == null || rawKey.isEmpty()) {
+					throw new IllegalArgumentException("PARSE_ERROR: invalid parameter name '" + rawKey + "'");
+				}
+				String pname = rawKey.startsWith("$") ? rawKey : "$" + rawKey;
+				ExprLowerer.validateParamName(pname);
+				String canonTy = ExprLowerer.normalizeParamType(e.getValue());
+				paramDecls.put(pname, canonTy);
+				if (canonTy.startsWith("(vec ")) {
+					vectorParams.add(pname);
+				}
 			}
 		}
 
@@ -925,18 +984,21 @@ public final class ImpKCompiler {
 		Set<String> vectorVars = new LinkedHashSet<>();
 		String lastTarget = null;
 		ValKind lastKind = ValKind.SCALAR;
-		String lastFrontierVar = null;
+		String lastLaneFrontierVar = null;
+
+		java.util.function.BiFunction<String, String, String> safeMemberResolver = (v, m) -> "(attr "
+				+ ExprLowerer.validateIdentifier(v, "variable") + " " + q(m) + ")";
 
 		for (int stmtIdx = 0; stmtIdx < stmts.size(); stmtIdx++) {
 			ImpKStatement s = stmts.get(stmtIdx);
-			String target = s.targetVar();
+			String target = ExprLowerer.validateIdentifier(s.targetVar(), "variable");
 			String loweredRhs;
 			ValKind kind;
 			String outDom = null;
 
 			switch (s.opType()) {
 				case LOAD_ATTR -> {
-					loweredRhs = "(load-node-attr \"" + s.matrixVar() + "\" \"" + s.vectorVar1() + "\")";
+					loweredRhs = "(load-node-attr " + q(s.matrixVar()) + " " + q(s.vectorVar1()) + ")";
 					kind = ValKind.VEC;
 					outDom = s.matrixVar();
 				}
@@ -946,70 +1008,115 @@ public final class ImpKCompiler {
 						case REDUCE_MIN -> ":min";
 						default -> ":max";
 					};
-					String inner = ExprLowerer.lowerExpr(s.exprText(), id -> id,
-							(v, m) -> "(attr " + v + " \"" + m + "\")");
+					String inner = ExprLowerer.lowerExpr(s.exprText(), id -> id, safeMemberResolver);
 					loweredRhs = "(reduce " + reduceKw + " " + inner + ")";
 					kind = ValKind.SCALAR;
 				}
 				case MATRIX_VECTOR_MUL -> {
-					String matchedRel = findMatchingRelation(s.matrixVar(), snapshot);
-					if (matchedRel != null) {
-						String srcDom = resolveRelSrcDom(matchedRel, snapshot);
-						String tgtDom = resolveRelTgtDom(matchedRel, snapshot);
-						String vecArg = resolveVectorArg(s.vectorVar1(), srcDom, varKinds, paramDecls);
-						loweredRhs = "(spmv :fwd \"" + matchedRel + "\" (domain-all \"" + srcDom + "\") " + vecArg
-								+ ")";
+					boolean explicitMatMul = s.exprText().contains(" @ ");
+					if (explicitMatMul) {
+						if (varKinds.containsKey(s.matrixVar())) {
+							throw new IllegalArgumentException(
+									"TYPE_MISMATCH: '@' matrix multiply requires a relation name on LHS, got local variable '"
+											+ s.matrixVar() + "'");
+						}
+						String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+						String srcDom = resolveRelSrcDom(rel, snapshot);
+						String tgtDom = resolveRelTgtDom(rel, snapshot);
+						String vecArg = resolveVectorArg(s.vectorVar1(), srcDom, varKinds, paramDecls, vectorParams);
+						loweredRhs = "(spmv :fwd " + q(rel) + " (domain-all " + q(srcDom) + ") " + vecArg + ")";
 						kind = ValKind.VEC;
 						outDom = tgtDom;
 					} else {
-						String expr = !s.exprText().isEmpty() ? s.exprText() : (s.matrixVar() + " * " + s.vectorVar1());
-						loweredRhs = ExprLowerer.lowerExpr(expr, id -> id, (v, m) -> "(attr " + v + " \"" + m + "\")");
-						kind = (vectorVars.contains(s.matrixVar()) || vectorVars.contains(s.vectorVar1()))
-								? ValKind.VEC
-								: ValKind.SCALAR;
+						// Resolve bound local variables BEFORE checking snapshot relation names
+						String matchedRel = varKinds.containsKey(s.matrixVar())
+								? null
+								: findMatchingRelation(s.matrixVar(), snapshot);
+						if (matchedRel != null) {
+							String srcDom = resolveRelSrcDom(matchedRel, snapshot);
+							String tgtDom = resolveRelTgtDom(matchedRel, snapshot);
+							String vecArg = resolveVectorArg(s.vectorVar1(), srcDom, varKinds, paramDecls,
+									vectorParams);
+							loweredRhs = "(spmv :fwd " + q(matchedRel) + " (domain-all " + q(srcDom) + ") " + vecArg
+									+ ")";
+							kind = ValKind.VEC;
+							outDom = tgtDom;
+						} else {
+							String expr = !s.exprText().isEmpty()
+									? s.exprText()
+									: (s.matrixVar() + " * " + s.vectorVar1());
+							CelAstNode ast = ExprLowerer.parseExpr(expr);
+							loweredRhs = ExprLowerer.toImpScheme(ast, id -> id, safeMemberResolver);
+							kind = astReferencesAnyVector(ast, vectorVars, vectorParams) ? ValKind.VEC : ValKind.SCALAR;
+						}
 					}
 				}
 				case PAGERANK_STEP -> {
+					double d = s.scalarParam();
+					if (!Double.isFinite(d) || d < 0.0 || d > 1.0) {
+						throw new IllegalArgumentException("PageRank damping factor must be in [0.0, 1.0], got: " + d);
+					}
 					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
 					String srcDom = resolveRelSrcDom(rel, snapshot);
 					String tgtDom = resolveRelTgtDom(rel, snapshot);
-					String vecArg = resolveVectorArg(s.vectorVar1(), srcDom, varKinds, paramDecls);
-					loweredRhs = "(spmv :fwd \"" + rel + "\" (domain-all \"" + srcDom + "\") " + vecArg + ")";
+					if (!srcDom.equals(tgtDom)) {
+						throw new IllegalArgumentException(
+								"DOMAIN_MISMATCH: pagerank requires endo relation, got " + srcDom + " -> " + tgtDom);
+					}
+					String vecArg = resolveVectorArg(s.vectorVar1(), srcDom, varKinds, paramDecls, vectorParams);
+					String allVar = "__pr_all_" + stmtIdx;
+					String degVar = "__pr_deg_" + stmtIdx;
+					String normVar = "__pr_norm_" + stmtIdx;
+					String spmvVar = "__pr_spmv_" + stmtIdx;
+					String baseVar = "__pr_base_" + stmtIdx;
+					letBindings.add("[" + allVar + " (domain-all " + q(srcDom) + ")]");
+					letBindings.add("[" + degVar + " (cast (degree :fwd " + q(rel) + ") f64)]");
+					letBindings.add("[" + normVar + " (/ (cast " + vecArg + " f64) " + degVar + ")]");
+					letBindings.add("[" + spmvVar + " (spmv :fwd " + q(rel) + " " + allVar + " " + normVar + ")]");
+					letBindings.add("[" + baseVar + " (safe-div " + formatDoubleLit(1.0 - d) + " (cast (cardinality "
+							+ allVar + ") f64))]");
+					loweredRhs = "(+ " + baseVar + " (* " + formatDoubleLit(d) + " " + spmvVar + "))";
 					kind = ValKind.VEC;
 					outDom = tgtDom;
 				}
 				case DEGREE_NORM -> {
 					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
 					String srcDom = resolveRelSrcDom(rel, snapshot);
-					loweredRhs = "(degree :fwd \"" + rel + "\")";
+					loweredRhs = "(degree :fwd " + q(rel) + ")";
 					kind = ValKind.VEC;
 					outDom = srcDom;
 				}
 				case CONNECTED_COMPONENTS -> {
 					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
 					String srcDom = resolveRelSrcDom(rel, snapshot);
-					loweredRhs = "(graph-kernel :cc \"" + rel + "\")";
+					loweredRhs = "(graph-kernel :cc " + q(rel) + ")";
 					kind = ValKind.VEC;
 					outDom = srcDom;
 				}
 				case TOP_K -> {
+					if (s.topK() <= 0) {
+						throw new IllegalArgumentException("topk k must be > 0, got: " + s.topK());
+					}
 					String vecArg = resolveVectorArg(s.vectorVar1(), varDomains.get(s.vectorVar1()), varKinds,
-							paramDecls);
+							paramDecls, vectorParams);
 					loweredRhs = "(top-k :desc " + s.topK() + " " + vecArg + ")";
 					kind = ValKind.VEC;
 					outDom = varDomains.get(s.vectorVar1());
 				}
 				case VECTOR_ANN_SEARCH -> {
+					if (s.topK() <= 0) {
+						throw new IllegalArgumentException("vector_ann k must be > 0, got: " + s.topK());
+					}
 					String dom = !s.matrixVar().isEmpty() ? s.matrixVar() : resolveSoleDomain(snapshot, "vector_ann");
 					String attrName = !s.vectorVar2().isEmpty()
 							? s.vectorVar2()
 							: resolveDomainAttrByIndex(snapshot, dom, s.intParam1());
 					String qVecExpr = !s.floatList().isEmpty()
 							? formatConstVecF64(s.floatList())
-							: resolveVectorArg(s.vectorVar1(), dom, varKinds, paramDecls);
-					String ann = "(vector-ann \"" + dom + "\" \"" + attrName + "\" " + qVecExpr + " " + s.topK() + ")";
+							: resolveVectorArg(s.vectorVar1(), dom, varKinds, paramDecls, vectorParams);
+					String ann = "(vector-ann " + q(dom) + " " + q(attrName) + " " + qVecExpr + " " + s.topK() + ")";
 					if (s.boolParam()) {
-						loweredRhs = "(v2f-ids " + ann + " \"" + dom + "\")";
+						loweredRhs = "(v2f-ids " + ann + " " + q(dom) + ")";
 						kind = ValKind.FRONTIER;
 					} else {
 						loweredRhs = ann;
@@ -1018,14 +1125,15 @@ public final class ImpKCompiler {
 					outDom = dom;
 				}
 				case VECTOR_RERANK_DOT -> {
-					String dom = varDomains.get(s.vectorVar1());
+					String idsRef = validateVarOrParam(s.vectorVar1(), "ids vector");
+					String dom = varDomains.get(idsRef);
 					if (dom == null || dom.isEmpty()) {
 						dom = resolveSoleDomain(snapshot, "vector_rerank");
 					}
 					String attrName = resolveDomainAttrByIndex(snapshot, dom, s.intParam1());
 					String qVecExpr = !s.floatList().isEmpty()
 							? formatConstVecF64(s.floatList())
-							: resolveVectorArg(s.vectorVar2(), dom, varKinds, paramDecls);
+							: resolveVectorArg(s.vectorVar2(), dom, varKinds, paramDecls, vectorParams);
 					String metricKw = switch (s.intParam2()) {
 						case 0 -> ":dot";
 						case 1 -> ":l2";
@@ -1033,8 +1141,8 @@ public final class ImpKCompiler {
 						default -> throw new UnsupportedOperationException(
 								"Unsupported vector_rerank metric code " + s.intParam2() + " in ImpScm v0.11");
 					};
-					loweredRhs = "(vector-rerank \"" + dom + "\" \"" + attrName + "\" " + s.vectorVar1() + " "
-							+ qVecExpr + " :metric " + metricKw + ")";
+					loweredRhs = "(vector-rerank " + q(dom) + " " + q(attrName) + " " + idsRef + " " + qVecExpr
+							+ " :metric " + metricKw + ")";
 					kind = ValKind.VEC;
 					outDom = dom;
 				}
@@ -1045,49 +1153,76 @@ public final class ImpKCompiler {
 					if (s.intList().isEmpty()) {
 						throw new IllegalArgumentException("lane_seeds requires at least one seed ID");
 					}
-					StringBuilder sb = new StringBuilder("(lane-init-seeds \"").append(dom).append("\"");
+					StringBuilder sb = new StringBuilder("(lane-init-seeds ").append(q(dom));
 					for (long id : s.intList()) {
 						sb.append(' ').append(id);
 					}
 					sb.append(')');
 					loweredRhs = sb.toString();
-					kind = ValKind.FRONTIER;
+					kind = ValKind.LANE_FRONTIER;
 					outDom = dom;
 				}
 				case LANE_SPMM_CSR, LANE_SPMM_CSC -> {
 					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
 					boolean rev = (s.opType() == ImpKOpType.LANE_SPMM_CSC);
-					String inF = !s.vectorVar1().isEmpty() ? s.vectorVar1() : lastFrontierVar;
+					String inF = !s.vectorVar1().isEmpty()
+							? ExprLowerer.validateIdentifier(s.vectorVar1(), "frontier")
+							: lastLaneFrontierVar;
 					if (inF == null || inF.isEmpty()) {
 						throw new IllegalArgumentException("lane_spmm requires an input lane frontier");
 					}
-					loweredRhs = "(lane-walk " + (rev ? ":rev" : ":fwd") + " \"" + rel + "\" " + inF
+					if (varKinds.containsKey(inF) && varKinds.get(inF) != ValKind.LANE_FRONTIER) {
+						throw new IllegalArgumentException(
+								"TYPE_MISMATCH: lane_spmm expects lane frontier, got " + varKinds.get(inF));
+					}
+					loweredRhs = "(lane-walk " + (rev ? ":rev" : ":fwd") + " " + q(rel) + " " + inF
 							+ (s.boolParam() ? " :transitive+" : "") + ")";
-					kind = ValKind.FRONTIER;
+					kind = ValKind.LANE_FRONTIER;
 					outDom = rev ? resolveRelSrcDom(rel, snapshot) : resolveRelTgtDom(rel, snapshot);
 				}
 				case LANE_FILTER_QUORUM -> {
-					String inF = !s.vectorVar1().isEmpty() ? s.vectorVar1() : lastFrontierVar;
+					if (s.topK() < 1) {
+						throw new IllegalArgumentException("lane_quorum threshold must be >= 1, got: " + s.topK());
+					}
+					String inF = !s.vectorVar1().isEmpty()
+							? ExprLowerer.validateIdentifier(s.vectorVar1(), "frontier")
+							: lastLaneFrontierVar;
 					if (inF == null || inF.isEmpty()) {
 						throw new IllegalArgumentException("lane_quorum requires an input lane frontier");
+					}
+					if (varKinds.containsKey(inF) && varKinds.get(inF) != ValKind.LANE_FRONTIER) {
+						throw new IllegalArgumentException(
+								"TYPE_MISMATCH: lane_quorum expects lane frontier, got " + varKinds.get(inF));
 					}
 					loweredRhs = "(lane-filter-quorum " + inF + " " + s.topK() + ")";
 					kind = ValKind.FRONTIER;
 					outDom = varDomains.get(inF);
 				}
 				case LANE_REDUCE_AND -> {
-					String inF = !s.vectorVar1().isEmpty() ? s.vectorVar1() : lastFrontierVar;
+					String inF = !s.vectorVar1().isEmpty()
+							? ExprLowerer.validateIdentifier(s.vectorVar1(), "frontier")
+							: lastLaneFrontierVar;
 					if (inF == null || inF.isEmpty()) {
 						throw new IllegalArgumentException("lane_reduce_and requires an input lane frontier");
+					}
+					if (varKinds.containsKey(inF) && varKinds.get(inF) != ValKind.LANE_FRONTIER) {
+						throw new IllegalArgumentException(
+								"TYPE_MISMATCH: lane_reduce_and expects lane frontier, got " + varKinds.get(inF));
 					}
 					loweredRhs = "(lane-reduce-and " + inF + ")";
 					kind = ValKind.FRONTIER;
 					outDom = varDomains.get(inF);
 				}
 				case LANE_REDUCE_ATTR -> {
-					String inF = !s.vectorVar1().isEmpty() ? s.vectorVar1() : lastFrontierVar;
+					String inF = !s.vectorVar1().isEmpty()
+							? ExprLowerer.validateIdentifier(s.vectorVar1(), "frontier")
+							: lastLaneFrontierVar;
 					if (inF == null || inF.isEmpty()) {
 						throw new IllegalArgumentException("lane_reduce_attr requires an input lane frontier");
+					}
+					if (varKinds.containsKey(inF) && varKinds.get(inF) != ValKind.LANE_FRONTIER) {
+						throw new IllegalArgumentException(
+								"TYPE_MISMATCH: lane_reduce_attr expects lane frontier, got " + varKinds.get(inF));
 					}
 					String dom = varDomains.get(inF);
 					if (dom == null || dom.isEmpty()) {
@@ -1102,7 +1237,7 @@ public final class ImpKCompiler {
 						default -> throw new UnsupportedOperationException(
 								"Unsupported lane_reduce_attr reduction op: " + s.intParam2());
 					};
-					loweredRhs = "(lane-reduce-attr " + inF + " (load-node-attr \"" + dom + "\" \"" + attrName + "\") "
+					loweredRhs = "(lane-reduce-attr " + inF + " (load-node-attr " + q(dom) + " " + q(attrName) + ") "
 							+ redKw + ")";
 					kind = ValKind.VEC;
 					outDom = dom;
@@ -1110,8 +1245,9 @@ public final class ImpKCompiler {
 				case VECTOR_ADD, VECTOR_SUB, VECTOR_MUL, VECTOR_DIV, VECTOR_SAFE_DIV, DECIMAL_EXPR, CAST,
 						UNARY_MATH -> {
 					String expr = !s.exprText().isEmpty() ? s.exprText() : (s.vectorVar1() + " + " + s.vectorVar2());
-					loweredRhs = ExprLowerer.lowerExpr(expr, id -> id, (v, m) -> "(attr " + v + " \"" + m + "\")");
-					kind = referencesAnyIdent(expr, vectorVars) ? ValKind.VEC : ValKind.SCALAR;
+					CelAstNode exprAst = ExprLowerer.parseExpr(expr);
+					loweredRhs = ExprLowerer.toImpScheme(exprAst, id -> id, safeMemberResolver);
+					kind = astReferencesAnyVector(exprAst, vectorVars, vectorParams) ? ValKind.VEC : ValKind.SCALAR;
 				}
 				case LANE_INIT_GROUPS, LANE_SET_EDGE_MASK, LANE_PRUNE_MASK, LANE_SET_COVER ->
 					throw new UnsupportedOperationException(
@@ -1152,18 +1288,12 @@ public final class ImpKCompiler {
 			}
 			if (kind == ValKind.VEC) {
 				vectorVars.add(target);
-			} else if (kind == ValKind.FRONTIER) {
-				lastFrontierVar = target;
+			} else if (kind == ValKind.LANE_FRONTIER) {
+				lastLaneFrontierVar = target;
 			}
 			lastTarget = target;
 			lastKind = kind;
 		}
-
-		String collectMode = switch (lastKind) {
-			case FRONTIER -> ":frontier-bitset";
-			case VEC -> ":vec";
-			case SCALAR -> ":scalar";
-		};
 
 		StringBuilder scm = new StringBuilder("(query\n");
 		for (Map.Entry<String, String> p : paramDecls.entrySet()) {
@@ -1176,20 +1306,49 @@ public final class ImpKCompiler {
 			}
 			scm.append(letBindings.get(i));
 		}
-		scm.append(")\n    (collect ").append(collectMode).append(" \"").append(lastTarget).append("\" ")
-				.append(lastTarget).append(")))");
+		if (lastKind == ValKind.LANE_FRONTIER) {
+			// Return final LANE_FRONTIER directly without invalid 1-bit (collect ...);
+			// ImpScmCompiler records finalFReg for DefaultQueryResult.
+			scm.append(")\n    ").append(lastTarget).append("))");
+		} else {
+			String collectMode = switch (lastKind) {
+				case FRONTIER -> ":frontier-bitset";
+				case VEC -> ":vec";
+				case SCALAR -> ":scalar";
+				case LANE_FRONTIER -> throw new AssertionError();
+			};
+			scm.append(")\n    (collect ").append(collectMode).append(' ').append(q(lastTarget)).append(' ')
+					.append(lastTarget).append(")))");
+		}
 		return scm.toString();
 	}
 
+	private static String validateVarOrParam(String name, String kind) {
+		if (name != null && name.startsWith("$")) {
+			return ExprLowerer.validateParamName(name);
+		}
+		return ExprLowerer.validateIdentifier(name, kind);
+	}
+
+	private static String formatDoubleLit(double v) {
+		String s = Double.toString(v);
+		if (!s.contains(".") && !s.contains("e") && !s.contains("E")) {
+			s += ".0";
+		}
+		return s;
+	}
+
 	private static String resolveVectorArg(String varName, String domHint, Map<String, ValKind> varKinds,
-			Map<String, String> paramDecls) {
-		if (varName.startsWith("$")) {
+			Map<String, String> paramDecls, Set<String> vectorParams) {
+		if (varName != null && varName.startsWith("$")) {
+			ExprLowerer.validateParamName(varName);
 			if (!paramDecls.containsKey(varName) && domHint != null && !domHint.isEmpty()) {
-				paramDecls.put(varName, "(vec \"" + domHint + "\" f64)");
+				paramDecls.put(varName, "(vec " + q(domHint) + " f64)");
+				vectorParams.add(varName);
 			}
 			return varName;
 		}
-		return varName;
+		return ExprLowerer.validateIdentifier(varName, "vector variable");
 	}
 
 	private static String formatConstVecF64(List<Float> floats) {
@@ -1311,111 +1470,25 @@ public final class ImpKCompiler {
 		return ImpScmCompiler.compile(scm, snapshot, true);
 	}
 
-	private static boolean referencesAnyIdent(String expr, Set<String> idents) {
-		for (String id : idents) {
-			int idx = expr.indexOf(id);
-			while (idx >= 0) {
-				boolean leftOk = idx == 0
-						|| !(Character.isLetterOrDigit(expr.charAt(idx - 1)) || expr.charAt(idx - 1) == '_');
-				int end = idx + id.length();
-				boolean rightOk = end >= expr.length()
-						|| !(Character.isLetterOrDigit(expr.charAt(end)) || expr.charAt(end) == '_');
-				if (leftOk && rightOk) {
-					return true;
+	private static boolean astReferencesAnyVector(CelAstNode node, Set<String> vectorVars, Set<String> vectorParams) {
+		if (node == null || (vectorVars.isEmpty() && vectorParams.isEmpty())) {
+			return false;
+		}
+		return switch (node.kind()) {
+			case IDENTIFIER -> vectorVars.contains(node.text());
+			case PARAMETER_REF -> vectorParams.contains(node.text());
+			case MEMBER_ACCESS ->
+				!node.children().isEmpty() && astReferencesAnyVector(node.children().get(0), vectorVars, vectorParams);
+			case FUNCTION_CALL, UNARY_OP, BINARY_OP, TERNARY_OP, LIST_LITERAL -> {
+				for (CelAstNode child : node.children()) {
+					if (astReferencesAnyVector(child, vectorVars, vectorParams)) {
+						yield true;
+					}
 				}
-				idx = expr.indexOf(id, idx + 1);
+				yield false;
 			}
-		}
-		return false;
-	}
-
-	public static ScmProgram lowerToProgram(List<ImpKStatement> stmts) {
-		if (stmts == null || stmts.isEmpty()) {
-			throw new IllegalArgumentException("Empty ImpK script cannot be lowered to ScmProgram");
-		}
-		List<ImpScmNode> steps = new ArrayList<>();
-		boolean returnsVector = false;
-
-		for (ImpKStatement s : stmts) {
-			switch (s.opType()) {
-				case MATRIX_VECTOR_MUL -> steps.add(ScmWalk.forward(s.matrixVar().isEmpty() ? "edge" : s.matrixVar()));
-				case VECTOR_ADD, DEGREE_NORM, PAGERANK_STEP -> {
-					if (!s.matrixVar().isEmpty()) {
-						steps.add(ScmWalk.forward(s.matrixVar()));
-					} else if (s.opType() != ImpKOpType.VECTOR_ADD) {
-						throw new UnsupportedOperationException(
-								"ImpK statement " + s.opType() + " requires compileToBytecode() via ImpScm v0.11");
-					}
-				}
-				case VECTOR_SUB, VECTOR_MUL, VECTOR_DIV, VECTOR_SAFE_DIV, LOAD_ATTR, DECIMAL_EXPR, CAST, UNARY_MATH ->
-					throw new UnsupportedOperationException("ImpK statement " + s.opType()
-							+ " cannot be lowered to legacy ScmProgram; use compileToBytecode()");
-				case REDUCE_SUM -> steps.add(new ScmReduce(ScmReduce.Op.SUM));
-				case REDUCE_MIN -> steps.add(new ScmReduce(ScmReduce.Op.MIN));
-				case REDUCE_MAX -> steps.add(new ScmReduce(ScmReduce.Op.MAX));
-				case CONNECTED_COMPONENTS ->
-					steps.add(ScmWalk.forward(s.matrixVar().isEmpty() ? "edge" : s.matrixVar()));
-				case TOP_K -> steps.add(new ScmReduce(ScmReduce.Op.ARGMAX));
-				case VECTOR_ANN_SEARCH -> {
-					if (!s.floatList().isEmpty()) {
-						steps.add(ScmVectorAnnSearch.fromInlineVector(s.floatList(), s.topK(), s.intParam1(),
-								s.boolParam()));
-					} else {
-						steps.add(ScmVectorAnnSearch.fromRegister(10, s.topK(), s.intParam1(), s.boolParam()));
-					}
-					returnsVector = !s.boolParam();
-				}
-				case VECTOR_RERANK_DOT -> {
-					if (!s.floatList().isEmpty()) {
-						steps.add(ScmVectorRerankDot.fromInlineVector(s.floatList(), s.intParam1(), s.intParam2()));
-					} else {
-						steps.add(ScmVectorRerankDot.fromRegister(10, s.intParam1(), s.intParam2()));
-					}
-					returnsVector = false;
-				}
-				case LANE_INIT_SEEDS -> {
-					if (!s.intList().isEmpty()) {
-						steps.add(ScmLaneInitSeeds.fromInlineSeeds(s.intList()));
-					} else {
-						steps.add(ScmLaneInitSeeds.fromRegister(10, 0));
-					}
-				}
-				case LANE_INIT_GROUPS -> steps.add(ScmLaneInitGroups.fromInlinePairs(s.intList(), s.intParam1()));
-				case LANE_SET_EDGE_MASK -> steps.add(ScmLaneSetEdgeMask.fromInlinePairs(s.matrixVar(), s.intList()));
-				case LANE_SPMM_CSR ->
-					steps.add(new ScmLaneWalk(s.matrixVar(), -1, ScmWalk.Direction.FORWARD_CSR, s.boolParam()));
-				case LANE_SPMM_CSC ->
-					steps.add(new ScmLaneWalk(s.matrixVar(), -1, ScmWalk.Direction.REVERSE_CSC, s.boolParam()));
-				case LANE_PRUNE_MASK -> {
-					int arg1 = s.intList().isEmpty() ? 0 : s.intList().get(0).intValue();
-					steps.add(new ScmLanePruneMask(s.intParam1(), s.intParam2(), arg1, List.of()));
-				}
-				case LANE_FILTER_QUORUM -> steps.add(ScmLaneFilterQuorum.of(s.topK()));
-				case LANE_REDUCE_AND -> steps.add(new ScmLaneReduceAnd());
-				case LANE_REDUCE_ATTR -> steps.add(new ScmLaneReduceAttr(s.intParam1(), s.intParam2()));
-				case LANE_SET_COVER -> {
-					steps.add(new ScmLaneSetCover(s.topK(), s.intParam1(), s.intParam2() == 1));
-					returnsVector = false;
-				}
-			}
-		}
-
-		if (steps.isEmpty()) {
-			throw new UnsupportedOperationException(
-					"ImpK statements produced no legacy ScmProgram steps; use compileToBytecode()");
-		}
-		boolean endsWithReduceOrCollect = (steps.get(steps.size() - 1) instanceof ScmCollect
-				|| steps.get(steps.size() - 1) instanceof ScmReduce
-				|| steps.get(steps.size() - 1) instanceof ScmVectorRerankDot
-				|| steps.get(steps.size() - 1) instanceof ScmLaneReduceAttr);
-		if (!endsWithReduceOrCollect) {
-			steps.add(returnsVector ? ScmCollect.vector() : ScmCollect.bitset());
-		}
-		return new ScmProgram(steps);
-	}
-
-	public static String toImpScheme(List<ImpKStatement> stmts) {
-		return lowerToProgram(stmts).toScmString();
+			case LITERAL_INT, LITERAL_FLOAT, LITERAL_DECIMAL, LITERAL_BOOL, LITERAL_STRING -> false;
+		};
 	}
 
 	private static int parseMetricName(String name) {
@@ -1467,6 +1540,15 @@ public final class ImpKCompiler {
 			return tokens.get(pos[0]++).value();
 		}
 		throw new IllegalArgumentException("ImpK parse error: expected numeric literal");
+	}
+
+	private static int consumeExactInt(List<Token> tokens, int[] pos, String context) {
+		long val = consumeExactLong(tokens, pos, context);
+		if (val < Integer.MIN_VALUE || val > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException(
+					"PARSE_ERROR: integer argument out of 32-bit range for " + context + ": " + val);
+		}
+		return (int) val;
 	}
 
 	private static long consumeExactLong(List<Token> tokens, int[] pos, String context) {

@@ -1,6 +1,6 @@
 package org.impulsegraph.compiler.disasm;
 
-import org.impulsegraph.compiler.emitter.ImpOpsBytecodeEmitter;
+import org.impulsegraph.vm.ImpulseImpbContainer;
 import org.impulsegraph.vm.ImpulseIsaTables;
 
 /**
@@ -12,8 +12,8 @@ public final class ImpAsmDisassembler {
 	private ImpAsmDisassembler() {
 	}
 
-	public static String disassemble(ImpOpsBytecodeEmitter.CompiledProgram program) {
-		return disassemble(program.codeWords());
+	public static String disassemble(byte[] impbBytes) {
+		return disassemble(ImpulseImpbContainer.decode(impbBytes).codeWords);
 	}
 
 	public static String disassemble(long[] words) {

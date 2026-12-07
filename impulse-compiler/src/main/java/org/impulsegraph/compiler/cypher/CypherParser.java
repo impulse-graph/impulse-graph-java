@@ -1,5 +1,7 @@
 package org.impulsegraph.compiler.cypher;
 
+import org.impulsegraph.compiler.impscm.ExprLowerer;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -41,24 +43,29 @@ public final class CypherParser {
 	}
 
 	public record WherePredicate(String targetVar, String field, String op, String valueOrParam, List<Long> inValues,
-			List<Float> vectorArg, int topK, String lhsExpr, boolean isStringLiteral) {
+			List<Float> vectorArg, int topK, String lhsExpr, boolean isStringLiteral, boolean isQuorum) {
 		public WherePredicate {
 			inValues = inValues != null ? List.copyOf(inValues) : List.of();
 			vectorArg = vectorArg != null ? List.copyOf(vectorArg) : List.of();
 		}
 
 		public WherePredicate(String targetVar, String field, String op, String valueOrParam, List<Long> inValues,
+				List<Float> vectorArg, int topK, String lhsExpr, boolean isStringLiteral) {
+			this(targetVar, field, op, valueOrParam, inValues, vectorArg, topK, lhsExpr, isStringLiteral, false);
+		}
+
+		public WherePredicate(String targetVar, String field, String op, String valueOrParam, List<Long> inValues,
 				List<Float> vectorArg, int topK, String lhsExpr) {
-			this(targetVar, field, op, valueOrParam, inValues, vectorArg, topK, lhsExpr, false);
+			this(targetVar, field, op, valueOrParam, inValues, vectorArg, topK, lhsExpr, false, false);
 		}
 
 		public WherePredicate(String targetVar, String field, String op, String valueOrParam, List<Long> inValues,
 				List<Float> vectorArg, int topK) {
-			this(targetVar, field, op, valueOrParam, inValues, vectorArg, topK, null, false);
+			this(targetVar, field, op, valueOrParam, inValues, vectorArg, topK, null, false, false);
 		}
 
 		public WherePredicate(String targetVar, String field, String op, String valueOrParam) {
-			this(targetVar, field, op, valueOrParam, List.of(), List.of(), 0, null, false);
+			this(targetVar, field, op, valueOrParam, List.of(), List.of(), 0, null, false, false);
 		}
 	}
 
@@ -164,6 +171,9 @@ public final class CypherParser {
 			orderBy = parseOrderByClause();
 		} else if (match(CypherTokenType.KW_LIMIT)) {
 			int lim = parseSignedInt();
+			if (lim <= 0) {
+				throw new IllegalArgumentException("LIMIT must be positive, got: " + lim);
+			}
 			orderBy = new OrderByClause(projection.variable(), "", List.of(), 0, lim);
 		}
 
@@ -219,11 +229,11 @@ public final class CypherParser {
 			boolean isUnbounded = false;
 			if (match(CypherTokenType.STAR)) {
 				if (curr.type() == CypherTokenType.NUMBER_LITERAL) {
-					minHops = Integer.parseInt(curr.lexeme());
+					minHops = parseIntOrOverflow(curr.lexeme(), "variable-length path minHops");
 					advance();
 					if (match(CypherTokenType.DOT) && match(CypherTokenType.DOT)) {
 						if (curr.type() == CypherTokenType.NUMBER_LITERAL) {
-							maxHops = Integer.parseInt(curr.lexeme());
+							maxHops = parseIntOrOverflow(curr.lexeme(), "variable-length path maxHops");
 							advance();
 						} else {
 							throw new IllegalArgumentException(
@@ -234,7 +244,7 @@ public final class CypherParser {
 					}
 				} else if (match(CypherTokenType.DOT) && match(CypherTokenType.DOT)) {
 					if (curr.type() == CypherTokenType.NUMBER_LITERAL) {
-						maxHops = Integer.parseInt(curr.lexeme());
+						maxHops = parseIntOrOverflow(curr.lexeme(), "variable-length path maxHops");
 						advance();
 					} else {
 						throw new IllegalArgumentException(
@@ -353,12 +363,18 @@ public final class CypherParser {
 		if ("EXPR".equals(p.op())) {
 			return p.lhsExpr();
 		}
-		if ("IN".equalsIgnoreCase(p.op()) || "ANN".equalsIgnoreCase(p.op()) || "quorum".equalsIgnoreCase(p.field())) {
+		if ("IN".equalsIgnoreCase(p.op()) || "ANN".equalsIgnoreCase(p.op()) || p.isQuorum()) {
 			throw new IllegalArgumentException("Cannot combine " + p.op() + "/" + p.field() + " predicate with OR/NOT");
 		}
-		String lhs = p.lhsExpr() != null
-				? p.lhsExpr()
-				: (p.field().isEmpty() ? p.targetVar() : p.targetVar() + "." + p.field());
+		String lhs;
+		if (p.lhsExpr() != null) {
+			lhs = p.lhsExpr();
+		} else if (p.field().isEmpty()) {
+			lhs = ExprLowerer.validateIdentifier(p.targetVar(), "variable");
+		} else {
+			lhs = ExprLowerer.validateIdentifier(p.targetVar(), "variable") + "."
+					+ ExprLowerer.validateIdentifier(p.field(), "property");
+		}
 		String rhs = p.isStringLiteral() ? "\"" + escapeStringLiteral(p.valueOrParam()) + "\"" : p.valueOrParam();
 		return lhs + " " + p.op() + " " + rhs;
 	}
@@ -378,22 +394,7 @@ public final class CypherParser {
 	}
 
 	private static String escapeStringLiteral(String s) {
-		if (s == null || s.isEmpty()) {
-			return "";
-		}
-		StringBuilder sb = new StringBuilder(s.length() + 4);
-		for (int i = 0; i < s.length(); i++) {
-			char c = s.charAt(i);
-			switch (c) {
-				case '\\' -> sb.append("\\\\");
-				case '"' -> sb.append("\\\"");
-				case '\n' -> sb.append("\\n");
-				case '\r' -> sb.append("\\r");
-				case '\t' -> sb.append("\\t");
-				default -> sb.append(c);
-			}
-		}
-		return sb.toString();
+		return ExprLowerer.escapeString(s);
 	}
 
 	public List<WherePredicate> parseWhereExpr() {
@@ -429,14 +430,8 @@ public final class CypherParser {
 			return predicates;
 		}
 		if (match(CypherTokenType.KW_COUNT)) {
-			consume(CypherTokenType.LPAREN, "Expected '(' after count");
-			String var = curr.lexeme();
-			consume(CypherTokenType.IDENTIFIER, "Expected identifier in count(...)");
-			consume(CypherTokenType.RPAREN, "Expected ')' after count(...)");
-			String op = consumeComparisonOperator();
-			int k = parseSignedInt();
-			predicates.add(new WherePredicate(var, "quorum", op, String.valueOf(k), List.of((long) k), List.of(), k));
-			return predicates;
+			throw new UnsupportedOperationException(
+					"Aggregate count(...) is not supported in WHERE; use quorum >= k for multi-lane quorum filtering");
 		}
 
 		if (curr.type() == CypherTokenType.KW_CAST) {
@@ -473,7 +468,8 @@ public final class CypherParser {
 			return predicates;
 		}
 
-		if (firstIdent.equalsIgnoreCase("quorum")) {
+		if (firstIdent.equalsIgnoreCase("quorum")
+				&& (curr.type() == CypherTokenType.LPAREN || isComparisonOp(curr.type()))) {
 			String targetVar = firstIdent;
 			if (match(CypherTokenType.LPAREN)) {
 				targetVar = curr.lexeme();
@@ -482,14 +478,18 @@ public final class CypherParser {
 			}
 			String op = consumeComparisonOperator();
 			int k = parseSignedInt();
-			predicates.add(
-					new WherePredicate(targetVar, "quorum", op, String.valueOf(k), List.of((long) k), List.of(), k));
+			if (k <= 0) {
+				throw new IllegalArgumentException("Quorum threshold must be > 0, got: " + k);
+			}
+			predicates.add(new WherePredicate(targetVar, "quorum", op, String.valueOf(k), List.of((long) k), List.of(),
+					k, null, false, true));
 			return predicates;
 		}
 
 		// Handle function-call LHS (e.g. decimal("19.99") < a.balance or abs(a.balance)
 		// > 10d) or bare alias (e.g. WITH ... AS f WHERE f > 10.0)
 		if (curr.type() == CypherTokenType.LPAREN) {
+			ExprLowerer.validateIdentifier(firstIdent, "function");
 			String lhsExpr = parseCallTail(firstIdent);
 			lhsExpr = parseArithmeticTail(lhsExpr);
 			String op = consumeComparisonOperator();
@@ -500,6 +500,7 @@ public final class CypherParser {
 
 		if (isComparisonOp(curr.type()) || curr.type() == CypherTokenType.PLUS || curr.type() == CypherTokenType.DASH
 				|| curr.type() == CypherTokenType.STAR || curr.type() == CypherTokenType.SLASH) {
+			ExprLowerer.validateIdentifier(firstIdent, "variable");
 			String lhsExpr = parseArithmeticTail(firstIdent);
 			String op = consumeComparisonOperator();
 			String rhsExpr = parseExprText();
@@ -524,6 +525,8 @@ public final class CypherParser {
 		String lhsExpr = null;
 		if (curr.type() == CypherTokenType.PLUS || curr.type() == CypherTokenType.DASH
 				|| curr.type() == CypherTokenType.STAR || curr.type() == CypherTokenType.SLASH) {
+			ExprLowerer.validateIdentifier(firstIdent, "variable");
+			ExprLowerer.validateIdentifier(prop, "property");
 			lhsExpr = parseArithmeticTail(firstIdent + "." + prop);
 		}
 
@@ -531,13 +534,8 @@ public final class CypherParser {
 		boolean isStrLit = curr.type() == CypherTokenType.STRING_LITERAL && !isArithOp(next.type());
 		String valOrParam = parseWhereRhsExpr();
 
-		if (prop.equalsIgnoreCase("quorum")) {
-			int k = Integer.parseInt(valOrParam);
-			predicates.add(new WherePredicate(firstIdent, "quorum", op, valOrParam, List.of((long) k), List.of(), k));
-		} else {
-			predicates.add(
-					new WherePredicate(firstIdent, prop, op, valOrParam, List.of(), List.of(), 0, lhsExpr, isStrLit));
-		}
+		predicates.add(new WherePredicate(firstIdent, prop, op, valOrParam, List.of(), List.of(), 0, lhsExpr, isStrLit,
+				false));
 		return predicates;
 	}
 
@@ -584,6 +582,9 @@ public final class CypherParser {
 		int limit = 0;
 		if (match(CypherTokenType.KW_LIMIT)) {
 			limit = parseSignedInt();
+			if (limit <= 0) {
+				throw new IllegalArgumentException("LIMIT must be positive, got: " + limit);
+			}
 		}
 		return new OrderByClause(targetVar, attrName, queryVec, metric, limit, descending);
 	}
@@ -791,17 +792,33 @@ public final class CypherParser {
 			advance();
 			return "\"" + escapeStringLiteral(lex) + "\"";
 		}
+		if (curr.type() == CypherTokenType.LBRACKET) {
+			List<Float> vals = parseFloatList();
+			StringBuilder sb = new StringBuilder("[");
+			for (int i = 0; i < vals.size(); i++) {
+				if (i > 0) {
+					sb.append(", ");
+				}
+				sb.append(vals.get(i));
+			}
+			sb.append(']');
+			return sb.toString();
+		}
 		if (curr.type() == CypherTokenType.IDENTIFIER) {
 			String ident = curr.lexeme();
 			advance();
 			if (curr.type() == CypherTokenType.LPAREN) {
+				ExprLowerer.validateIdentifier(ident, "function");
 				return parseCallTail(ident);
 			}
 			if (match(CypherTokenType.DOT)) {
 				String prop = curr.lexeme();
 				consume(CypherTokenType.IDENTIFIER, "Expected property name after '.'");
+				ExprLowerer.validateIdentifier(ident, "variable");
+				ExprLowerer.validateIdentifier(prop, "property");
 				return ident + "." + prop;
 			}
+			ExprLowerer.validateIdentifier(ident, "variable");
 			return ident;
 		}
 		throw new IllegalArgumentException(
@@ -832,12 +849,36 @@ public final class CypherParser {
 		return op;
 	}
 
+	private static int parseIntOrOverflow(String raw, String context) {
+		try {
+			return Integer.parseInt(raw);
+		} catch (NumberFormatException ex) {
+			throw new IllegalArgumentException(
+					"PARSE_ERROR: integer literal overflow in " + context + ": '" + raw + "'", ex);
+		}
+	}
+
+	private static long parseLongOrOverflow(String raw, String context) {
+		try {
+			boolean neg = raw.startsWith("-");
+			String body = neg ? raw.substring(1) : raw;
+			if (body.startsWith("0x") || body.startsWith("0X")) {
+				long u = Long.parseUnsignedLong(body.substring(2).replace("_", ""), 16);
+				return neg ? -u : u;
+			}
+			return Long.parseLong(raw);
+		} catch (NumberFormatException ex) {
+			throw new IllegalArgumentException(
+					"PARSE_ERROR: integer literal overflow in " + context + ": '" + raw + "'", ex);
+		}
+	}
+
 	private int parseSignedInt() {
 		boolean neg = match(CypherTokenType.DASH);
 		String lex = curr.lexeme();
 		consume(CypherTokenType.NUMBER_LITERAL, "Expected integer literal");
-		int v = Integer.parseInt(lex);
-		return neg ? -v : v;
+		String signed = neg ? ("-" + lex) : lex;
+		return parseIntOrOverflow(signed, "integer literal");
 	}
 
 	private List<Long> parseLongList() {
@@ -847,8 +888,8 @@ public final class CypherParser {
 			boolean neg = match(CypherTokenType.DASH);
 			String lex = curr.lexeme();
 			consume(CypherTokenType.NUMBER_LITERAL, "Expected number inside list literal");
-			long v = Long.parseLong(lex);
-			values.add(neg ? -v : v);
+			String signed = neg ? ("-" + lex) : lex;
+			values.add(parseLongOrOverflow(signed, "list literal"));
 			match(CypherTokenType.COMMA);
 		}
 		consume(CypherTokenType.RBRACKET, "Expected ']' at end of list literal");
@@ -862,8 +903,13 @@ public final class CypherParser {
 			boolean neg = match(CypherTokenType.DASH);
 			String lex = curr.lexeme();
 			consume(CypherTokenType.NUMBER_LITERAL, "Expected number inside vector literal");
-			float v = Float.parseFloat(lex);
-			values.add(neg ? -v : v);
+			float v;
+			try {
+				v = Float.parseFloat(neg ? ("-" + lex) : lex);
+			} catch (NumberFormatException ex) {
+				throw new IllegalArgumentException("PARSE_ERROR: invalid float literal '" + lex + "'", ex);
+			}
+			values.add(v);
 			match(CypherTokenType.COMMA);
 		}
 		consume(CypherTokenType.RBRACKET, "Expected ']' at end of vector literal");

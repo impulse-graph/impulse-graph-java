@@ -2,14 +2,14 @@ package org.impulsegraph.compiler;
 
 import java.util.ArrayList;
 import java.util.List;
-import org.impulsegraph.compiler.ast.ImpScmNode;
-import org.impulsegraph.compiler.ast.parser.ImpScmParser;
+import java.util.Map;
 import org.impulsegraph.compiler.cel.CelAstNode;
 import org.impulsegraph.compiler.cel.CelParser;
 import org.impulsegraph.compiler.cypher.CypherCompiler;
 import org.impulsegraph.compiler.cypher.CypherParser;
 import org.impulsegraph.compiler.datalog.StratificationValidator;
 import org.impulsegraph.compiler.datalog.StratificationValidator.DependencyEdge;
+import org.impulsegraph.compiler.impscm.ImpScmCompiler;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -19,33 +19,35 @@ import static org.junit.jupiter.api.Assertions.*;
 class Issue29HardeningTest {
 
 	@Test
-	@DisplayName("ImpScmParser enforces MAX_PARSE_DEPTH = 256")
+	@DisplayName("ImpScmCompiler parser enforces MAX_PARSE_DEPTH = 2048")
 	void testImpScmParserDepthLimit() {
-		// 1. Valid nesting depth <= 256
-		StringBuilder valid = new StringBuilder();
+		// 1. Valid nesting depth <= 2048 (left-associative so register depth stays
+		// O(1))
+		StringBuilder valid = new StringBuilder("(query (collect :scalar \"x\" ");
 		for (int i = 0; i < 50; i++) {
-			valid.append("(list ");
+			valid.append("(+ ");
 		}
 		valid.append("1");
 		for (int i = 0; i < 50; i++) {
-			valid.append(")");
+			valid.append(" 0)");
 		}
-		ImpScmNode node = ImpScmParser.parse(valid.toString());
-		assertNotNull(node);
+		valid.append("))");
+		assertNotNull(ImpScmCompiler.compile(valid.toString(), null, true));
 
-		// 2. Excessive nesting depth > 256
-		StringBuilder deep = new StringBuilder();
-		for (int i = 0; i < 260; i++) {
-			deep.append("(list ");
+		// 2. Excessive nesting depth > 2048
+		StringBuilder deep = new StringBuilder("(query ");
+		for (int i = 0; i < 2060; i++) {
+			deep.append("(+ 0 ");
 		}
 		deep.append("1");
-		for (int i = 0; i < 260; i++) {
+		for (int i = 0; i < 2060; i++) {
 			deep.append(")");
 		}
+		deep.append(")");
 		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> {
-			ImpScmParser.parse(deep.toString());
+			ImpScmCompiler.compile(deep.toString(), null, true);
 		});
-		assertTrue(ex.getMessage().contains("ImpScheme max nesting depth (256) exceeded"));
+		assertTrue(ex.getMessage().contains("nesting depth exceeds maximum"));
 	}
 
 	@Test
@@ -117,7 +119,7 @@ class Issue29HardeningTest {
 		CypherParser.CypherQuery q = CypherParser.parse(validQuery);
 		assertNotNull(q);
 		assertEquals(64, q.path().steps().get(0).edge().maxHops());
-		assertNotNull(CypherCompiler.compile(q));
+		assertNotNull(CypherCompiler.lowerToImpScheme(q, null, Map.of()));
 
 		// 2. Excessive maxHops > 64 in parser
 		String excessiveQuery = "MATCH (a:Person)-[:FRIEND*1..65]->(b:Person) RETURN b";
@@ -133,7 +135,7 @@ class Issue29HardeningTest {
 						List.of(new CypherParser.PathStep(negEdge, new CypherParser.NodePattern("b", "Person")))),
 				List.of(), new CypherParser.ReturnProjection("b", false));
 		assertThrows(IllegalArgumentException.class, () -> {
-			CypherCompiler.compile(negQuery);
+			CypherCompiler.lowerToImpScheme(negQuery, null, Map.of());
 		});
 
 		// 4. maxHops < minHops

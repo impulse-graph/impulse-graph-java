@@ -27,12 +27,14 @@ public final class CelParser {
 	}
 
 	private final CelLexer lexer;
+	private final List<CelToken> lookahead = new ArrayList<>();
+	private int pos = 0;
 	private CelToken curr;
 
 	public CelParser(String source) {
 		this.lexer = new CelLexer(
 				CelCompiler.normalizeSqlCast(Objects.requireNonNull(source, "source must not be null")));
-		advance();
+		this.curr = tokenAt(0);
 	}
 
 	public static final int MAX_PARSE_DEPTH = 256;
@@ -57,8 +59,20 @@ public final class CelParser {
 		return parsePrecedence(Precedence.PREC_CONDITIONAL, depth);
 	}
 
+	private CelToken tokenAt(int idx) {
+		while (lookahead.size() <= idx) {
+			CelToken next = lexer.nextToken();
+			lookahead.add(next);
+			if (next.type() == CelTokenType.END_OF_FILE) {
+				break;
+			}
+		}
+		return idx < lookahead.size() ? lookahead.get(idx) : lookahead.get(lookahead.size() - 1);
+	}
+
 	private void advance() {
-		curr = lexer.nextToken();
+		pos++;
+		curr = tokenAt(pos);
 	}
 
 	private boolean match(CelTokenType type) {
@@ -86,13 +100,52 @@ public final class CelParser {
 		};
 	}
 
-	private static boolean canStartPrefix(CelTokenType type) {
-		return switch (type) {
+	private boolean isUnaryNotPrefix() {
+		return switch (curr.type()) {
 			case INT_LITERAL, FLOAT_LITERAL, DECIMAL_LITERAL, BOOL_LITERAL, STRING_LITERAL, IDENTIFIER, PARAMETER_REF,
-					BANG, MINUS, PLUS, TILDE, LPAREN, LBRACKET ->
+					BANG, TILDE ->
 				true;
+			case LPAREN -> isUnaryNotParenthesized();
 			default -> false;
 		};
+	}
+
+	private boolean isUnaryNotParenthesized() {
+		// curr == tokenAt(pos) == LPAREN.
+		// Treat `not()` (0 args) and `not(a, b, ...)` (top-level comma) as a function
+		// call on identifier `not`; treat a single parenthesized expression `not
+		// (expr)`
+		// as unary logical NOT.
+		if (tokenAt(pos + 1).type() == CelTokenType.RPAREN) {
+			return false;
+		}
+		int parenDepth = 1;
+		int bracketDepth = 0;
+		int braceDepth = 0;
+		for (int i = pos + 1;; i++) {
+			CelTokenType tt = tokenAt(i).type();
+			if (tt == CelTokenType.END_OF_FILE) {
+				return true;
+			}
+			if (tt == CelTokenType.LPAREN) {
+				parenDepth++;
+			} else if (tt == CelTokenType.RPAREN) {
+				parenDepth--;
+				if (parenDepth == 0) {
+					return true;
+				}
+			} else if (tt == CelTokenType.LBRACKET) {
+				bracketDepth++;
+			} else if (tt == CelTokenType.RBRACKET) {
+				bracketDepth = Math.max(0, bracketDepth - 1);
+			} else if (tt == CelTokenType.LBRACE) {
+				braceDepth++;
+			} else if (tt == CelTokenType.RBRACE) {
+				braceDepth = Math.max(0, braceDepth - 1);
+			} else if (tt == CelTokenType.COMMA && parenDepth == 1 && bracketDepth == 0 && braceDepth == 0) {
+				return false;
+			}
+		}
 	}
 
 	private CelAstNode parsePrefix(int depth) {
@@ -109,7 +162,7 @@ public final class CelParser {
 			case BOOL_LITERAL -> CelAstNode.makeBool(t.boolVal());
 			case STRING_LITERAL -> CelAstNode.makeString(t.text());
 			case IDENTIFIER -> {
-				if (t.text().equalsIgnoreCase("not") && canStartPrefix(curr.type())) {
+				if (t.text().equalsIgnoreCase("not") && isUnaryNotPrefix()) {
 					CelAstNode operand = parsePrecedence(Precedence.PREC_NOT, depth + 1);
 					yield CelAstNode.makeUnary("!", operand);
 				}

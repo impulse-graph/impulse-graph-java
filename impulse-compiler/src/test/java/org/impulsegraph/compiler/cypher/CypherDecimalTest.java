@@ -2,6 +2,8 @@ package org.impulsegraph.compiler.cypher;
 
 import org.impulsegraph.api.Decimal64;
 import org.impulsegraph.api.OutputColumnMeta;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.compiler.impscm.ImpScmCompiler;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.impulsegraph.storage.csr.DefaultSnapshotBuilder;
@@ -11,9 +13,6 @@ import org.impulsegraph.vm.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.ByteBuffer;
@@ -99,7 +98,7 @@ class CypherDecimalTest {
 		assertEquals("MAX", q3.returnItems().get(1).aggregateFn());
 	}
 
-	private static GraphSnapshot buildLedgerSnapshot(Path tempDir, Arena arena) throws Exception {
+	private static GraphSnapshot buildLedgerSnapshot(Path tempDir, OffHeapArena arena) throws Exception {
 		// 4 accounts: balances = [-20.00, 19.99, 20.00, 250.50] (DECIMAL(10, 2))
 		// 4 transfers:
 		// e0: 0 -> 1: amount = 15.00
@@ -111,29 +110,28 @@ class CypherDecimalTest {
 		long[] balances = {-2_000L, 1_999L, 2_000L, 25_050L};
 		long[] amounts = {1_500L, 1_999L, 2_000L, 12_575L};
 
-		ValueLayout.OfLong leLong = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-		MemorySegment rowSeg = arena.allocate((long) (N + 1) * 4L, 4);
+		OffHeapSlice rowSeg = arena.allocate((long) (N + 1) * 4L, 4);
 		int[] roff = {0, 2, 3, 4, 4};
 		for (int i = 0; i <= N; i++) {
-			rowSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, i, roff[i]);
+			rowSeg.setIntAtIndexLE(i, roff[i]);
 		}
-		MemorySegment colSeg = arena.allocate((long) E * 4L, 4);
+		OffHeapSlice colSeg = arena.allocate((long) E * 4L, 4);
 		int[] ctgt = {1, 2, 2, 3};
 		for (int i = 0; i < E; i++) {
-			colSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, i, ctgt[i]);
+			colSeg.setIntAtIndexLE(i, ctgt[i]);
 		}
-		MemorySegment amtSeg = arena.allocate((long) E * 8L, 8);
+		OffHeapSlice amtSeg = arena.allocate((long) E * 8L, 8);
 		for (int i = 0; i < E; i++) {
-			amtSeg.set(leLong, (long) i * 8L, amounts[i]);
+			amtSeg.setLongAtIndexLE(i, amounts[i]);
 		}
 
-		RelationSnapshot rel = new RelationSnapshot(arena, N, E, rowSeg, colSeg, MemorySegment.NULL, MemorySegment.NULL,
-				List.of(amtSeg), List.of(MemorySegment.NULL), (byte) 4, (byte) 4, (byte) 4);
+		RelationSnapshot rel = new RelationSnapshot(arena, N, E, rowSeg, colSeg, OffHeapSlice.NULL, OffHeapSlice.NULL,
+				List.of(amtSeg), List.of(OffHeapSlice.NULL), (byte) 4, (byte) 4, (byte) 4);
 		rel.setAttributeNames(List.of("amount"));
 		rel.setAttributeTypeCodes(List.of(TYPE_DECIMAL64));
 		rel.setLoadedAttributes(List.of(
 				new BinarySnapshotLoader.LoadedAttribute("amount", TYPE_DECIMAL64, 1, 10, 2, 0, 0, 0, E * 8L, 0, 0)),
-				List.of(MemorySegment.NULL));
+				List.of(OffHeapSlice.NULL));
 
 		GraphSnapshot raw = new GraphSnapshot(arena, Map.of("TRANSFER", rel));
 		ByteBuffer balBuf = ByteBuffer.allocate(N * 8).order(ByteOrder.LITTLE_ENDIAN);
@@ -172,7 +170,7 @@ class CypherDecimalTest {
 
 	@Test
 	void strictTypeMismatchOnDecimalMixedWithBareFloat(@TempDir Path tempDir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = buildLedgerSnapshot(tempDir, arena);
 
 			// WHERE comparing DECIMAL column to bare float 19.99 -> TYPE_MISMATCH
@@ -194,7 +192,7 @@ class CypherDecimalTest {
 
 	@Test
 	void e2eCypherDecimalWhereAggregatesCastsParamsAndJitParity(@TempDir Path tempDir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = buildLedgerSnapshot(tempDir, arena);
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{4}, view);
@@ -273,7 +271,7 @@ class CypherDecimalTest {
 	@Test
 	void auditRegressionsMaskOnVecComplexWherePostWithParamsStringsAndTargetAgg(@TempDir Path tempDir)
 			throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = buildLedgerSnapshot(tempDir, arena);
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{4}, view);

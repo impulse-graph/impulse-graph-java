@@ -134,6 +134,9 @@ public final class CypherLexer {
 			advance();
 		}
 		String lexeme = src.substring(startPos, cursor);
+		if (lexeme.length() <= 1) {
+			return new CypherToken(CypherTokenType.ERROR, "Empty parameter name '$'", startPos, startLine, startCol);
+		}
 		return new CypherToken(CypherTokenType.PARAM, lexeme, startPos, startLine, startCol);
 	}
 
@@ -199,10 +202,18 @@ public final class CypherLexer {
 		// suffix
 		if (src.charAt(startPos) == '0' && !isAtEnd() && (peek() == 'x' || peek() == 'X')) {
 			advance(); // consume x/X
+			int hexDigits = 0;
 			while (!isAtEnd() && (isHexDigit(peek()) || peek() == '_')) {
+				if (isHexDigit(peek())) {
+					hexDigits++;
+				}
 				advance();
 			}
 			String lexeme = src.substring(startPos, cursor);
+			if (hexDigits == 0) {
+				throw new IllegalArgumentException(
+						"PARSE_ERROR: incomplete hex literal '" + lexeme + "' at position " + startPos);
+			}
 			return new CypherToken(CypherTokenType.NUMBER_LITERAL, lexeme, startPos, startLine, startCol);
 		}
 		boolean hasExp = false;
@@ -221,8 +232,16 @@ public final class CypherLexer {
 			if (!isAtEnd() && (peek() == '+' || peek() == '-')) {
 				advance();
 			}
+			int expDigits = 0;
 			while (!isAtEnd() && (isDigit(peek()) || peek() == '_')) {
+				if (isDigit(peek())) {
+					expDigits++;
+				}
 				advance();
+			}
+			if (expDigits == 0) {
+				throw new IllegalArgumentException("PARSE_ERROR: incomplete exponent in numeric literal '"
+						+ src.substring(startPos, cursor) + "' at position " + startPos);
 			}
 		}
 		String lexeme = src.substring(startPos, cursor).replace("_", "");

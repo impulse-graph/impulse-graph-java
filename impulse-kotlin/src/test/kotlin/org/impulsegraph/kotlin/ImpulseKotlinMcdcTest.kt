@@ -4,6 +4,8 @@ import kotlinx.coroutines.test.runTest
 import org.impulsegraph.api.ArgType
 import org.impulsegraph.api.ReturnType
 import org.impulsegraph.api.bitset.ImpulseBitSet
+import org.impulsegraph.api.memory.OffHeapArena
+import org.impulsegraph.api.memory.OffHeapSlice
 import org.impulsegraph.storage.csr.DefaultSnapshotBuilder
 import org.impulsegraph.storage.csr.GraphSnapshot
 import org.impulsegraph.storage.csr.RelationSnapshot
@@ -12,25 +14,23 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import java.lang.foreign.Arena
-import java.lang.foreign.ValueLayout
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
 
 class ImpulseKotlinMcdcTest {
     private fun allocInts(
-        arena: Arena,
+        arena: OffHeapArena,
         vararg values: Int,
-    ): java.lang.foreign.MemorySegment {
-        val seg = arena.allocate(values.size.toLong() * ValueLayout.JAVA_INT.byteSize(), ValueLayout.JAVA_INT.byteAlignment())
+    ): OffHeapSlice {
+        val slice = arena.allocate(values.size.toLong() * 4L, 4L)
         for (i in values.indices) {
-            seg.setAtIndex(ValueLayout.JAVA_INT, i.toLong(), values[i])
+            slice.setIntAtIndexLE(i.toLong(), values[i])
         }
-        return seg
+        return slice
     }
 
-    private fun createSyntheticGraph(arena: Arena): GraphSnapshot {
+    private fun createSyntheticGraph(arena: OffHeapArena): GraphSnapshot {
         val fRow = allocInts(arena, 0, 1, 2, 3, 3)
         val fCol = allocInts(arena, 1, 2, 3)
         val fCscRow = allocInts(arena, 0, 0, 1, 2, 3)
@@ -53,7 +53,8 @@ class ImpulseKotlinMcdcTest {
                 input("User", NodeId(0L))
                 walkEdge("follows")
             }.collectCount()
-        assertNotNull(qCount.getAst())
+        assertNotNull(qCount.toImpScheme())
+        assertEquals(qCount.toImpScheme(), qCount.exportAst())
         assertTrue(qCount.exportAst().contains("follows"))
         assertNotNull(qCount.operationName)
         assertNotNull(qCount.parameters)
@@ -65,10 +66,11 @@ class ImpulseKotlinMcdcTest {
                 walkEdge("follows")
             }.collectBitSet()
 
-        Arena.ofConfined().use { arena ->
+        OffHeapArena.ofConfined().use { arena ->
             val snap = createSyntheticGraph(arena)
             assertEquals(1L, snap(qCount))
             assertEquals(1, snap(qBitSet).cardinality())
+            assertTrue(qCount.disassemble(snap).isNotBlank())
         }
 
         val maxQ =
@@ -175,7 +177,7 @@ class ImpulseKotlinMcdcTest {
         runTest {
             val tmp = Files.createTempFile("kotlin-mcdc-snap", ".imps")
             try {
-                Arena.ofConfined().use { writeArena ->
+                OffHeapArena.ofConfined().use { writeArena ->
                     Files.write(tmp, DefaultSnapshotBuilder.writeSnapshotBytes(createSyntheticGraph(writeArena)))
                 }
 
@@ -212,7 +214,7 @@ class ImpulseKotlinMcdcTest {
         val rebac = buildRebacQuery("Doc", "viewer", "read")
         assertTrue(rebac.steps.isNotEmpty())
 
-        Arena.ofConfined().use { arena ->
+        OffHeapArena.ofConfined().use { arena ->
             val snap = createSyntheticGraph(arena)
             val emptyRes = snap.domainView("User").from(3L).out("follows").collect()
             assertTrue(emptyRes.toList().isEmpty())

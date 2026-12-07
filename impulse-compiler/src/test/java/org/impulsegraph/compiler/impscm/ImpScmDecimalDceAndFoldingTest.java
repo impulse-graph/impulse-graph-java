@@ -13,7 +13,7 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -59,7 +59,7 @@ class ImpScmDecimalDceAndFoldingTest {
 	}
 
 	private static Path buildItemSnapshot(Path dir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// 5 Item nodes with prices: [10.00, 10.82, 10.83, 20.00, 25.00]
 			// Nullable column `opt_price` has node 1 and node 3 NULL (valid bits: 0b10101 =
 			// 0x15).
@@ -89,7 +89,7 @@ class ImpScmDecimalDceAndFoldingTest {
 	void alwaysTrueElidesNodeFilterOnNonNullableAndPreservesIsNotNullOnNullable(@TempDir Path tempDir)
 			throws Exception {
 		Path path = buildItemSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -130,7 +130,7 @@ class ImpScmDecimalDceAndFoldingTest {
 	@Test
 	void deadFrontierPropagationEliminatesDownstreamWalkFilterAndIntersect(@TempDir Path tempDir) throws Exception {
 		Path path = buildItemSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -194,7 +194,7 @@ class ImpScmDecimalDceAndFoldingTest {
 		// 2. End-to-end: price > 10.00d * 1.0825d folds straight into
 		// DecimalBoundaryFolder with 0 OP_SCALAR_DECIMAL_ALU!
 		Path path = buildItemSnapshot(tempDir);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);

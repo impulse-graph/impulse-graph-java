@@ -4,10 +4,9 @@ import org.impulsegraph.api.ArgType;
 import org.impulsegraph.api.ImpulseGraphQuery;
 import org.impulsegraph.api.ImpulseQueryBuilder;
 import org.impulsegraph.api.ReturnType;
+import org.impulsegraph.api.bitset.ImpulseBitSet;
 
 import java.util.Objects;
-import org.impulsegraph.api.bitset.ImpulseBitSet;
-import org.impulsegraph.api.bitset.OffHeapBitSet;
 
 /**
  * Strongly-typed base class for generated query builders. Wraps an underlying
@@ -46,27 +45,27 @@ public class TypedQueryBuilder<E, R> {
 		return this;
 	}
 
-	@SuppressWarnings("unchecked")
 	public ImpulseGraphQuery<ImpulseBitSet> collectRoaringBitset() {
-		return builder.collect(ReturnType.ROARING_BITSET);
+		return builder.collectRoaringBitset();
 	}
 
-	@SuppressWarnings("unchecked")
 	public ImpulseGraphQuery<Long> collectCount() {
-		return builder.collect(ReturnType.COUNT);
+		return builder.collectCount();
 	}
 
-	@SuppressWarnings("unchecked")
 	public ImpulseGraphQuery<Double> reduceSum() {
 		return builder.reduceSum();
 	}
 
-	@SuppressWarnings("unchecked")
 	public ImpulseGraphQuery<Object> reduceFirst() {
 		return builder.reduceFirst();
 	}
 
+	public String toImpScheme() {
+		return builder.toImpScheme();
+	}
+
 	public String exportAst() {
-		return ImpulseQueryBuilder.exportAst(new org.impulsegraph.compiler.ast.ScmProgram(builder.getSteps()));
+		return builder.exportAst();
 	}
 }

@@ -3,6 +3,7 @@ package org.impulsegraph.kotlin
 import kotlinx.coroutines.test.runTest
 import org.impulsegraph.api.context.GraphContextConfig
 import org.impulsegraph.api.context.StaleEpochException
+import org.impulsegraph.api.memory.OffHeapArena
 import org.impulsegraph.storage.csr.BinarySnapshotLoader
 import org.impulsegraph.storage.csr.DefaultSnapshotBuilder
 import org.impulsegraph.storage.csr.GraphSnapshot
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import java.lang.foreign.Arena
 import java.math.BigDecimal
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -32,7 +32,7 @@ class ImpulseKotlinContextTest {
         val n = offsets.size - 1
         val balBuf = ByteBuffer.allocate(n * 8).order(ByteOrder.LITTLE_ENDIAN)
         balances.forEach { balBuf.putLong(it) }
-        Arena.ofConfined().use { arena ->
+        OffHeapArena.ofConfined().use { arena ->
             val rel = RelationSnapshot(arena, n, targets.size, offsets, targets)
             val raw = GraphSnapshot(arena, mapOf("KNOWS" to rel))
             val bytes =
@@ -68,9 +68,11 @@ class ImpulseKotlinContextTest {
                 val cfg = GraphContextConfig.builder().maxWorkspaces(4).build()
                 ImpulseContexts.withContext(v1, cfg) { ctx ->
                     val reachCypher = "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = \$seed RETURN b"
-                    ctx.pinImpCypher(reachCypher)
+                    ctx.pinImpCypher(reachCypher, mapOf("\$seed" to "NODE"))
+                    assertEquals(1, ctx.pinnedPlanCount())
+                    assertEquals(1, ctx.cachedPlanCount())
 
-                    // 1. impCypher
+                    // 1. impCypher — must hit pinnedPlans without compiling an ad-hoc duplicate
                     val reached =
                         ctx
                             .impCypher(reachCypher) {
@@ -78,6 +80,8 @@ class ImpulseKotlinContextTest {
                             }.toBitSet()
                             .toSet()
                     assertEquals(setOf(2, 3), reached)
+                    assertEquals(1, ctx.pinnedPlanCount())
+                    assertEquals(1, ctx.cachedPlanCount())
 
                     // 2. impK with DECIMAL(10, 2)
                     val totalDec =
@@ -124,9 +128,12 @@ class ImpulseKotlinContextTest {
                             }
                         }
 
-                    // 6. Blue/green swap + StaleEpochException verification
+                    // 6. Blue/green swap + StaleEpochException verification + pinned plan survival
                     ctx.swap(v2)
                     assertEquals(2L, ctx.generation())
+                    assertEquals(1, ctx.pinnedPlanCount())
+                    ctx.clearPlanCache()
+                    assertEquals(1, ctx.cachedPlanCount())
                     assertThrows(StaleEpochException::class.java) {
                         ctx.impCypher(reachCypher) {
                             bindFrontier("seed", staleFrontier)
@@ -140,6 +147,8 @@ class ImpulseKotlinContextTest {
                             }.toBitSet()
                             .toSet()
                     assertEquals(setOf(1), afterSwap)
+                    assertEquals(1, ctx.pinnedPlanCount())
+                    assertEquals(1, ctx.cachedPlanCount())
                 }
             } finally {
                 Files.deleteIfExists(v1)

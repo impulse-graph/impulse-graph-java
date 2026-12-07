@@ -18,7 +18,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -48,7 +48,7 @@ class GraphContextTest {
 		for (long b : balances) {
 			balBuf.putLong(b);
 		}
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			RelationSnapshot knows = new RelationSnapshot(arena, n, knowsTgt.length, knowsOff, knowsTgt);
 			Map<String, RelationSnapshot> rels;
 			if (includeLikes) {
@@ -80,12 +80,17 @@ class GraphContextTest {
 			assertThat(ctx.domainMeta("User").nodeCount()).isEqualTo(4L);
 			assertThat(ctx.config().defaultGasLimit()).isEqualTo(100_000L);
 
-			// 1. impCypher Kleene star
+			// 1. impCypher Kleene star (parameterized + literal seed)
 			QueryResult rCypher = ctx.impCypher("MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = $seed RETURN b",
 					QueryParams.builder().bindNode("seed", 0L).build());
 			assertThat(rCypher.toBitSet().get(2)).isTrue();
 			assertThat(rCypher.toBitSet().get(3)).isTrue();
 			assertThat(rCypher.epochGeneration()).isEqualTo(1L);
+
+			QueryResult rCypherLiteral = ctx.impCypher("MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b");
+			assertThat(rCypherLiteral.toBitSet().get(2)).isTrue();
+			assertThat(rCypherLiteral.toBitSet().get(3)).isTrue();
+			assertThat(rCypherLiteral.epochGeneration()).isEqualTo(1L);
 
 			// 2. impCypher multi-seed quorum
 			QueryResult rQuorum = ctx
@@ -351,7 +356,7 @@ class GraphContextTest {
 		}
 
 		// 4. swap(nextSnap, false) leaves caller-owned nextSnap open on close
-		try (Arena arena = Arena.ofShared()) {
+		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			GraphSnapshot s1 = BinarySnapshotLoader.loadSnapshot(v1, arena).graph();
 			GraphSnapshot s2 = BinarySnapshotLoader.loadSnapshot(v2, arena).graph();
 			try (GraphContext ctx = GraphContext.of(s1)) {

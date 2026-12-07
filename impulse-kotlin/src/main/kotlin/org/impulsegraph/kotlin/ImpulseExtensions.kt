@@ -7,6 +7,7 @@ import org.impulsegraph.api.ImpulseGraphQuery
 import org.impulsegraph.api.ImpulseGraphSnapshot
 import org.impulsegraph.api.RelationSnapshot
 import org.impulsegraph.api.bitset.ImpulseBitSet
+import org.impulsegraph.api.memory.OffHeapArena
 import org.impulsegraph.api.meta.AttributeMeta
 import org.impulsegraph.api.meta.DomainMeta
 import org.impulsegraph.api.meta.IndexMeta
@@ -14,9 +15,6 @@ import org.impulsegraph.api.meta.SnapshotHeader
 import org.impulsegraph.api.spi.ImpulseEngineRegistry
 import org.impulsegraph.api.statement.ImpulseStatement
 import org.impulsegraph.api.traversal.DomainView
-import org.impulsegraph.compiler.ast.ImpScmNode
-import org.impulsegraph.compiler.ast.ScmProgram
-import java.lang.foreign.Arena
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration
@@ -26,14 +24,14 @@ object ImpulseSnapshots {
 
     fun load(
         path: Path,
-        arena: Arena,
+        arena: OffHeapArena,
     ): ImpulseGraphSnapshot = ImpulseEngineRegistry.getProvider().loadSnapshot(path, arena)
 
     inline fun <T> withSnapshot(
         path: Path,
         block: (ImpulseGraphSnapshot) -> T,
     ): T {
-        val arena = Arena.ofShared()
+        val arena = OffHeapArena.ofShared()
         val snap =
             try {
                 load(path, arena)
@@ -70,10 +68,10 @@ operator fun <R> ImpulseGraphQuery<R>.invoke(
 ): R = execute(snapshot, input)
 
 /**
- * Extension property to access pipeline AST steps.
+ * Extension property to access pipeline ImpScheme steps.
  */
-val <R> ImpulseGraphQuery<R>.steps: List<ImpScmNode>
-    get() = (getAst() as? ScmProgram)?.steps() ?: emptyList()
+val <R> ImpulseGraphQuery<R>.steps: List<String>
+    get() = getSteps()
 
 /**
  * Get edge count for a relation using array access indexing syntax, or `null` if the relation does not exist.

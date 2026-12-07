@@ -1,21 +1,7 @@
 package org.impulsegraph.compiler;
 
 import org.impulsegraph.api.OutputColumnMeta;
-import org.impulsegraph.compiler.ast.ScmCollect;
-import org.impulsegraph.compiler.ast.ScmLaneFilterQuorum;
-import org.impulsegraph.compiler.ast.ScmLaneInitGroups;
-import org.impulsegraph.compiler.ast.ScmLaneInitSeeds;
-import org.impulsegraph.compiler.ast.ScmLanePruneMask;
-import org.impulsegraph.compiler.ast.ScmLaneReduceAnd;
-import org.impulsegraph.compiler.ast.ScmLaneReduceAttr;
-import org.impulsegraph.compiler.ast.ScmLaneSetCover;
-import org.impulsegraph.compiler.ast.ScmLaneSetEdgeMask;
-import org.impulsegraph.compiler.ast.ScmLaneWalk;
-import org.impulsegraph.compiler.ast.ScmProgram;
-import org.impulsegraph.compiler.ast.ScmReduce;
-import org.impulsegraph.compiler.ast.ScmVectorAnnSearch;
-import org.impulsegraph.compiler.ast.ScmVectorRerankDot;
-import org.impulsegraph.compiler.ast.ScmWalk;
+import org.impulsegraph.api.memory.OffHeapArena;
 import org.impulsegraph.compiler.cel.CelAstNode;
 import org.impulsegraph.compiler.cel.CelAstOptimizer;
 import org.impulsegraph.compiler.impk.ImpKCompiler;
@@ -34,9 +20,6 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -471,7 +454,7 @@ class CompilerMutationKillTest {
 				x = .5 + 1_000.25 + 1e+2 + 2.5E-1 + 0x09afAF_0 + 0X10 + -0x1a
 				y = -5 + (-3) + [-2]
 				z = a - 5 + $p - 1 + 10 - 2 + 1.5d - 1 + (a) - 1 + [1] - 1
-				d = 19.99d + 42D + 10dx @ 2 / 3 ;
+				d = 19.99d + 42D + 10dx * 2 @ 3 / 4 ;
 				// eof comment without newline""";
 		List<ImpKCompiler.Token> toks = ImpKCompiler.tokenize(script);
 		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.tokenize("x = 1 ~ 2"));
@@ -492,8 +475,9 @@ class CompilerMutationKillTest {
 		assertTrue(toks.stream().anyMatch(t -> t.type() == ImpKCompiler.TokenType.DECIMAL && t.text().equals("42")));
 		// 10dx -> NUMBER 10 followed by IDENT dx
 		assertTrue(toks.stream().anyMatch(t -> t.type() == ImpKCompiler.TokenType.IDENT && t.text().equals("dx")));
-		// '@' maps to STAR
+		// '*' maps to STAR and '@' maps to distinct AT token (HIGH-39)
 		assertTrue(toks.stream().anyMatch(t -> t.type() == ImpKCompiler.TokenType.STAR));
+		assertTrue(toks.stream().anyMatch(t -> t.type() == ImpKCompiler.TokenType.AT));
 		assertTrue(toks.stream().anyMatch(t -> t.type() == ImpKCompiler.TokenType.SLASH));
 		assertTrue(toks.stream().anyMatch(t -> t.type() == ImpKCompiler.TokenType.SEMI));
 
@@ -536,14 +520,25 @@ class CompilerMutationKillTest {
 		assertEquals("INT64", typed.get(3).typeAnnotation());
 		assertEquals("I64", typed.get(4).typeAnnotation());
 
-		// Legacy colon assignment `z : v + w;`
+		// Legacy colon assignment `z : v + w;`, matrix multiply `y : A @ x;`, and
+		// elementwise multiply `m = a * b;`
 		List<ImpKStatement> legacyColon = ImpKCompiler.parse("""
 				z : v + w;
-				y : A * x;
+				y : A @ x;
+				m = a * b;
 				""");
 		assertEquals(ImpKOpType.VECTOR_ADD, legacyColon.get(0).opType());
 		assertEquals(ImpKOpType.MATRIX_VECTOR_MUL, legacyColon.get(1).opType());
+		assertEquals(ImpKOpType.VECTOR_MUL, legacyColon.get(2).opType());
+
+		// Malformed type annotations & empty RHS must all fail fast (MED-16 / HIGH-40)
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.parse("bad1 : DECIMAL = 1.0d;"));
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.parse("bad2 : DECIMAL(a, 2) = 1.0d;"));
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.parse("bad3 : DECIMAL(10 2) = 1.0d;"));
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.parse("bad4 : DECIMAL(10, b) = 1.0d;"));
 		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.parse("bad5 : DECIMAL(10, 2 = 1.0d;"));
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.parse("bad6 : UNKNOWN = 1.0d;"));
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.parse("empty1 = ;"));
 
 		// Decimal calls + trailing binary ops (kills hasBinaryOpAfterMatchingParen)
 		List<ImpKStatement> decCalls = ImpKCompiler.parse("""
@@ -627,26 +622,22 @@ class CompilerMutationKillTest {
 				""";
 		List<ImpKStatement> stmts = ImpKCompiler.parse(script);
 		assertEquals(24, stmts.size());
-
-		ScmProgram prog = ImpKCompiler.lowerToProgram(stmts);
-		assertNotNull(prog);
-		assertFalse(ImpKCompiler.toImpScheme(stmts).isEmpty());
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmWalk));
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmReduce));
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmVectorAnnSearch));
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmVectorRerankDot));
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmLaneInitSeeds));
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmLaneInitGroups));
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmLaneSetEdgeMask));
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmLaneWalk));
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmLanePruneMask));
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmLaneFilterQuorum));
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmLaneReduceAnd));
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmLaneSetCover));
-		assertTrue(prog.steps().stream().anyMatch(s -> s instanceof ScmLaneReduceAttr));
-
-		// Empty statements -> fail fast (CRIT-29)
-		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.lowerToProgram(List.of()));
+		assertEquals(ImpKOpType.PAGERANK_STEP, stmts.get(0).opType());
+		assertEquals(ImpKOpType.CONNECTED_COMPONENTS, stmts.get(1).opType());
+		assertEquals(ImpKOpType.DEGREE_NORM, stmts.get(2).opType());
+		assertEquals(ImpKOpType.TOP_K, stmts.get(3).opType());
+		assertEquals(ImpKOpType.VECTOR_ANN_SEARCH, stmts.get(4).opType());
+		assertEquals(ImpKOpType.VECTOR_RERANK_DOT, stmts.get(6).opType());
+		assertEquals(ImpKOpType.LANE_INIT_SEEDS, stmts.get(9).opType());
+		assertEquals(ImpKOpType.LANE_INIT_GROUPS, stmts.get(12).opType());
+		assertEquals(ImpKOpType.LANE_SET_EDGE_MASK, stmts.get(13).opType());
+		assertEquals(ImpKOpType.LANE_SPMM_CSR, stmts.get(14).opType());
+		assertEquals(ImpKOpType.LANE_SPMM_CSC, stmts.get(16).opType());
+		assertEquals(ImpKOpType.LANE_PRUNE_MASK, stmts.get(18).opType());
+		assertEquals(ImpKOpType.LANE_FILTER_QUORUM, stmts.get(19).opType());
+		assertEquals(ImpKOpType.LANE_REDUCE_AND, stmts.get(20).opType());
+		assertEquals(ImpKOpType.LANE_SET_COVER, stmts.get(21).opType());
+		assertEquals(ImpKOpType.LANE_REDUCE_ATTR, stmts.get(23).opType());
 
 		// lowerToImpScheme: referencesAnyIdent boundary checks (x vs x1, _x) &
 		// paramDecls
@@ -679,7 +670,7 @@ class CompilerMutationKillTest {
 	// 3. ImpScmCompiler: Parser, compile, parseScalarTypeSpec, Ctx.eval
 	// =========================================================================
 
-	private static GraphSnapshot buildRichSnapshot(Arena arena, Path tempDir) throws Exception {
+	private static GraphSnapshot buildRichSnapshot(OffHeapArena arena, Path tempDir) throws Exception {
 		// Domain 0: Item (3 nodes) with i64, u64, f64, bool, decimal(10,2)
 		// Domain 1: Tag (2 nodes) with i64
 		// Relation 0: HAS_TAG (0 -> 1), Relation 1: NEXT (0 -> 0)
@@ -863,7 +854,7 @@ class CompilerMutationKillTest {
 
 	@Test
 	void impScmGraphVectorsWalksReductionsAndErrorGuards(@TempDir Path tempDir) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = buildRichSnapshot(arena, tempDir);
 
 			// Query 1: frontiers, walks

@@ -1,24 +1,16 @@
 package org.impulsegraph.compiler.impscm;
 
-import org.impulsegraph.compiler.ast.ImpScmNode;
-import org.impulsegraph.compiler.ast.ScmCelExpr;
-import org.impulsegraph.compiler.ast.ScmList;
-import org.impulsegraph.compiler.ast.ScmLiteral;
-import org.impulsegraph.compiler.ast.ScmSymbol;
-import org.impulsegraph.compiler.cel.CelAstNode;
-import org.impulsegraph.compiler.cel.CelParser;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
 import org.impulsegraph.compiler.cypher.CypherCompiler;
-import org.impulsegraph.compiler.passes.CompilerContext;
-import org.impulsegraph.compiler.passes.stage1.ZoneMapPruningPass;
-import org.impulsegraph.compiler.trace.CompilerOptions;
 import org.impulsegraph.storage.csr.BinarySnapshotLoader;
 import org.impulsegraph.storage.csr.DefaultSnapshotBuilder;
 import org.impulsegraph.storage.csr.GraphSnapshot;
+import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.impulsegraph.vm.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -30,22 +22,15 @@ import static org.impulsegraph.vm.ImpulseIsaTables.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Milestone M8b compiler &amp; E2E tests:
- * <ul>
- * <li>{@link ZoneMapPruningPass} exact {@code i64} pruning for
- * {@code DECIMAL64} attributes and {@code DECIMAL_LITERAL} predicates
- * (including {@code DECIMAL(18, 2)} values {@code > 2^53}).</li>
- * <li>Compiled {@code ImpScheme} {@code (index-scan ...)} and
- * {@code openCypher} {@code WHERE a.balance > 19.995d} lowering via
- * {@link DecimalBoundaryFolder} ({@code > 19.995d -> >= 2000}) into
- * {@code 0x54 OP_INDEX_SCAN} with Interpreter &amp; JIT {@code ICTX v2}
- * parity.</li>
- * </ul>
+ * Milestone M8b compiler &amp; E2E tests verifying compiled {@code ImpScheme}
+ * {@code (index-scan ...)} and {@code openCypher}
+ * {@code WHERE a.balance > 19.995d} lowering via {@link DecimalBoundaryFolder}
+ * ({@code > 19.995d -> >= 2000}) into {@code 0x54 OP_INDEX_SCAN} with
+ * Interpreter &amp; JIT {@code ICTX v2} parity.
  */
 class Decimal64IndexScanCompilerTest {
 
 	private static final byte TYPE_DECIMAL64 = (byte) 0x15;
-	private static final byte TYPE_DECIMAL64_NULLABLE = (byte) 0x95;
 
 	private static byte[] packLongs(long[] vals) {
 		ByteBuffer bb = ByteBuffer.allocate(vals.length * 8).order(ByteOrder.LITTLE_ENDIAN);
@@ -53,17 +38,6 @@ class Decimal64IndexScanCompilerTest {
 			bb.putLong(v);
 		}
 		return bb.array();
-	}
-
-	private static byte[] packValidity(boolean[] valid) {
-		int bytes = (valid.length + 7) / 8;
-		byte[] out = new byte[Math.max(1, bytes)];
-		for (int i = 0; i < valid.length; i++) {
-			if (valid[i]) {
-				out[i >>> 3] |= (byte) (1 << (i & 7));
-			}
-		}
-		return out;
 	}
 
 	private static boolean containsOpcode(long[] words, int opcode, int subop) {
@@ -98,7 +72,7 @@ class Decimal64IndexScanCompilerTest {
 		long[] balances = {-2_000L, 1_999L, 2_000L, 25_050L};
 		final int N = balances.length;
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot emptyGraph = new GraphSnapshot(arena, Map.of());
 			BinarySnapshotLoader.LoadedSnapshot emptyLoaded = new BinarySnapshotLoader.DefaultLoadedSnapshot(0x494D5053,
 					(short) 11, emptyGraph, Map.of(), Map.of(), Map.of(), Map.of());
@@ -149,91 +123,7 @@ class Decimal64IndexScanCompilerTest {
 	}
 
 	@Test
-	void zoneMapPruningPassExactI64Decimal64AboveTwoPow53AndNullable(@TempDir Path tempDir) throws Exception {
-		// DECIMAL(18, 2) values strictly above 2^53:
-		// min = 9_007_199_254_740_992 (90071992547409.92)
-		// max = 9_007_199_254_740_994 (90071992547409.94)
-		final long P53 = 1L << 53;
-		long[] vals18 = {P53, P53 + 1L, P53 + 2L};
-		long[] valsNull = {1_000L, 2_000L, 3_000L};
-		boolean[] validNull = {true, false, true};
-
-		try (Arena arena = Arena.ofConfined()) {
-			GraphSnapshot emptyGraph = new GraphSnapshot(arena, Map.of());
-			BinarySnapshotLoader.LoadedSnapshot emptyLoaded = new BinarySnapshotLoader.DefaultLoadedSnapshot(0x494D5053,
-					(short) 11, emptyGraph, Map.of(), Map.of(), Map.of(), Map.of());
-
-			byte[] bytes = new DefaultSnapshotBuilder().withVersion((short) 11).withDomain(0, "Account", (byte) 0x03, 3)
-					.withDomainAttribute(0, "bigBal", TYPE_DECIMAL64, 1, 18, 2, packLongs(vals18), null, null)
-					.withDomainAttribute(0, "optBal", TYPE_DECIMAL64_NULLABLE, 1, 10, 2, packLongs(valsNull), null,
-							packValidity(validNull))
-					.withDomainZoneMapIndex(0, "bigBal", 2).withDomainZoneMapIndex(0, "optBal", 2).build(emptyLoaded);
-			Path impsPath = tempDir.resolve("zm_prune_dec.imps");
-			Files.write(impsPath, bytes);
-			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(impsPath, arena).graph();
-
-			CompilerContext ctx = new CompilerContext(snap, CompilerOptions.builder().build(), null);
-
-			// 1. CEL LITERAL_DECIMAL pruning using physical ZoneMap (no GraphStatistics
-			// needed!):
-			// bigBal > 90071992547409.94d -> provably FALSE (val == max == P53+2)
-			CelAstNode celGtMax = CelParser.parse("a.bigBal > 90071992547409.94d");
-			ImpScmNode prunedFalse = ZoneMapPruningPass.INSTANCE.transform(new ScmCelExpr("cel", celGtMax), ctx);
-			assertTrue(ZoneMapPruningPass.INSTANCE.isConstantFalse(prunedFalse),
-					"bigBal > max (above 2^53) must prune to constant-false");
-
-			// bigBal >= 90071992547409.94d -> NOT false (max == P53+2 matches!)
-			CelAstNode celGeMax = CelParser.parse("a.bigBal >= 90071992547409.94d");
-			ImpScmNode notPruned = ZoneMapPruningPass.INSTANCE.transform(new ScmCelExpr("cel", celGeMax), ctx);
-			assertFalse(ZoneMapPruningPass.INSTANCE.isConstantFalse(notPruned),
-					"bigBal >= max (exact 1-ULP above 2^53) must NOT be falsely pruned");
-
-			// bigBal >= 90071992547409.92d -> provably TRUE (non-null, val == min)
-			CelAstNode celGeMin = CelParser.parse("a.bigBal >= 90071992547409.92d");
-			ImpScmNode prunedTrue = ZoneMapPruningPass.INSTANCE.transform(new ScmCelExpr("cel", celGeMin), ctx);
-			assertEquals(ScmSymbol.of("constant-true"), prunedTrue);
-
-			// 2. ImpScheme ScmList predicate with (dec "digits" P S):
-			// (> (get-attr a "bigBal") (dec "90071992547409.94" 16 2)) -> false
-			ScmList getAttr = new ScmList(
-					List.of(ScmSymbol.of("get-attr"), ScmSymbol.of("a"), ScmLiteral.ofString("bigBal")));
-			ScmList decLit = new ScmList(List.of(ScmSymbol.of("dec"), ScmLiteral.ofString("90071992547409.94"),
-					ScmLiteral.ofInt(16), ScmLiteral.ofInt(2)));
-			ScmList gtPred = new ScmList(List.of(ScmSymbol.of("gt"), getAttr, decLit));
-			ImpScmNode foldedScm = ZoneMapPruningPass.INSTANCE.transform(gtPred, ctx);
-			assertEquals(ScmLiteral.ofBool(false), foldedScm);
-
-			// 3. Nullable DECIMAL64 (0x95):
-			// optBal > 50.00d -> provably FALSE (even with NULLs, no row can match)
-			CelAstNode optGtMax = CelParser.parse("a.optBal > 50.00d");
-			ImpScmNode optPrunedFalse = ZoneMapPruningPass.INSTANCE.transform(new ScmCelExpr("cel", optGtMax), ctx);
-			assertTrue(ZoneMapPruningPass.INSTANCE.isConstantFalse(optPrunedFalse));
-
-			// optBal >= 10.00d -> MUST NOT prune to constant-true because column is
-			// nullable (Kleene 3VL)!
-			CelAstNode optGeMin = CelParser.parse("a.optBal >= 10.00d");
-			ImpScmNode optNotTrue = ZoneMapPruningPass.INSTANCE.transform(new ScmCelExpr("cel", optGeMin), ctx);
-			assertNotEquals(ScmSymbol.of("constant-true"), optNotTrue,
-					"Nullable DECIMAL64 column must never prune to constant-true");
-
-			// 4. HIGH #5: Negated comparison on nullable 0x95 — !(a.optBal == 999.00d) MUST
-			// NOT fold inner == to false (which would turn !(UNKNOWN) into TRUE!)
-			CelAstNode negOptEq = CelParser.parse("!(a.optBal == 999.00d)");
-			ImpScmNode negPruned = ZoneMapPruningPass.INSTANCE.transform(new ScmCelExpr("cel", negOptEq), ctx);
-			assertNotEquals(ScmSymbol.of("constant-true"), negPruned,
-					"Negated nullable DECIMAL64 comparison must not fold to constant-true");
-			assertFalse(ZoneMapPruningPass.INSTANCE.isConstantFalse(negPruned));
-			assertInstanceOf(ScmCelExpr.class, negPruned);
-			CelAstNode innerCel = (CelAstNode) ((ScmCelExpr) negPruned).celAst();
-			assertEquals(CelAstNode.Kind.UNARY_OP, innerCel.kind());
-			assertEquals(CelAstNode.Kind.BINARY_OP, innerCel.children().get(0).kind(),
-					"Inner == under ! on nullable column must remain unpruned");
-		}
-	}
-
-	@Test
-	void auditRegressionsCypherFallbackMultiDomainAmbiguityAndBetweenTypeMismatch(@TempDir Path tempDir)
-			throws Exception {
+	void auditRegressionsCypherFallbackAndBetweenTypeMismatch(@TempDir Path tempDir) throws Exception {
 		long[] bals = {-2_000L, 1_999L, 2_000L, 25_050L};
 		long[] limits = {1_000L, 2_000L, 1_500L, 30_000L};
 		ByteBuffer floats = ByteBuffer.allocate(4 * 8).order(ByteOrder.LITTLE_ENDIAN);
@@ -242,7 +132,7 @@ class Decimal64IndexScanCompilerTest {
 		}
 		final int N = 4;
 
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot emptyGraph = new GraphSnapshot(arena, Map.of());
 			BinarySnapshotLoader.LoadedSnapshot emptyLoaded = new BinarySnapshotLoader.DefaultLoadedSnapshot(0x494D5053,
 					(short) 11, emptyGraph, Map.of(), Map.of(), Map.of(), Map.of());
@@ -272,18 +162,16 @@ class Decimal64IndexScanCompilerTest {
 			assertEquals(1L, wsAttrRhs.outputs.get(0).i64Data[0]);
 
 			// 2. HIGH #3: Cypher predicate referencing another variable (b.balance >
-			// 100.0d)
-			// must NOT trigger index-scan on startVar 'a'
-			java.lang.foreign.MemorySegment relRow = arena.allocate(5L * 4L, 4L);
+			// 100.00d) must NOT trigger index-scan on startVar 'a'
+			OffHeapSlice relRow = arena.allocate(5L * 4L, 4L);
 			int[] rowVals = {0, 1, 1, 1, 1};
 			for (int i = 0; i < rowVals.length; i++) {
-				relRow.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, i, rowVals[i]);
+				relRow.setIntAtIndexLE(i, rowVals[i]);
 			}
-			java.lang.foreign.MemorySegment relCol = arena.allocate(4L, 4L);
-			relCol.setAtIndex(java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED, 0, 3);
-			org.impulsegraph.storage.csr.RelationSnapshot rel = new org.impulsegraph.storage.csr.RelationSnapshot(arena,
-					N, 1, relRow, relCol, java.lang.foreign.MemorySegment.NULL, java.lang.foreign.MemorySegment.NULL,
-					List.of(), List.of(), (byte) 4, (byte) 4, (byte) 4);
+			OffHeapSlice relCol = arena.allocate(4L, 4L);
+			relCol.setIntAtIndexLE(0, 3);
+			RelationSnapshot rel = new RelationSnapshot(arena, N, 1, relRow, relCol, OffHeapSlice.NULL,
+					OffHeapSlice.NULL, List.of(), List.of(), (byte) 4, (byte) 4, (byte) 4);
 			GraphSnapshot relGraph = new GraphSnapshot(arena, Map.of("TRANSFER", rel));
 			byte[] bytesWithRel = new DefaultSnapshotBuilder().withVersion((short) 11)
 					.withDomain(0, "Account", (byte) 0x03, N)
@@ -293,23 +181,34 @@ class Decimal64IndexScanCompilerTest {
 			Path pRel = tempDir.resolve("audit_rel.imps");
 			Files.write(pRel, bytesWithRel);
 			GraphSnapshot snapRel = BinarySnapshotLoader.loadSnapshot(pRel, arena).graph();
-			// Target alias 'b' predicate now lowers to post-walk node-filter on target
-			// domain (CRIT-28)
+			// Target alias 'b' predicate must lower to post-walk node-filter on target
+			// domain (never OP_INDEX_SCAN on startVar 'a') and return exact results with
+			// Interpreter/JIT parity.
 			var crTarget = CypherCompiler.compileToBytecode(
 					"MATCH (a:Account)-[r:TRANSFER]->(b:Account) WHERE b.balance > 100.00d RETURN COUNT(b) AS cnt",
 					snapRel);
-			assertTrue(crTarget.codeWords().length > 0,
-					"Predicate on target alias 'b' should compile cleanly to post-walk filter on target domain");
+			assertFalse(containsOpcode(crTarget.codeWords(), OP_INDEX_SCAN, SUBOP_INDEX_SCAN_GT),
+					"Target-alias predicate b.balance > 100.00d must NOT push down to OP_INDEX_SCAN on 'a'");
+			assertTrue(containsOpcode(crTarget.codeWords(), OP_WALK, SUBOP_WALK_FWD),
+					"Target-alias query must traverse TRANSFER via OP_WALK.fwd");
+			assertTrue(containsOpcode(crTarget.codeWords(), OP_NODE_FILTER, SUBOP_NODE_FILTER_GT),
+					"Target-alias decimal predicate must emit post-walk OP_NODE_FILTER.gt");
+			ImpulseSnapshotView viewRel = ImpulseSnapshotAdapter.from(snapRel);
+			ImpulseInterpreter.SnapshotBinding bindRel = new ImpulseInterpreter.SnapshotBinding(new int[]{N}, viewRel);
+			ImpulseWorkspace wsTarget = executeBothAndVerifyParity(crTarget, bindRel);
+			// Single edge 0 -> 3; node 3 has balance 250.50 > 100.00 -> count = 1
+			assertEquals(1L, wsTarget.outputs.get(0).i64Data[0]);
 
-			// 3. HIGH #6: Multi-domain shared attribute name ("balance" on both Account and
-			// Ledger) must NOT prune in ZoneMapPruningPass
-			CompilerContext ctx = new CompilerContext(snap, CompilerOptions.builder().build(), null);
-			CelAstNode ambigCel = CelParser.parse("a.balance > 999999.00d");
-			ImpScmNode ambigRes = ZoneMapPruningPass.INSTANCE.transform(new ScmCelExpr("cel", ambigCel), ctx);
-			assertFalse(ZoneMapPruningPass.INSTANCE.isConstantFalse(ambigRes),
-					"Multi-domain ambiguous attribute 'balance' must not be pruned without domain context");
+			var crTargetFilteredOut = CypherCompiler.compileToBytecode(
+					"MATCH (a:Account)-[r:TRANSFER]->(b:Account) WHERE b.balance > 500.00d RETURN COUNT(b) AS cnt",
+					snapRel);
+			assertFalse(containsOpcode(crTargetFilteredOut.codeWords(), OP_INDEX_SCAN, SUBOP_INDEX_SCAN_GT),
+					"Target-alias predicate b.balance > 500.00d must NOT push down to OP_INDEX_SCAN on 'a'");
+			ImpulseWorkspace wsTargetEmpty = executeBothAndVerifyParity(crTargetFilteredOut, bindRel);
+			// Node 3 has balance 250.50 <= 500.00 -> count = 0
+			assertEquals(0L, wsTargetEmpty.outputs.get(0).i64Data[0]);
 
-			// 4. HIGH #4: ImpScmCompiler rejecting `between` with DECIMAL bounds on
+			// 3. HIGH #4: ImpScmCompiler rejecting `between` with DECIMAL bounds on
 			// FLOAT64 column
 			String badBetween = """
 					(query

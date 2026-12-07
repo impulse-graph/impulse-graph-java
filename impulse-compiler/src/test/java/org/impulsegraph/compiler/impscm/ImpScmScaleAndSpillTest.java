@@ -13,7 +13,7 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.foreign.Arena;
+import org.impulsegraph.api.memory.OffHeapArena;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ImpScmScaleAndSpillTest {
 
 	private static Path buildCycleSnapshot(Path dir, int n) throws Exception {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			int[] rowOff = new int[n + 1];
 			int[] colTgt = new int[n];
 			for (int i = 0; i < n; i++) {
@@ -54,7 +54,7 @@ class ImpScmScaleAndSpillTest {
 	@Test
 	void flatLetWalks_N1000(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir, 5);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -81,7 +81,7 @@ class ImpScmScaleAndSpillTest {
 	@Test
 	void flatVecChain_N1000(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir, 5);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -108,7 +108,7 @@ class ImpScmScaleAndSpillTest {
 	@Test
 	void flatScalarConsts_N1000(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir, 5);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -137,7 +137,7 @@ class ImpScmScaleAndSpillTest {
 	@Test
 	void nestedLetDepth_N1000(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir, 5);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -165,7 +165,7 @@ class ImpScmScaleAndSpillTest {
 	@Test
 	void liveFrontiers_N30_spillsAndExecutes(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir, 64);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{64}, view);
@@ -195,7 +195,7 @@ class ImpScmScaleAndSpillTest {
 	@Test
 	void liveVectors_N30_unlocksV8ToV15AndSpills(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir, 5);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
@@ -229,7 +229,7 @@ class ImpScmScaleAndSpillTest {
 	@Test
 	void memoryPlanner_accountsForSpillSlotsAndCodeBytes(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir, 64);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 
@@ -252,7 +252,7 @@ class ImpScmScaleAndSpillTest {
 	@Test
 	void nestedNonTailLet_spillsAndReloadsOuterVarsCorrectly(@TempDir Path tempDir) throws Exception {
 		Path path = buildCycleSnapshot(tempDir, 5);
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);

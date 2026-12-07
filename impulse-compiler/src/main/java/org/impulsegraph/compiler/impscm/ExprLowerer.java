@@ -33,9 +33,12 @@ public final class ExprLowerer {
 			.compile("(?is)^DECIMAL\\s*\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\)$");
 	private static final Pattern SCM_DECIMAL_TYPE_SPEC = Pattern
 			.compile("(?is)^\\(\\s*decimal\\s+(\\d+)\\s+(\\d+)\\s*\\)$");
+	private static final Pattern VEC_ANGLE_TYPE_SPEC = Pattern.compile("(?is)^VEC\\s*<\\s*(.+?)\\s*>$");
+	private static final Pattern SCM_VEC_TYPE_SPEC = Pattern.compile("(?is)^\\(\\s*vec\\s+(.+?)\\s*\\)$");
 	private static final Pattern CAST_FN_DECIMAL = Pattern
 			.compile("(?is)^decimal\\s*\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\)$");
 	private static final Pattern VALID_PARAM_NAME = Pattern.compile("^[@$][A-Za-z0-9_]+$");
+	private static final Pattern VALID_IDENT = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
 
 	private ExprLowerer() {
 	}
@@ -214,25 +217,33 @@ public final class ExprLowerer {
 
 	/**
 	 * Normalizes a type specification such as {@code "DECIMAL(10, 4)"},
-	 * {@code "(decimal 10 4)"}, {@code "FLOAT64"}, or {@code "INT64"} into its
-	 * canonical ImpScheme v0.11 type form.
+	 * {@code "(decimal 10 4)"}, {@code "FLOAT64"}, {@code "INT64"},
+	 * {@code "VEC<I64>"}, {@code "VEC<DECIMAL(10, 2)>"}, or
+	 * {@code "(vec (decimal 10 2))"} into its canonical ImpScheme v0.11 type form.
 	 */
 	public static String normalizeParamType(String rawType) {
 		Objects.requireNonNull(rawType, "rawType must not be null");
 		String t = rawType.trim();
+		Matcher mVecAngle = VEC_ANGLE_TYPE_SPEC.matcher(t);
+		if (mVecAngle.matches()) {
+			return "(vec " + normalizeScalarParamType(mVecAngle.group(1), rawType) + ")";
+		}
+		Matcher mScmVec = SCM_VEC_TYPE_SPEC.matcher(t);
+		if (mScmVec.matches()) {
+			return "(vec " + normalizeScalarParamType(mScmVec.group(1), rawType) + ")";
+		}
+		return normalizeScalarParamType(t, rawType);
+	}
+
+	private static String normalizeScalarParamType(String rawScalar, String originalRawType) {
+		String t = rawScalar.trim();
 		Matcher mScm = SCM_DECIMAL_TYPE_SPEC.matcher(t);
 		if (mScm.matches()) {
-			int p = Integer.parseInt(mScm.group(1));
-			int s = Integer.parseInt(mScm.group(2));
-			Decimal64.validatePrecisionScale(p, s);
-			return "(decimal " + p + " " + s + ")";
+			return parseNormalizedDecimalType(mScm.group(1), mScm.group(2), originalRawType);
 		}
 		Matcher m = DECIMAL_TYPE_SPEC.matcher(t);
 		if (m.matches()) {
-			int p = Integer.parseInt(m.group(1));
-			int s = Integer.parseInt(m.group(2));
-			Decimal64.validatePrecisionScale(p, s);
-			return "(decimal " + p + " " + s + ")";
+			return parseNormalizedDecimalType(m.group(1), m.group(2), originalRawType);
 		}
 		return switch (t.toUpperCase()) {
 			case "FLOAT64", "DOUBLE", "F64", "FLOAT32", "F32" -> "f64";
@@ -240,8 +251,23 @@ public final class ExprLowerer {
 			case "UINT64", "U64", "UINT32", "U32" -> "u64";
 			case "BOOL", "BOOLEAN" -> "bool";
 			case "STR", "STRING" -> "str";
-			default -> throw new IllegalArgumentException("PARSE_ERROR: unsupported parameter type '" + rawType + "'");
+			default ->
+				throw new IllegalArgumentException("PARSE_ERROR: unsupported parameter type '" + originalRawType + "'");
 		};
+	}
+
+	private static String parseNormalizedDecimalType(String pStr, String sStr, String originalRawType) {
+		int p;
+		int s;
+		try {
+			p = Integer.parseInt(pStr);
+			s = Integer.parseInt(sStr);
+		} catch (NumberFormatException ex) {
+			throw new IllegalArgumentException("PARSE_ERROR: invalid DECIMAL parameter type '" + originalRawType + "'",
+					ex);
+		}
+		Decimal64.validatePrecisionScale(p, s);
+		return "(decimal " + p + " " + s + ")";
 	}
 
 	/**
@@ -251,6 +277,17 @@ public final class ExprLowerer {
 	public static String validateParamName(String name) {
 		if (name == null || !VALID_PARAM_NAME.matcher(name).matches()) {
 			throw new IllegalArgumentException("PARSE_ERROR: invalid parameter name '" + name + "'");
+		}
+		return name;
+	}
+
+	/**
+	 * Validates that an identifier matches {@code ^[A-Za-z_][A-Za-z0-9_]*$} to
+	 * prevent S-expression injection in frontend lowerers.
+	 */
+	public static String validateIdentifier(String name, String kind) {
+		if (name == null || !VALID_IDENT.matcher(name).matches()) {
+			throw new IllegalArgumentException("PARSE_ERROR: invalid " + kind + " identifier '" + name + "'");
 		}
 		return name;
 	}
@@ -482,7 +519,7 @@ public final class ExprLowerer {
 		return -1;
 	}
 
-	private static String escapeString(String s) {
+	public static String escapeString(String s) {
 		if (s == null || s.isEmpty()) {
 			return "";
 		}
@@ -495,6 +532,7 @@ public final class ExprLowerer {
 				case '\n' -> sb.append("\\n");
 				case '\r' -> sb.append("\\r");
 				case '\t' -> sb.append("\\t");
+				case '\0' -> sb.append("\\0");
 				default -> sb.append(c);
 			}
 		}

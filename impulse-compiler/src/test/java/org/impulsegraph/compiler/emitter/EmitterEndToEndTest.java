@@ -1,46 +1,40 @@
 package org.impulsegraph.compiler.emitter;
 
 import org.impulsegraph.api.ImpulseGraphSnapshot;
-import org.impulsegraph.compiler.ast.*;
-import org.impulsegraph.compiler.registry.QueryCompilerEngine;
-import org.impulsegraph.compiler.registry.QueryObject;
-import org.impulsegraph.compiler.trace.CompilerOptions;
+import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
+import org.impulsegraph.compiler.impscm.ImpScmCompiler;
 import org.impulsegraph.storage.csr.GraphSnapshot;
 import org.impulsegraph.storage.csr.RelationSnapshot;
 import org.impulsegraph.vm.*;
 import org.junit.jupiter.api.Test;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * End-to-end tests for M4.1 + M4.2: {@link ImpulseSnapshotAdapter},
- * {@link ImpulseImpbContainer}, and {@link ImpOpsBytecodeEmitter} via
- * {@link QueryCompilerEngine#compileStage2}.
+ * End-to-end tests for {@link ImpulseSnapshotAdapter},
+ * {@link ImpulseImpbContainer}, and {@link ImpScmCompiler} v0.11 compilation
+ * and execution.
  */
 class EmitterEndToEndTest {
+
+	private static OffHeapSlice allocInts(OffHeapArena arena, int... vals) {
+		OffHeapSlice seg = arena.allocate((long) vals.length * Integer.BYTES, Integer.BYTES);
+		for (int i = 0; i < vals.length; i++) {
+			seg.setIntAtIndexLE(i, vals[i]);
+		}
+		return seg;
+	}
 
 	/**
 	 * Builds a 5-node directed chain 0->1->2->3->4 in a real off-heap
 	 * GraphSnapshot.
 	 */
-	private static GraphSnapshot buildChainSnapshot(Arena arena) {
-		// Offsets: [0, 1, 2, 3, 4, 4] (5 nodes, 4 edges)
-		MemorySegment off = arena.allocate(6L * Integer.BYTES);
-		int[] offsets = {0, 1, 2, 3, 4, 4};
-		for (int i = 0; i < offsets.length; i++)
-			off.setAtIndex(ValueLayout.JAVA_INT, i, offsets[i]);
-
-		MemorySegment tgt = arena.allocate(4L * Integer.BYTES);
-		int[] targets = {1, 2, 3, 4};
-		for (int i = 0; i < targets.length; i++)
-			tgt.setAtIndex(ValueLayout.JAVA_INT, i, targets[i]);
-
+	private static GraphSnapshot buildChainSnapshot(OffHeapArena arena) {
+		OffHeapSlice off = allocInts(arena, 0, 1, 2, 3, 4, 4);
+		OffHeapSlice tgt = allocInts(arena, 1, 2, 3, 4);
 		RelationSnapshot rel = new RelationSnapshot(arena, 5, 4, off, tgt);
 		rel.setCatalogMetadata(0, 0, 0, (byte) 0, 0L, new int[0]);
 		return new GraphSnapshot(arena, Map.of("NEXT", rel));
@@ -48,20 +42,23 @@ class EmitterEndToEndTest {
 
 	@Test
 	void testTwoHopAndFixpointAndReduceEndToEnd() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			ImpulseGraphSnapshot snap = buildChainSnapshot(arena);
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
 			assertEquals(1, view.domainCards.length);
 			assertEquals(5L, view.domainCards[0]);
-
-			QueryCompilerEngine engine = new QueryCompilerEngine();
+			ImpulseInterpreter.SnapshotBinding binding = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
 
 			// 1. 2-hop walk from seed {0} -> {2}
-			ScmProgram twoHop = ScmProgram.of(ScmWalk.forward("NEXT"), ScmWalk.forward("NEXT"), ScmCollect.list());
-			QueryObject qOn = engine.compileStage1("twoHop", "", twoHop, CompilerOptions.DEFAULT);
-			var progOn = engine.compileStage2(qOn, snap, CompilerOptions.DEFAULT);
-			var progOff = engine.compileStage2(qOn, snap,
-					CompilerOptions.builder().withDisabledPassesMask(CompilerOptions.OPT_ALL_DISABLED).build());
+			String twoHop = """
+					(query
+					  (param $seed (frontier "Node"))
+					  (let ([f1 (walk :fwd "NEXT" $seed)]
+					        [f2 (walk :fwd "NEXT" f1)])
+					    (collect :frontier-ids "out" f2)))
+					""";
+			ImpScmCompiler.CompileResult progOn = ImpScmCompiler.compile(twoHop, snap, true);
+			ImpScmCompiler.CompileResult progOff = ImpScmCompiler.compile(twoHop, snap, false);
 
 			// Verify .impb roundtrip
 			ImpulseImpbContainer decoded = ImpulseImpbContainer.decode(progOn.impbBytes());
@@ -69,7 +66,8 @@ class EmitterEndToEndTest {
 
 			ImpulseWorkspace wsOn = new ImpulseWorkspace(16);
 			wsOn.params.put(0, new ImpulseWorkspace.ParamFrontier(0, new long[]{0L}));
-			assertEquals(ImpulseIsaTables.IMPULSE_VM_OK, progOn.executeInterpreted(view, wsOn, 100_000L));
+			assertEquals(ImpulseIsaTables.IMPULSE_VM_OK,
+					ImpulseInterpreter.executeValidated(progOn.codeWords(), binding, wsOn, 100_000L));
 			ImpulseVector outOn = wsOn.outputs.get(0);
 			assertNotNull(outOn);
 			assertEquals(1, outOn.length);
@@ -78,20 +76,25 @@ class EmitterEndToEndTest {
 			// Verify opt-ON == opt-OFF
 			ImpulseWorkspace wsOff = new ImpulseWorkspace(16);
 			wsOff.params.put(0, new ImpulseWorkspace.ParamFrontier(0, new long[]{0L}));
-			assertEquals(ImpulseIsaTables.IMPULSE_VM_OK, progOff.executeInterpreted(view, wsOff, 100_000L));
+			assertEquals(ImpulseIsaTables.IMPULSE_VM_OK,
+					ImpulseInterpreter.executeValidated(progOff.codeWords(), binding, wsOff, 100_000L));
 			ImpulseVector outOff = wsOff.outputs.get(0);
 			assertNotNull(outOff);
 			assertEquals(outOn.length, outOff.length);
 			assertEquals(outOn.i64Data[0], outOff.i64Data[0]);
 
-			// 2. Fixpoint Kleene* from seed {1} -> {1, 2, 3, 4} + COUNT reduction -> scalar
-			// 4
-			ScmProgram fixCount = ScmProgram.of(new ScmFixpoint(ScmProgram.of(ScmWalk.forward("NEXT"))),
-					new ScmReduce(ScmReduce.Op.COUNT), ScmCollect.bitset());
-			var progFix = ImpOpsBytecodeEmitter.emit(fixCount, snap);
+			// 2. Fixpoint Kleene* from seed {1} -> {1, 2, 3, 4} + cardinality -> scalar 4
+			String fixCount = """
+					(query
+					  (param $seed (frontier "Node"))
+					  (let ([reach (walk :fwd "NEXT" $seed :transitive*)])
+					    (collect :scalar "cnt" (cardinality reach))))
+					""";
+			ImpScmCompiler.CompileResult progFix = ImpScmCompiler.compile(fixCount, snap, true);
 			ImpulseWorkspace wsFix = new ImpulseWorkspace(16);
 			wsFix.params.put(0, new ImpulseWorkspace.ParamFrontier(0, new long[]{1L}));
-			assertEquals(ImpulseIsaTables.IMPULSE_VM_OK, progFix.executeInterpreted(view, wsFix, 100_000L));
+			assertEquals(ImpulseIsaTables.IMPULSE_VM_OK,
+					ImpulseInterpreter.executeValidated(progFix.codeWords(), binding, wsFix, 100_000L));
 			ImpulseVector outFix = wsFix.outputs.get(0);
 			assertNotNull(outFix);
 			assertEquals(1, outFix.length);
@@ -101,30 +104,30 @@ class EmitterEndToEndTest {
 
 	@Test
 	void testMultiLaneQuorumEndToEnd() {
-		try (Arena arena = Arena.ofConfined()) {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			// 4-node graph: 0->2, 1->2, 1->3
-			MemorySegment off = arena.allocate(5L * Integer.BYTES);
-			int[] offsets = {0, 1, 3, 3, 3};
-			for (int i = 0; i < offsets.length; i++)
-				off.setAtIndex(ValueLayout.JAVA_INT, i, offsets[i]);
-			MemorySegment tgt = arena.allocate(3L * Integer.BYTES);
-			int[] targets = {2, 2, 3};
-			for (int i = 0; i < targets.length; i++)
-				tgt.setAtIndex(ValueLayout.JAVA_INT, i, targets[i]);
+			OffHeapSlice off = allocInts(arena, 0, 1, 3, 3, 3);
+			OffHeapSlice tgt = allocInts(arena, 2, 2, 3);
 
 			RelationSnapshot rel = new RelationSnapshot(arena, 4, 3, off, tgt);
 			rel.setCatalogMetadata(0, 0, 0, (byte) 0, 0L, new int[0]);
 			ImpulseGraphSnapshot snap = new GraphSnapshot(arena, Map.of("FOLLOWS", rel));
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
+			ImpulseInterpreter.SnapshotBinding binding = new ImpulseInterpreter.SnapshotBinding(new int[]{4}, view);
 
-			ScmProgram quorumProg = ScmProgram.of(new ScmLaneInitSeeds(List.of(0L, 1L), 0),
-					new ScmLaneWalk("FOLLOWS", -1, ScmWalk.Direction.FORWARD_CSR, false),
-					new ScmLaneFilterQuorum(2, false), ScmCollect.list());
-			var compiled = ImpOpsBytecodeEmitter.emit(quorumProg, snap);
-			assertFalse(compiled.container().constPool.isEmpty(), "inline seeds should be stored in .impb const_pool");
+			String quorumQuery = """
+					(query
+					  (let ([f0 (lane-init-seeds "Node" 0 1)]
+					        [f1 (lane-walk :fwd "FOLLOWS" f0)]
+					        [q  (lane-filter-quorum f1 2)])
+					    (collect :frontier-ids "out" q)))
+					""";
+			ImpScmCompiler.CompileResult compiled = ImpScmCompiler.compile(quorumQuery, snap, true);
 
 			ImpulseWorkspace ws = new ImpulseWorkspace(16);
-			assertEquals(ImpulseIsaTables.IMPULSE_VM_OK, compiled.executeInterpreted(view, ws, 100_000L));
+			compiled.container().loadIntoWorkspace(ws);
+			assertEquals(ImpulseIsaTables.IMPULSE_VM_OK,
+					ImpulseInterpreter.executeValidated(compiled.codeWords(), binding, ws, 100_000L));
 			ImpulseVector out = ws.outputs.get(0);
 			assertNotNull(out);
 			assertEquals(1, out.length);

@@ -3,10 +3,10 @@
             [org.impulsegraph.core :as imp])
   (:import [org.impulsegraph.api Decimal64]
            [org.impulsegraph.api.bitset OffHeapBitSet]
+           [org.impulsegraph.api.memory OffHeapArena OffHeapSlice]
            [org.impulsegraph.compiler.cel CelCompiler]
            [org.impulsegraph.storage.csr BinarySnapshotLoader BinarySnapshotLoader$DefaultLoadedSnapshot
             DefaultSnapshotBuilder GraphSnapshot RelationSnapshot]
-           [java.lang.foreign Arena ValueLayout]
            [java.nio ByteBuffer ByteOrder]
            [java.nio.file Files OpenOption Path]))
 
@@ -20,14 +20,12 @@
      follows (User -> User): 0 -> 1 -> 2 -> 3 (homogeneous chaining)
      userToGroup (User -> Group): 0 -> 1, 1 -> 2
      groupToRole (Group -> Role): 1 -> 2, 2 -> 3"
-  [arena]
+  [^OffHeapArena arena]
   (let [alloc-ints (fn [xs]
                      (let [n (count xs)
-                           seg (.allocate ^Arena arena
-                                          (* n (.byteSize ValueLayout/JAVA_INT))
-                                          (.byteAlignment ValueLayout/JAVA_INT))]
+                           ^OffHeapSlice seg (.allocate arena (long (* n 4)) 4)]
                        (dotimes [i n]
-                         (.setAtIndex seg ValueLayout/JAVA_INT (long i) (int (nth xs i))))
+                         (.setIntAtIndexLE seg (long i) (int (nth xs i))))
                        seg))
         ;; follows: 0 -> 1, 1 -> 2, 2 -> 3
         f-row-offsets (alloc-ints [0 1 2 3 3])
@@ -109,14 +107,14 @@
                    (imp/both "follows"))
           ast (imp/to-ast trav)
           scm (imp/to-scm-string trav)]
-      (is (some? ast))
-      (is (string? scm))
+      (is (string? ast))
+      (is (= ast scm))
       (is (= 5 (count (:steps trav))))
-      (is (.contains scm "csr-walk"))
-      (is (.contains scm "userToGroup"))
+      (is (.contains scm "(walk :fwd \"userToGroup\")"))
       (is (.contains scm "node.age > 18"))
+      (is (.contains scm "node.score = 1.0"))
       (is (.contains scm "node.active == true"))
-      (is (.contains scm "follows")))))
+      (is (.contains scm "(walk :both \"follows\")")))))
 
 (deftest test-snapshot-lifecycle-and-error-cleanup
   (testing "open-snapshot fails cleanly on missing file without leaking Arena"
@@ -127,7 +125,7 @@
   (testing "with-snapshot opens and closes without double-closing Arena"
     (let [tmp (Files/createTempFile "clojure-snap-test" ".imps" (make-array java.nio.file.attribute.FileAttribute 0))]
       (try
-        (with-open [write-arena (Arena/ofConfined)]
+        (with-open [write-arena (OffHeapArena/ofConfined)]
           (let [snap (create-synthetic-graph write-arena)]
             (Files/write tmp (DefaultSnapshotBuilder/writeSnapshotBytes snap) (make-array OpenOption 0))))
         (imp/with-snapshot [snap tmp]
@@ -143,12 +141,19 @@
           (is (= 4 (.getMaxNodeCount @snap)))
           (is (map? (imp/metadata snap)))
           (is (pos? (imp/off-heap-bytes snap))))
+        ;; 2-arity open-snapshot with caller-managed OffHeapArena
+        (with-open [explicit-arena (OffHeapArena/ofShared)
+                    snap (imp/open-snapshot tmp explicit-arena)]
+          (is (= 3 (count snap)))
+          (is (= #{1} (-> (imp/traverse snap :User 0)
+                          (imp/out "follows")
+                          imp/to-set))))
         (finally
           (Files/deleteIfExists tmp))))))
 
 (deftest test-bitset-clojure-idioms
   (testing "ImpulseBitSet as Clojure sequence, set, vector and count"
-    (with-open [arena (Arena/ofConfined)]
+    (with-open [arena (OffHeapArena/ofConfined)]
       (let [bs (OffHeapBitSet. arena 100)]
         (.set bs 1)
         (.set bs 42)
@@ -160,7 +165,7 @@
 
 (deftest test-snapshot-wrapper-idioms
   (testing "SnapshotWrapper ILookup, Counted, nil/namespaced keys, and IImpulseSnapshot protocol"
-    (with-open [arena (Arena/ofConfined)]
+    (with-open [arena (OffHeapArena/ofConfined)]
       (let [raw (create-synthetic-graph arena)
             wrapped (imp/->SnapshotWrapper raw)]
         (is (= 3 (count wrapped)))
@@ -180,7 +185,7 @@
 
 (deftest test-synthetic-graph-query-execution
   (testing "Homogeneous follows, heterogeneous userToGroup->groupToRole, reverse walk, both, repeat, Kleisli domain, count-nodes"
-    (with-open [arena (Arena/ofConfined)]
+    (with-open [arena (OffHeapArena/ofConfined)]
       (let [raw (create-synthetic-graph arena)
             wrapped (imp/->SnapshotWrapper raw)]
         ;; 1-hop: 0 -> 1 via follows
@@ -295,7 +300,8 @@
       (is (= min-bal (get-in trav [:params "minBal"])))
       (is (instance? java.math.BigDecimal (get-in trav [:params "feeCap"])))
       (is (= 12.34M (get-in trav [:params "feeCap"])))
-      (is (.contains scm cel-expr))
+      (is (= cel-expr (:filter-expr (first (:steps trav)))))
+      (is (.contains scm "node.balance >= decimal(\\\"90071992547409.93\\\", 18, 2)"))
       (is (.contains compiled-cel "(dec \"90071992547409.93\" 18 2)"))))
 
   (testing "DECIMAL64 snapshot (0x15 non-null and 0x95 nullable) build, NULL/bounds/type validation, & statement roundtrip"
@@ -330,7 +336,7 @@
                             notionals)]
         (aset-byte not-val 0 (unchecked-byte mask)))
       (try
-        (with-open [arena (Arena/ofConfined)]
+        (with-open [arena (OffHeapArena/ofConfined)]
           (let [rel (RelationSnapshot. arena 4 2 (int-array [0 1 2 2 2]) (int-array [1 2]))
                 graph (GraphSnapshot. arena {"transfer" rel})
                 builder (-> (DefaultSnapshotBuilder.)
@@ -347,7 +353,7 @@
                   dom (.getDomain loaded "Account")]
               (is (some? dom))
               (is (.isNullable (.getAttribute dom "notional")))
-              (is (= 0x0D (bit-and 0xFF (.get (.getValiditySegment dom "notional") ValueLayout/JAVA_BYTE 0)))))))
+              (is (= 0x0D (bit-and 0xFF (.getByte (.getValiditySegment dom "notional") 0)))))))
         (imp/with-snapshot [snap tmp]
           (is (= (nth balances 0) (imp/domain-decimal64 snap :Account :balance 0)))
           (is (= (nth balances 3) (imp/domain-decimal64 snap :Account :balance 3 10 2)))
@@ -368,7 +374,12 @@
             (is (= #{1} (set (seq (.executeBitSet stmt))))))
           (is (= #{1} (-> (imp/traverse snap :Account 0)
                           (imp/out "transfer")
-                          imp/to-set))))
+                          imp/to-set)))
+          ;; End-to-end CEL filter execution with @param preserved by with-param
+          (is (= #{2 3} (-> (imp/traverse snap :Account [0 1 2 3])
+                            (imp/filter-nodes "node.tier >= @minTier")
+                            (imp/with-param "@minTier" 3)
+                            imp/to-set))))
         (finally
           (Files/deleteIfExists tmp))))))
 
@@ -384,7 +395,7 @@
         (.putLong not-buf (long (* t 100))))
       (aset-byte not-val 0 (unchecked-byte 0x0D))
       (try
-        (let [bytes (with-open [arena (Arena/ofConfined)]
+        (let [bytes (with-open [arena (OffHeapArena/ofConfined)]
                       (let [rel (RelationSnapshot. arena 4 2 (int-array [0 1 2 2 2]) (int-array [1 2]))
                             graph (GraphSnapshot. arena {"transfer" rel})
                             builder (-> (DefaultSnapshotBuilder.)
@@ -468,10 +479,51 @@
             (is (= {} (imp/relations nil)))
             (is (= [] (imp/secondary-indices nil))))
           ;; Synthetic in-memory GraphSnapshot defaults
-          (with-open [mem-arena (Arena/ofConfined)]
+          (with-open [mem-arena (OffHeapArena/ofConfined)]
             (let [mem-snap (create-synthetic-graph mem-arena)]
               (is (nil? (imp/header mem-snap)))
               (is (= 0 (imp/file-size-bytes mem-snap)))
               (is (= "" (imp/sha256-checksum mem-snap))))))
         (finally
           (Files/deleteIfExists tmp))))))
+
+(deftest test-med21-param-prefix-and-bind-params-map-guard
+  (testing "MED-21: with-param and with-params preserve @ prefix on parameter keys"
+    (let [min-bal (imp/dec64 "123.45" 10 2)
+          trav (-> (imp/traverse nil :Account 0)
+                   (imp/with-param "@minBal" min-bal)
+                   (imp/with-param (keyword "@minVoltage") 0.95)
+                   (imp/with-params {(keyword "@tag") "FRUIT" :$limit 10 :plain 7}))
+          q (imp/to-query trav)
+          q-params (.getParameters q)]
+      (is (= min-bal (get-in trav [:params "@minBal"])))
+      (is (= 0.95 (get-in trav [:params "@minVoltage"])))
+      (is (= "FRUIT" (get-in trav [:params "@tag"])))
+      (is (= 10 (get-in trav [:params "limit"])))
+      (is (= 7 (get-in trav [:params "plain"])))
+      (is (nil? (get-in trav [:params "minBal"])))
+      (is (= min-bal (.get q-params "@minBal")))
+      (is (= 0.95 (.get q-params "@minVoltage")))
+      (is (= "FRUIT" (.get q-params "@tag")))
+      (is (thrown? IllegalArgumentException (imp/with-param trav nil 1)))))
+
+  (testing "MED-21: bind-params rejects map values and invalid collections with IllegalArgumentException"
+    (with-open [arena (OffHeapArena/ofConfined)]
+      (let [snap (imp/->SnapshotWrapper (create-synthetic-graph arena))]
+        (imp/with-statement [stmt snap "FROM User -> follows"]
+          (is (thrown? IllegalArgumentException
+                       (imp/bind-params stmt {:bad {:nested 1}})))
+          (is (thrown? IllegalArgumentException
+                       (imp/bind-params stmt {:empty {}})))
+          (is (thrown? IllegalArgumentException
+                       (imp/bind-params stmt {:mixed [1 :oops]})))
+          (is (thrown? IllegalArgumentException
+                       (imp/bind-params stmt {:nilVal nil})))
+          (is (thrown? IllegalArgumentException
+                       (imp/traverse snap :User {:not :a-seed})))
+          ;; Valid bindings still succeed cleanly
+          (with-open [bs-arena (OffHeapArena/ofConfined)]
+            (let [bs (OffHeapBitSet. bs-arena 4)]
+              (.set bs 0)
+              (imp/bind-params stmt {:id [0] :tags ["alpha" "beta"] :mask bs :limit 5 :score 1.5})
+              (is (= #{1} (set (seq (.executeBitSet stmt))))))))))))

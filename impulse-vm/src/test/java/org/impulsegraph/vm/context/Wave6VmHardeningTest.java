@@ -447,4 +447,22 @@ class Wave6VmHardeningTest {
 		assertEquals(3L, ws.vVectors[0].i64Data[4]);
 		assertFalse(ws.vVectors[0].isValidAt(5));
 	}
+
+	@Test
+	@DisplayName("Wave 7.1A: GraphContextImpl.extractFrontierParamDomainIds resolves per-slot domain IDs across multi-domain queries")
+	void testExtractFrontierParamDomainIds() {
+		long[] code = {
+				// pid=0 -> domain 0 (e.g. User)
+				enc(OP_LOAD_PARAM, 0, SUBOP_LOAD_PARAM_FRONTIER, 0, 0, 0, 0, pack(0, 0)),
+				// pid=1 -> scalar param (must be ignored)
+				enc(OP_LOAD_PARAM, 0, SUBOP_LOAD_PARAM_SCALAR, 0, 0, 0, 0, pack(1, SCALAR_I64)),
+				// extended instruction with payload (must be skipped cleanly)
+				enc(OP_LOAD_CONST, FLAG_EXTENDED, 0, 1, 0, 0, 0, 0),
+				enc(OP_LOAD_PARAM, 0, SUBOP_LOAD_PARAM_FRONTIER, 0, 0, 0, 0, pack(9, 9)),
+				// pid=2 -> domain 3 (e.g. Role)
+				enc(OP_LOAD_PARAM, 0, SUBOP_LOAD_PARAM_FRONTIER, 1, 0, 0, 0, pack(2, 3)),
+				enc(OP_HALT, 0, 0, 0, 0, 0, 0, 0)};
+		Map<Integer, Integer> doms = GraphContextImpl.extractFrontierParamDomainIds(code);
+		assertEquals(Map.of(0, 0, 2, 3), doms);
+	}
 }

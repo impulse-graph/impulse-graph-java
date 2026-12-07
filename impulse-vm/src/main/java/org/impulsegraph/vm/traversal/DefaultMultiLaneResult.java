@@ -1,7 +1,6 @@
 package org.impulsegraph.vm.traversal;
 
 import org.impulsegraph.api.ImpulseGraphSnapshot;
-import org.impulsegraph.api.RelationSnapshot;
 import org.impulsegraph.api.traversal.DomainView;
 import org.impulsegraph.api.traversal.KeyPair;
 import org.impulsegraph.api.traversal.MultiLaneResult;
