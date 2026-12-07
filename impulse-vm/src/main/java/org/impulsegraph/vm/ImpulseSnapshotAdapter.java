@@ -76,11 +76,16 @@ public final class ImpulseSnapshotAdapter {
 					MemorySegment dataSeg = ld.getAttributeSegment(a);
 					MemorySegment validSeg = (a < ld.validitySegments().size()) ? ld.validitySegments().get(a) : null;
 					MemorySegment offSeg = (a < ld.offsetsSegments().size()) ? ld.offsetsSegments().get(a) : null;
-					if (dataSeg != null && !dataSeg.equals(MemorySegment.NULL)) {
-						int baseType = attr.typeCode() & 0x7F;
-						if (nodeCount > 0 && (baseType == 12 || ("emb".equalsIgnoreCase(attr.name()) && baseType == 9
-								&& dataSeg.byteSize() >= nodeCount * 4L
-								&& (dataSeg.byteSize() % (nodeCount * 4L)) == 0))) {
+					int baseType = attr.typeCode() & 0x7F;
+					boolean hasData = dataSeg != null && !dataSeg.equals(MemorySegment.NULL);
+					boolean hasVarOffsets = (baseType == 10 || baseType == 11) && offSeg != null
+							&& !offSeg.equals(MemorySegment.NULL);
+					if (hasData || hasVarOffsets) {
+						MemorySegment effData = hasData ? dataSeg : MemorySegment.NULL;
+						if (hasData && nodeCount > 0
+								&& (baseType == 12 || ("emb".equalsIgnoreCase(attr.name()) && baseType == 9
+										&& dataSeg.byteSize() >= nodeCount * 4L
+										&& (dataSeg.byteSize() % (nodeCount * 4L)) == 0))) {
 							int dim = (int) (dataSeg.byteSize() / (nodeCount * 4L));
 							if (dim > 0) {
 								double[][] rows = new double[(int) nodeCount][dim];
@@ -94,11 +99,11 @@ public final class ImpulseSnapshotAdapter {
 										ImpulseVector.ofEmb(dim, rows));
 							}
 						}
-						validateAttrBounds(attr.typeCode(), (int) nodeCount, dataSeg, offSeg,
+						validateAttrBounds(attr.typeCode(), (int) nodeCount, effData, offSeg,
 								domName + "." + attr.name());
 						offHeapNodeAttrs.put(ImpulseSnapshotView.domAttrKey(did, a),
 								new ImpulseSnapshotView.OffHeapAttrColumn(attr.typeCode(), (int) nodeCount,
-										attr.isNullable(), dataSeg, validSeg, offSeg));
+										attr.isNullable(), effData, validSeg, offSeg));
 					}
 				}
 

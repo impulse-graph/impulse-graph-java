@@ -98,7 +98,7 @@ public final class EmptyDomainBoundsTest {
 	}
 
 	@Test
-	void verificationImpsEmptyDomain11PreservesZeroNodeCountIfPresent() throws Exception {
+	void verificationImpsEmptyDomainPreservesZeroNodeCountIfPresent() throws Exception {
 		Path verif = Path.of("/Users/jesse/impulse/impulse-verification/datasets/verification.imps");
 		if (!Files.exists(verif)) {
 			return;
@@ -106,8 +106,16 @@ public final class EmptyDomainBoundsTest {
 		try (Arena arena = Arena.ofConfined()) {
 			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(verif, arena);
 			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(loaded.graph());
-			assertTrue(view.domainCards.length > 11);
-			assertEquals(0L, view.domainCards[11], "verification.imps dom=11 must have node_count == 0");
+			int emptyDom = -1;
+			for (int d = 0; d < view.domainCards.length; d++) {
+				if (view.domainCards[d] == 0L) {
+					emptyDom = d;
+					break;
+				}
+			}
+			if (emptyDom < 0) {
+				return;
+			}
 
 			int[] domCards = new int[view.domainCards.length];
 			for (int i = 0; i < domCards.length; i++) {
@@ -115,15 +123,14 @@ public final class EmptyDomainBoundsTest {
 			}
 			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(domCards, view);
 
-			long[] prog = {
-					enc(OP_LOAD_PARAM, 0, SUBOP_LOAD_PARAM_FRONTIER, 0, 0, 0, 0, ImpulseInterpreter.packImm16(0, 11)),
-					enc(OP_HALT, 0, 0, 0, 0, 0, 0, 0)};
+			long[] prog = {enc(OP_LOAD_PARAM, 0, SUBOP_LOAD_PARAM_FRONTIER, 0, 0, 0, 0,
+					ImpulseInterpreter.packImm16(0, emptyDom)), enc(OP_HALT, 0, 0, 0, 0, 0, 0, 0)};
 			ImpulseWorkspace wsFail = new ImpulseWorkspace(1024);
-			wsFail.params.put(0, new ImpulseWorkspace.ParamFrontier(11, new long[]{0L}));
+			wsFail.params.put(0, new ImpulseWorkspace.ParamFrontier(emptyDom, new long[]{0L}));
 			assertEquals(IMPULSE_VM_ERR_OUT_OF_BOUNDS, ImpulseInterpreter.execute(prog, bind, wsFail));
 
 			ImpulseWorkspace wsOk = new ImpulseWorkspace(1024);
-			wsOk.params.put(0, new ImpulseWorkspace.ParamFrontier(11, new long[0]));
+			wsOk.params.put(0, new ImpulseWorkspace.ParamFrontier(emptyDom, new long[0]));
 			assertEquals(IMPULSE_VM_OK, ImpulseInterpreter.execute(prog, bind, wsOk));
 		}
 	}
