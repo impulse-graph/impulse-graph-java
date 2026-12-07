@@ -31,7 +31,7 @@ public class ImpulseHealthIndicator {
 			return new HealthReport(Status.DOWN, details);
 		}
 
-		boolean snapshotAlive = graphSnapshot.getRelationCount() >= 0;
+		boolean snapshotAlive = graphSnapshot.isAlive();
 		long activeQueries = graphSnapshot.getActiveQueryCount();
 		long memoryBytes = graphSnapshot.getOffHeapMemorySizeBytes();
 		int relationCount = graphSnapshot.getRelationCount();

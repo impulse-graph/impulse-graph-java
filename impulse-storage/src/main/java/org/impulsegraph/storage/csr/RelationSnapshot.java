@@ -14,7 +14,17 @@ import java.util.Objects;
  */
 public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, AutoCloseable {
 
+	private static final ValueLayout.OfShort SHORT_LE = ValueLayout.JAVA_SHORT_UNALIGNED
+			.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN);
+	private static final ValueLayout.OfInt INT_LE = ValueLayout.JAVA_INT_UNALIGNED
+			.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN);
+	private static final ValueLayout.OfLong LONG_LE = ValueLayout.JAVA_LONG_UNALIGNED
+			.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN);
+	private static final ValueLayout.OfFloat FLOAT_LE = ValueLayout.JAVA_FLOAT_UNALIGNED
+			.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN);
+
 	private final Arena arena;
+	private volatile boolean ownsArena = true;
 	private final int nodeCount;
 	private final int edgeCount;
 	private final MemorySegment rowOffsetsSegment;
@@ -261,14 +271,29 @@ public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, 
 				&& cscColumnTargetsSegment.byteSize() > 0;
 	}
 
+	public void setOwnsArena(boolean ownsArena) {
+		this.ownsArena = ownsArena;
+	}
+
 	public static boolean isSentinelNodeId(int rawId, byte widthBytes) {
-		return (widthBytes == 2) ? (rawId == 0xFFFF) : (rawId < 0);
+		return (widthBytes == 2) ? (rawId == 0xFFFF) : (rawId == -1);
+	}
+
+	public static boolean isSentinelNodeId(long rawId, byte widthBytes) {
+		return switch (widthBytes) {
+			case 2 -> rawId == 0xFFFFL;
+			case 8 -> rawId == -1L;
+			default -> rawId == 0xFFFFFFFFL;
+		};
 	}
 
 	@Override
 	public int getCscNodeCount() {
+		if (targetNodeCount > 0) {
+			return targetNodeCount;
+		}
 		if (isVirtual() && componentRelations.length > 0) {
-			return targetNodeCount > 0 ? targetNodeCount : componentRelations[0].getCscNodeCount();
+			return componentRelations[0].getCscNodeCount();
 		}
 		int cscFromOffsets = org.impulsegraph.api.RelationSnapshot.super.getCscNodeCount();
 		if (cscFromOffsets > 0) {
@@ -453,8 +478,8 @@ public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, 
 		}
 
 		return new org.impulsegraph.api.stats.RelationStatistics(nodeCount, edgeCount, uniqueSources, maxDegree, avgOut,
-				0.0, p50, p90, p99, sparsity, new org.impulsegraph.api.bitset.OffHeapBitSet(arena, 0), multiplicity, 0,
-				avgOut, false, false, false);
+				0.0, p50, p90, p99, sparsity, new org.impulsegraph.api.bitset.OffHeapBitSet(Arena.ofAuto(), 0),
+				multiplicity, 0, avgOut, false, false, false);
 	}
 
 	public org.impulsegraph.api.stats.RelationStatistics getStatistics() {
@@ -507,11 +532,11 @@ public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, 
 
 	public long readEdgeIndex(MemorySegment segment, long nodeId) {
 		if (edgeIndexWidth == 8) {
-			return segment.getAtIndex(ValueLayout.JAVA_LONG_UNALIGNED, nodeId);
+			return segment.getAtIndex(LONG_LE, nodeId);
 		} else if (edgeIndexWidth == 2) {
-			return Short.toUnsignedLong(segment.getAtIndex(ValueLayout.JAVA_SHORT_UNALIGNED, nodeId));
+			return Short.toUnsignedLong(segment.getAtIndex(SHORT_LE, nodeId));
 		} else {
-			return Integer.toUnsignedLong(segment.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, nodeId));
+			return Integer.toUnsignedLong(segment.getAtIndex(INT_LE, nodeId));
 		}
 	}
 
@@ -525,11 +550,15 @@ public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, 
 
 	public static int readNodeId(MemorySegment segment, long index, byte width) {
 		if (width == 2) {
-			return Short.toUnsignedInt(segment.getAtIndex(ValueLayout.JAVA_SHORT_UNALIGNED, index));
+			return Short.toUnsignedInt(segment.getAtIndex(SHORT_LE, index));
 		} else if (width == 8) {
-			return (int) segment.getAtIndex(ValueLayout.JAVA_LONG_UNALIGNED, index);
+			long v = segment.getAtIndex(LONG_LE, index);
+			if (v != -1L && (v < 0L || v > Integer.MAX_VALUE)) {
+				throw new ArithmeticException("64-bit node ID exceeds 32-bit int range: " + Long.toUnsignedString(v));
+			}
+			return (int) v;
 		} else {
-			return segment.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, index);
+			return segment.getAtIndex(INT_LE, index);
 		}
 	}
 
@@ -836,13 +865,8 @@ public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, 
 		return targets;
 	}
 
-	private static final jdk.incubator.vector.VectorSpecies<Integer> INT_SPECIES = jdk.incubator.vector.IntVector.SPECIES_PREFERRED;
-	private static final jdk.incubator.vector.VectorSpecies<Float> FLOAT_SPECIES = jdk.incubator.vector.FloatVector.SPECIES_PREFERRED;
-
 	/**
-	 * SIMD vectorized target node traversal into a destination ImpulseBitSet. Uses
-	 * Java 25 Vector API (AVX-512 / AVX2 / ARM Neon) to load vector tiles of target
-	 * IDs directly off-heap.
+	 * Vectorized/off-heap target node traversal into a destination ImpulseBitSet.
 	 */
 	public void copyTargetsSimd(int nodeId, ImpulseBitSet outBs) {
 		if (nodeId < 0 || nodeId >= nodeCount || outBs == null)
@@ -898,12 +922,39 @@ public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, 
 	 */
 	public void copyTargetsSimdFilteredFloat(int nodeId, MemorySegment attrSegment, float threshold, byte cmpOp,
 			ImpulseBitSet outBs) {
-		if (nodeId < 0 || nodeId >= nodeCount || outBs == null || !hasValidRowOffsetPair(nodeId))
+		if (nodeId < 0 || nodeId >= nodeCount || outBs == null)
 			return;
 		if (attrSegment == null || attrSegment.equals(MemorySegment.NULL)) {
 			copyTargetsSimd(nodeId, outBs);
 			return;
 		}
+		if (isVirtual()) {
+			for (RelationSnapshot child : componentRelations) {
+				if (child != null) {
+					child.copyTargetsSimdFilteredFloat(nodeId, attrSegment, threshold, cmpOp, outBs);
+				}
+			}
+			return;
+		}
+		if (isFlatForward()) {
+			int tgtW = idWidthBytes(nodeIdWidth);
+			if (((long) nodeId + 1L) * tgtW <= columnTargetsSegment.byteSize()) {
+				int t = readNodeId(columnTargetsSegment, nodeId);
+				if (!isSentinelNodeId(t, nodeIdWidth)) {
+					int[] fwdMap = getOrBuildFlatForwardEdgeMap();
+					int e = (nodeId < fwdMap.length) ? fwdMap[nodeId] : -1;
+					if (e >= 0 && ((long) e + 1L) * 4L <= attrSegment.byteSize()) {
+						float val = attrSegment.getAtIndex(FLOAT_LE, e);
+						if (matchesFloatCmp(val, threshold, cmpOp)) {
+							outBs.set(t);
+						}
+					}
+				}
+			}
+			return;
+		}
+		if (!hasValidRowOffsetPair(nodeId))
+			return;
 
 		long start = readEdgeIndex(rowOffsetsSegment, nodeId);
 		long end = readEdgeIndex(rowOffsetsSegment, nodeId + 1L);
@@ -911,47 +962,24 @@ public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, 
 			return;
 		int count = (int) (end - start);
 
-		int i = 0;
-		if (nodeIdWidth == 4
-				&& count >= org.impulsegraph.api.config.OptimizerConfig.SIMD_PREDICATE_EVAL_MIN_DEGREE_THRESHOLD) {
-			int upperBound = FLOAT_SPECIES.loopBound(count);
-			jdk.incubator.vector.VectorOperators.Comparison op = switch (cmpOp) {
-				case CMP_GT -> jdk.incubator.vector.VectorOperators.GT;
-				case CMP_GTE -> jdk.incubator.vector.VectorOperators.GE;
-				case CMP_LT -> jdk.incubator.vector.VectorOperators.LT;
-				case CMP_LTE -> jdk.incubator.vector.VectorOperators.LE;
-				case CMP_EQ -> jdk.incubator.vector.VectorOperators.EQ;
-				case CMP_NEQ -> jdk.incubator.vector.VectorOperators.NE;
-				default -> jdk.incubator.vector.VectorOperators.GE;
-			};
-
-			for (; i < upperBound; i += FLOAT_SPECIES.length()) {
-				var vecAttr = jdk.incubator.vector.FloatVector.fromMemorySegment(FLOAT_SPECIES, attrSegment,
-						(start + i) * ValueLayout.JAVA_FLOAT.byteSize(), java.nio.ByteOrder.LITTLE_ENDIAN);
-				var mask = vecAttr.compare(op, threshold);
-				for (int lane = 0; lane < FLOAT_SPECIES.length(); lane++) {
-					if (mask.laneIsSet(lane)) {
-						outBs.set(columnTargetsSegment.getAtIndex(ValueLayout.JAVA_INT_UNALIGNED, start + i + lane));
-					}
-				}
-			}
-		}
-
-		for (; i < count; i++) {
-			float val = attrSegment.getAtIndex(ValueLayout.JAVA_FLOAT_UNALIGNED, start + i);
-			boolean match = switch (cmpOp) {
-				case CMP_GT -> val > threshold;
-				case CMP_GTE -> val >= threshold;
-				case CMP_LT -> val < threshold;
-				case CMP_LTE -> val <= threshold;
-				case CMP_EQ -> val == threshold;
-				case CMP_NEQ -> val != threshold;
-				default -> val >= threshold;
-			};
-			if (match) {
+		for (int i = 0; i < count; i++) {
+			float val = attrSegment.getAtIndex(FLOAT_LE, start + i);
+			if (matchesFloatCmp(val, threshold, cmpOp)) {
 				outBs.set(readNodeId(columnTargetsSegment, start + i));
 			}
 		}
+	}
+
+	private static boolean matchesFloatCmp(float val, float threshold, byte cmpOp) {
+		return switch (cmpOp) {
+			case CMP_GT -> val > threshold;
+			case CMP_GTE -> val >= threshold;
+			case CMP_LT -> val < threshold;
+			case CMP_LTE -> val <= threshold;
+			case CMP_EQ -> val == threshold;
+			case CMP_NEQ -> val != threshold;
+			default -> val >= threshold;
+		};
 	}
 
 	/**
@@ -1016,6 +1044,15 @@ public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, 
 			int offW = offsetWidthBytes();
 			int tgtW = idWidthBytes(nodeIdWidth);
 			int srcW = idWidthBytes(srcNodeIdWidth);
+			if (edgeCount > 0 && cscEdgeIdsSegment != null && !cscEdgeIdsSegment.equals(MemorySegment.NULL)
+					&& cscEdgeIdsSegment.byteSize() >= (long) edgeCount * offW) {
+				int[] map = new int[edgeCount];
+				for (int k = 0; k < edgeCount; k++) {
+					map[k] = (int) readEdgeIndex(cscEdgeIdsSegment, k);
+				}
+				cscToCsrEdgeMap = map;
+				return map;
+			}
 			if (edgeCount <= 0 || cscRowOffsetsSegment == null || cscRowOffsetsSegment.equals(MemorySegment.NULL)
 					|| cscRowOffsetsSegment.byteSize() == 0 || cscColumnTargetsSegment == null
 					|| cscColumnTargetsSegment.equals(MemorySegment.NULL)) {
@@ -1134,10 +1171,12 @@ public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, 
 		if (isFlatForward()) {
 			int[] fwdMap = getOrBuildFlatForwardEdgeMap();
 			int e = (srcU < fwdMap.length) ? fwdMap[srcU] : -1;
-			if (e < 0 || columnTargetsSegment == null || columnTargetsSegment.equals(MemorySegment.NULL)) {
+			int tgtW = idWidthBytes(nodeIdWidth);
+			if (e < 0 || columnTargetsSegment == null || columnTargetsSegment.equals(MemorySegment.NULL)
+					|| ((long) srcU + 1L) * tgtW > columnTargetsSegment.byteSize()) {
 				return -1;
 			}
-			return (readNodeId(columnTargetsSegment, e) == dstV) ? e : -1;
+			return (readNodeId(columnTargetsSegment, srcU) == dstV) ? e : -1;
 		}
 		int offW = offsetWidthBytes();
 		int tgtW = idWidthBytes(nodeIdWidth);
@@ -1164,6 +1203,9 @@ public class RelationSnapshot implements org.impulsegraph.api.RelationSnapshot, 
 
 	@Override
 	public void close() {
+		if (!ownsArena) {
+			return;
+		}
 		if (arena.scope().isAlive()) {
 			try {
 				arena.close();

@@ -257,9 +257,8 @@ class BuilderSpiAndWriterTest {
 			@Override
 			public Optional<EdgeChunkIterator> getTargetSortedEdges() {
 				// Note: in StreamingSnapshotWriter, when optCsc is present, cscReader reads
-				// tgtId first, then srcId
-				// cscReader = new FfmEdgeStreamReader(cscEdgeIt, tgtIdWidth, srcIdWidth)
-				// So the first segment populated in nextChunk is targetId, second is sourceId
+				// EdgeChunkIterator contract: first segment is srcIds, second is tgtIds
+				// (edges sorted by target ID)
 				return Optional.of(new EdgeChunkIterator() {
 					private int index = 0;
 					@Override
@@ -267,12 +266,12 @@ class BuilderSpiAndWriterTest {
 						return index < reverseEdges.size();
 					}
 					@Override
-					public int nextChunk(MemorySegment tgtIds, MemorySegment srcIds, int limit) {
+					public int nextChunk(MemorySegment srcIds, MemorySegment tgtIds, int limit) {
 						int count = 0;
 						while (index < reverseEdges.size() && count < limit) {
 							SimpleEdgeSource.Edge e = reverseEdges.get(index++);
-							tgtIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, count, (int) e.tgt());
 							srcIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, count, (int) e.src());
+							tgtIds.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED, count, (int) e.tgt());
 							count++;
 						}
 						return count;
@@ -362,7 +361,7 @@ class BuilderSpiAndWriterTest {
 	}
 
 	@Test
-	@DisplayName("Cryptographic signing with RSA key pair in SnapshotBuilder")
+	@DisplayName("Cryptographic signing fails fast with UnsupportedOperationException in v0.11")
 	void testCryptographicSigning() throws Exception {
 		KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
 		kpg.initialize(2048);
@@ -372,18 +371,10 @@ class BuilderSpiAndWriterTest {
 		RelationDefinition rel = RelationDefinition.builder("Entity", "Entity")
 				.dataSource(new SimpleEdgeSource(List.of(new SimpleEdgeSource.Edge(0, 1)))).build();
 
-		byte[] signedBytes = SnapshotBuilder.create().withSignature(keyPair.getPrivate(), Collections.emptyList())
+		assertThatThrownBy(() -> SnapshotBuilder.create().withSignature(keyPair.getPrivate(), Collections.emptyList())
 				.addDomain("Entity", domain).addRelation("LINK", rel).addFooterMetadata("signed_by", "ImpulseSecOps")
-				.toByteArray();
-
-		assertThat(signedBytes).isNotNull();
-		assertThat(signedBytes.length).isGreaterThan(4096);
-
-		try (Arena arena = Arena.ofConfined()) {
-			BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(signedBytes, arena);
-			assertThat(loaded).isNotNull();
-			assertThat(loaded.getMetadata("signed_by")).isEqualTo("ImpulseSecOps");
-		}
+				.toByteArray()).isInstanceOf(UnsupportedOperationException.class)
+				.hasMessageContaining("cryptographic signing");
 	}
 
 	@Test

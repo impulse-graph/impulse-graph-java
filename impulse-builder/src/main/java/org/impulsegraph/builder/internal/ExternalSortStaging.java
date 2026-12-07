@@ -54,76 +54,98 @@ public final class ExternalSortStaging {
 		Path rowOffPath = Files.createTempFile(stagingDir, outputPrefix.getFileName().toString() + "_csr_row_", ".bin");
 		Path colIdxPath = Files.createTempFile(stagingDir, outputPrefix.getFileName().toString() + "_csr_col_", ".bin");
 
-		int[] rowOffsets = new int[srcNodeCount + 1];
+		try {
+			long[] rowOffsets = new long[srcNodeCount + 1];
+			long prevSrc = -1L;
 
-		try (FileChannel colChannel = FileChannel.open(colIdxPath, StandardOpenOption.WRITE)) {
-			ByteBuffer colBuf = ByteBuffer.allocateDirect(256 * 1024).order(ByteOrder.LITTLE_ENDIAN);
-			long edgesRead = 0;
+			try (FileChannel colChannel = FileChannel.open(colIdxPath, StandardOpenOption.WRITE)) {
+				ByteBuffer colBuf = ByteBuffer.allocateDirect(256 * 1024).order(ByteOrder.LITTLE_ENDIAN);
+				long edgesRead = 0;
 
-			while (reader.hasNext()) {
-				int count = reader.readNextChunk();
-				reader.accumulateRowOffsets(rowOffsets, count, srcNodeCount);
-
-				ByteBuffer tgtBuf = reader.currentTgtBuffer(count, tgtIdWidth);
-				if (tgtBuf != null) {
-					while (tgtBuf.hasRemaining()) {
-						colChannel.write(tgtBuf);
-					}
-				} else {
+				while (reader.hasNext()) {
+					int count = reader.readNextChunk();
 					for (int i = 0; i < count; i++) {
-						long v = reader.currentTgt(i);
-						if (!colBuf.hasRemaining()) {
-							colBuf.flip();
-							writeFully(colChannel, colBuf);
-							colBuf.clear();
+						long u = reader.currentSrc(i);
+						if (u < 0 || u >= srcNodeCount) {
+							throw new IllegalArgumentException(
+									"Edge source ID out of domain bounds [0, " + srcNodeCount + "): " + u);
 						}
-						if (tgtIdWidth == 2) {
-							colBuf.putShort((short) v);
-						} else if (tgtIdWidth == 8) {
-							colBuf.putLong(v);
-						} else {
-							colBuf.putInt((int) v);
+						if (u < prevSrc) {
+							throw new IllegalArgumentException(
+									"Edges must be sorted by source ID (saw " + u + " after " + prevSrc + ")");
 						}
+						prevSrc = u;
+						rowOffsets[(int) u + 1]++;
+					}
+
+					ByteBuffer tgtBuf = reader.currentTgtBuffer(count, tgtIdWidth);
+					if (tgtBuf != null) {
+						writeFully(colChannel, tgtBuf);
+					} else {
+						for (int i = 0; i < count; i++) {
+							long v = reader.currentTgt(i);
+							if (colBuf.remaining() < tgtIdWidth) {
+								colBuf.flip();
+								writeFully(colChannel, colBuf);
+								colBuf.clear();
+							}
+							if (tgtIdWidth == 2) {
+								colBuf.putShort((short) v);
+							} else if (tgtIdWidth == 8) {
+								colBuf.putLong(v);
+							} else {
+								colBuf.putInt((int) v);
+							}
+						}
+					}
+					edgesRead += count;
+				}
+
+				if (edgesRead != edgeCount) {
+					throw new IllegalArgumentException(
+							"Edge stream count mismatch: declared=" + edgeCount + ", actual=" + edgesRead);
+				}
+
+				if (colBuf.position() > 0) {
+					colBuf.flip();
+					writeFully(colChannel, colBuf);
+				}
+			}
+
+			// Prefix sum for CSR row offsets
+			for (int i = 0; i < srcNodeCount; i++) {
+				rowOffsets[i + 1] += rowOffsets[i];
+			}
+
+			long rowOffBytes;
+			try (FileChannel rowChannel = FileChannel.open(rowOffPath, StandardOpenOption.WRITE)) {
+				ByteBuffer rowBuf = ByteBuffer.allocateDirect(256 * 1024).order(ByteOrder.LITTLE_ENDIAN);
+				for (long offset : rowOffsets) {
+					if (rowBuf.remaining() < edgeIndexWidth) {
+						rowBuf.flip();
+						writeFully(rowChannel, rowBuf);
+						rowBuf.clear();
+					}
+					if (edgeIndexWidth == 8) {
+						rowBuf.putLong(offset);
+					} else {
+						rowBuf.putInt(Math.toIntExact(offset));
 					}
 				}
-				edgesRead += count;
-			}
-
-			if (colBuf.position() > 0) {
-				colBuf.flip();
-				writeFully(colChannel, colBuf);
-			}
-		}
-
-		// Prefix sum for CSR row offsets
-		for (int i = 0; i < srcNodeCount; i++) {
-			rowOffsets[i + 1] += rowOffsets[i];
-		}
-
-		long rowOffBytes;
-		try (FileChannel rowChannel = FileChannel.open(rowOffPath, StandardOpenOption.WRITE)) {
-			ByteBuffer rowBuf = ByteBuffer.allocateDirect(256 * 1024).order(ByteOrder.LITTLE_ENDIAN);
-			for (int offset : rowOffsets) {
-				if (!rowBuf.hasRemaining()) {
+				if (rowBuf.position() > 0) {
 					rowBuf.flip();
 					writeFully(rowChannel, rowBuf);
-					rowBuf.clear();
 				}
-				if (edgeIndexWidth == 8) {
-					rowBuf.putLong(offset);
-				} else {
-					rowBuf.putInt(offset);
-				}
+				rowOffBytes = (long) (srcNodeCount + 1) * edgeIndexWidth;
 			}
-			if (rowBuf.position() > 0) {
-				rowBuf.flip();
-				writeFully(rowChannel, rowBuf);
-			}
-			rowOffBytes = (long) (srcNodeCount + 1) * edgeIndexWidth;
-		}
 
-		long colIdxBytes = edgeCount * tgtIdWidth;
-		return new TopologyFiles(rowOffPath, colIdxPath, rowOffBytes, colIdxBytes);
+			long colIdxBytes = edgeCount * tgtIdWidth;
+			return new TopologyFiles(rowOffPath, colIdxPath, rowOffBytes, colIdxBytes);
+		} catch (IOException | RuntimeException e) {
+			deleteQuietly(rowOffPath);
+			deleteQuietly(colIdxPath);
+			throw e;
+		}
 	}
 
 	/**
@@ -137,129 +159,147 @@ public final class ExternalSortStaging {
 		Path cscColIdxPath = Files.createTempFile(stagingDir, outputPrefix.getFileName().toString() + "_csc_col_",
 				".bin");
 
-		long[] inDegrees = new long[tgtNodeCount];
-		long[] cscRowOffsets = new long[tgtNodeCount + 1];
+		try {
+			long[] inDegrees = new long[tgtNodeCount];
+			long[] cscRowOffsets = new long[tgtNodeCount + 1];
 
-		// Pass 1: Count in-degrees
-		try (FileChannel colCh = FileChannel.open(csrColIdxPath, StandardOpenOption.READ)) {
-			ByteBuffer buf = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN);
-			while (colCh.read(buf) > 0) {
-				buf.flip();
-				while (buf.hasRemaining()) {
-					long target = (tgtIdWidth == 2)
-							? Short.toUnsignedInt(buf.getShort())
-							: (tgtIdWidth == 8) ? buf.getLong() : Integer.toUnsignedLong(buf.getInt());
-					if (target >= 0 && target < tgtNodeCount) {
-						inDegrees[(int) target]++;
-					}
-				}
-				buf.clear();
-			}
-		}
-
-		// Prefix sum
-		long accum = 0;
-		for (int n = 0; n < tgtNodeCount; n++) {
-			cscRowOffsets[n] = accum;
-			accum += inDegrees[n];
-		}
-		cscRowOffsets[tgtNodeCount] = accum;
-
-		long[] currentOffsets = inDegrees; // reuse array
-		System.arraycopy(cscRowOffsets, 0, currentOffsets, 0, tgtNodeCount);
-
-		// Pass 2: Invert edges
-		// For moderate edge counts, allocate CSC column index array off-heap
-		long colBytesTotal = edgeCount * srcIdWidth;
-		try (Arena arena = Arena.ofConfined()) {
-			MemorySegment cscColSeg = arena.allocate(colBytesTotal, 128);
-
-			// Read CSR row offsets
-			long[] csrRowOff = new long[srcNodeCount + 1];
-			try (FileChannel rowCh = FileChannel.open(csrRowOffPath, StandardOpenOption.READ)) {
-				ByteBuffer rBuf = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN);
-				int idx = 0;
-				while (rowCh.read(rBuf) > 0) {
-					rBuf.flip();
-					while (rBuf.hasRemaining() && idx <= srcNodeCount) {
-						csrRowOff[idx++] = (edgeIndexWidth == 8)
-								? rBuf.getLong()
-								: Integer.toUnsignedLong(rBuf.getInt());
-					}
-					rBuf.clear();
-				}
-			}
-
-			// Stream CSR columns and populate CSC
+			// Pass 1: Count in-degrees (preserving partial unaligned bytes via compact())
 			try (FileChannel colCh = FileChannel.open(csrColIdxPath, StandardOpenOption.READ)) {
-				ByteBuffer cBuf = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN);
-				int currentSource = 0;
-				long edgeCounter = 0;
-
-				while (colCh.read(cBuf) > 0) {
-					cBuf.flip();
-					while (cBuf.hasRemaining()) {
-						while (currentSource < srcNodeCount && edgeCounter >= csrRowOff[currentSource + 1]) {
-							currentSource++;
+				ByteBuffer buf = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN);
+				while (colCh.read(buf) > 0) {
+					buf.flip();
+					while (buf.remaining() >= tgtIdWidth) {
+						long target = (tgtIdWidth == 2)
+								? Short.toUnsignedInt(buf.getShort())
+								: (tgtIdWidth == 8) ? buf.getLong() : Integer.toUnsignedLong(buf.getInt());
+						if (target >= 0 && target < tgtNodeCount) {
+							inDegrees[(int) target]++;
 						}
-
-						long v = (tgtIdWidth == 2)
-								? Short.toUnsignedInt(cBuf.getShort())
-								: (tgtIdWidth == 8) ? cBuf.getLong() : Integer.toUnsignedLong(cBuf.getInt());
-
-						if (v >= 0 && v < tgtNodeCount) {
-							long insertPos = currentOffsets[(int) v]++;
-							if (srcIdWidth == 2) {
-								cscColSeg.setAtIndex(
-										ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), insertPos,
-										(short) currentSource);
-							} else if (srcIdWidth == 8) {
-								cscColSeg.setAtIndex(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN),
-										insertPos, currentSource);
-							} else {
-								cscColSeg.setAtIndex(ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN),
-										insertPos, currentSource);
-							}
-						}
-						edgeCounter++;
 					}
-					cBuf.clear();
+					buf.compact();
 				}
 			}
 
-			// Write CSC col targets to file
-			try (FileChannel outCh = FileChannel.open(cscColIdxPath, StandardOpenOption.WRITE)) {
-				ByteBuffer outBuf = cscColSeg.asByteBuffer();
-				while (outBuf.hasRemaining()) {
-					outCh.write(outBuf);
+			// Prefix sum
+			long accum = 0;
+			for (int n = 0; n < tgtNodeCount; n++) {
+				cscRowOffsets[n] = accum;
+				accum += inDegrees[n];
+			}
+			cscRowOffsets[tgtNodeCount] = accum;
+
+			long[] currentOffsets = inDegrees; // reuse array
+			System.arraycopy(cscRowOffsets, 0, currentOffsets, 0, tgtNodeCount);
+
+			// Pass 2: Invert edges
+			long colBytesTotal = edgeCount * srcIdWidth;
+			try (Arena arena = Arena.ofConfined()) {
+				MemorySegment cscColSeg = arena.allocate(Math.max(1L, colBytesTotal), 128);
+
+				// Read CSR row offsets (preserving partial unaligned bytes via compact())
+				long[] csrRowOff = new long[srcNodeCount + 1];
+				try (FileChannel rowCh = FileChannel.open(csrRowOffPath, StandardOpenOption.READ)) {
+					ByteBuffer rBuf = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN);
+					int idx = 0;
+					while (rowCh.read(rBuf) > 0) {
+						rBuf.flip();
+						while (rBuf.remaining() >= edgeIndexWidth && idx <= srcNodeCount) {
+							csrRowOff[idx++] = (edgeIndexWidth == 8)
+									? rBuf.getLong()
+									: Integer.toUnsignedLong(rBuf.getInt());
+						}
+						rBuf.compact();
+					}
+				}
+
+				// Stream CSR columns and populate CSC
+				try (FileChannel colCh = FileChannel.open(csrColIdxPath, StandardOpenOption.READ)) {
+					ByteBuffer cBuf = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN);
+					int currentSource = 0;
+					long edgeCounter = 0;
+
+					while (colCh.read(cBuf) > 0) {
+						cBuf.flip();
+						while (cBuf.remaining() >= tgtIdWidth) {
+							while (currentSource < srcNodeCount && edgeCounter >= csrRowOff[currentSource + 1]) {
+								currentSource++;
+							}
+
+							long v = (tgtIdWidth == 2)
+									? Short.toUnsignedInt(cBuf.getShort())
+									: (tgtIdWidth == 8) ? cBuf.getLong() : Integer.toUnsignedLong(cBuf.getInt());
+
+							if (v >= 0 && v < tgtNodeCount) {
+								long insertPos = currentOffsets[(int) v]++;
+								if (srcIdWidth == 2) {
+									cscColSeg.setAtIndex(
+											ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN),
+											insertPos, (short) currentSource);
+								} else if (srcIdWidth == 8) {
+									cscColSeg.setAtIndex(
+											ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN),
+											insertPos, currentSource);
+								} else {
+									cscColSeg.setAtIndex(
+											ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN),
+											insertPos, currentSource);
+								}
+							}
+							edgeCounter++;
+						}
+						cBuf.compact();
+					}
+				}
+
+				// Write CSC col targets in <= 256MB slices (avoids 2GB asByteBuffer() limit)
+				try (FileChannel outCh = FileChannel.open(cscColIdxPath, StandardOpenOption.WRITE)) {
+					long written = 0L;
+					final long maxSlice = 256L * 1024L * 1024L;
+					while (written < colBytesTotal) {
+						long chunk = Math.min(maxSlice, colBytesTotal - written);
+						ByteBuffer outBuf = cscColSeg.asSlice(written, chunk).asByteBuffer();
+						writeFully(outCh, outBuf);
+						written += chunk;
+					}
 				}
 			}
-		}
 
-		// Write CSC row offsets to file
-		long rowOffBytes;
-		try (FileChannel outCh = FileChannel.open(cscRowOffPath, StandardOpenOption.WRITE)) {
-			ByteBuffer rBuf = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN);
-			for (long offset : cscRowOffsets) {
-				if (!rBuf.hasRemaining()) {
+			// Write CSC row offsets to file
+			long rowOffBytes;
+			try (FileChannel outCh = FileChannel.open(cscRowOffPath, StandardOpenOption.WRITE)) {
+				ByteBuffer rBuf = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN);
+				for (long offset : cscRowOffsets) {
+					if (rBuf.remaining() < edgeIndexWidth) {
+						rBuf.flip();
+						writeFully(outCh, rBuf);
+						rBuf.clear();
+					}
+					if (edgeIndexWidth == 8) {
+						rBuf.putLong(offset);
+					} else {
+						rBuf.putInt(Math.toIntExact(offset));
+					}
+				}
+				if (rBuf.position() > 0) {
 					rBuf.flip();
 					writeFully(outCh, rBuf);
-					rBuf.clear();
 				}
-				if (edgeIndexWidth == 8) {
-					rBuf.putLong(offset);
-				} else {
-					rBuf.putInt(Math.toIntExact(offset));
-				}
+				rowOffBytes = (long) (tgtNodeCount + 1) * edgeIndexWidth;
 			}
-			if (rBuf.position() > 0) {
-				rBuf.flip();
-				writeFully(outCh, rBuf);
-			}
-			rowOffBytes = (long) (tgtNodeCount + 1) * edgeIndexWidth;
-		}
 
-		return new TopologyFiles(cscRowOffPath, cscColIdxPath, rowOffBytes, colBytesTotal);
+			return new TopologyFiles(cscRowOffPath, cscColIdxPath, rowOffBytes, colBytesTotal);
+		} catch (IOException | RuntimeException e) {
+			deleteQuietly(cscRowOffPath);
+			deleteQuietly(cscColIdxPath);
+			throw e;
+		}
+	}
+
+	private static void deleteQuietly(Path path) {
+		try {
+			Files.deleteIfExists(path);
+		} catch (IOException ignored) {
+		}
 	}
 
 	private static void writeFully(FileChannel ch, ByteBuffer buf) throws IOException {

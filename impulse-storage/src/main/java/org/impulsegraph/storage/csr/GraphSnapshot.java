@@ -143,33 +143,35 @@ public class GraphSnapshot
 				}
 			}
 			RelationSnapshot[] arr = new RelationSnapshot[maxSlot + 1];
-			int i = 0;
+			int nextFallbackSlot = 0;
 			int maxNodes = maxDomNodes;
-			for (RelationSnapshot rel : copy.values()) {
-				if (rel != null) {
-					if (rel.getRelationId() < 0) {
-						rel.setCatalogMetadata(i, rel.getSrcDomainId(), rel.getTgtDomainId(), rel.getEncodingId(),
-								rel.getSectionFeatures(), rel.getComponentIds());
-					}
-					maxNodes = Math.max(maxNodes, rel.getNodeCount());
-					maxNodes = Math.max(maxNodes, rel.getTargetNodeCount());
-				}
-				arr[i++] = rel;
-			}
 			for (Map.Entry<String, RelationSnapshot> entry : copy.entrySet()) {
 				String key = entry.getKey();
 				RelationSnapshot rel = entry.getValue();
-				if (rel != null && rel.getRelationId() >= 0 && rel.getRelationId() < arr.length) {
-					arr[rel.getRelationId()] = rel;
-				} else if (key != null && key.startsWith("rel_")) {
-					int idx = parseNonNegativeSlot(key.substring(4));
-					if (idx >= 0 && idx < arr.length) {
-						arr[idx] = rel;
-					}
+				if (rel == null) {
+					continue;
 				}
+				rel.setOwnsArena(false);
+				int slot = rel.getRelationId();
+				if (slot < 0 && key != null && key.startsWith("rel_")) {
+					slot = parseNonNegativeSlot(key.substring(4));
+				}
+				if (slot < 0) {
+					while (nextFallbackSlot < arr.length && arr[nextFallbackSlot] != null) {
+						nextFallbackSlot++;
+					}
+					slot = nextFallbackSlot++;
+					rel.setCatalogMetadata(slot, rel.getSrcDomainId(), rel.getTgtDomainId(), rel.getEncodingId(),
+							rel.getSectionFeatures(), rel.getComponentIds());
+				}
+				if (slot >= 0 && slot < arr.length) {
+					arr[slot] = rel;
+				}
+				maxNodes = Math.max(maxNodes, rel.getNodeCount());
+				maxNodes = Math.max(maxNodes, rel.getTargetNodeCount());
 			}
 			this.relationsById = arr;
-			this.maxNodeCount = maxNodes > 0 ? maxNodes : 1024 * 1024;
+			this.maxNodeCount = maxNodes;
 		}
 		if (metadata != null) {
 			this.metadata.putAll(metadata);
@@ -657,38 +659,54 @@ public class GraphSnapshot
 			0L);
 	private final java.util.concurrent.atomic.AtomicBoolean retiring = new java.util.concurrent.atomic.AtomicBoolean(
 			false);
+	private final java.util.concurrent.atomic.AtomicBoolean arenaClosed = new java.util.concurrent.atomic.AtomicBoolean(
+			false);
+
+	public boolean isAlive() {
+		return !retiring.get() && !arenaClosed.get() && (arena == null || arena.scope().isAlive());
+	}
 
 	public void enterQuery() {
-		if (retiring.get()) {
+		if (retiring.get() || arenaClosed.get()) {
 			throw new IllegalStateException("Snapshot is draining or closed");
 		}
 		activeQueryCount.incrementAndGet();
-		if (retiring.get()) {
-			activeQueryCount.decrementAndGet();
+		if (retiring.get() || arenaClosed.get()) {
+			long rem = activeQueryCount.decrementAndGet();
+			if (rem == 0L && retiring.get()) {
+				closeArenaOnce();
+			}
 			throw new IllegalStateException("Snapshot is draining or closed");
 		}
 	}
 
 	public void exitQuery() {
-		activeQueryCount.updateAndGet(v -> v > 0L ? v - 1L : 0L);
+		long prev = activeQueryCount.getAndUpdate(v -> v > 0L ? v - 1L : -1L);
+		if (prev <= 0L) {
+			activeQueryCount.compareAndSet(-1L, 0L);
+			throw new IllegalStateException("exitQuery() called without a matching enterQuery()");
+		}
+		if (prev == 1L && retiring.get()) {
+			closeArenaOnce();
+		}
 	}
 
 	@Override
 	public long getActiveQueryCount() {
-		return activeQueryCount.get();
+		return Math.max(0L, activeQueryCount.get());
 	}
 
 	@Override
 	public boolean isDrained() {
-		return activeQueryCount.get() == 0L;
+		return activeQueryCount.get() <= 0L;
 	}
 
 	@Override
 	public boolean awaitDrained(long timeout, java.util.concurrent.TimeUnit unit) throws InterruptedException {
 		long deadlineNanos = System.nanoTime() + unit.toNanos(timeout);
 		while (activeQueryCount.get() > 0L) {
-			if (System.nanoTime() >= deadlineNanos) {
-				return activeQueryCount.get() == 0L;
+			if (System.nanoTime() - deadlineNanos >= 0L) {
+				return activeQueryCount.get() <= 0L;
 			}
 			Thread.onSpinWait();
 			Thread.sleep(1);
@@ -702,16 +720,25 @@ public class GraphSnapshot
 		if (!awaitDrained(timeout, unit)) {
 			throw new IllegalStateException("Timed out waiting for in-flight queries to drain before closing snapshot");
 		}
-		close();
+		closeArenaOnce();
 	}
 
 	@Override
 	public void close() {
-		if (arena != null && arena.scope().isAlive()) {
-			try {
-				arena.close();
-			} catch (UnsupportedOperationException ignored) {
-				// Auto or global arenas are managed by the GC/runtime
+		retiring.set(true);
+		if (activeQueryCount.get() == 0L) {
+			closeArenaOnce();
+		}
+	}
+
+	private void closeArenaOnce() {
+		if (arena != null && arenaClosed.compareAndSet(false, true)) {
+			if (arena.scope().isAlive()) {
+				try {
+					arena.close();
+				} catch (UnsupportedOperationException ignored) {
+					// Auto or global arenas are managed by the GC/runtime
+				}
 			}
 		}
 	}
