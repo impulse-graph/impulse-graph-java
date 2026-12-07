@@ -14,6 +14,7 @@
            [java.math BigDecimal BigInteger]
            [java.nio.file Path]
            [java.util Collection Map]
+           [java.util.concurrent TimeUnit]
            [java.util.function Function]))
 
 ;; ----------------------------------------------------------------------------
@@ -29,7 +30,7 @@
   (node-count [this domain-name] "Returns node count for domain.")
   (metadata [this] "Returns snapshot metadata as a persistent map.")
   (off-heap-bytes [this] "Returns off-heap memory usage in bytes.")
-  (drain-and-close [this] "Drains in-flight queries and closes the snapshot."))
+  (drain-and-close [this] [this timeout-ms] "Drains in-flight queries and closes the snapshot."))
 
 (defn- ^String key->str
   [k]
@@ -56,8 +57,11 @@
     (into {} (.getMetadataMap this)))
   (off-heap-bytes [this]
     (.getOffHeapMemorySizeBytes this))
-  (drain-and-close [this]
-    (.drainAndClose this)))
+  (drain-and-close
+    ([this]
+     (.drainAndClose this 30000 TimeUnit/MILLISECONDS))
+    ([this timeout-ms]
+     (.drainAndClose this (long timeout-ms) TimeUnit/MILLISECONDS))))
 
 (deftype SnapshotWrapper [^ImpulseGraphSnapshot raw-snapshot]
   clojure.lang.Counted
@@ -99,7 +103,9 @@
   (off-heap-bytes [_]
     (.getOffHeapMemorySizeBytes raw-snapshot))
   (drain-and-close [_]
-    (.drainAndClose raw-snapshot)))
+    (.drainAndClose raw-snapshot 30000 TimeUnit/MILLISECONDS))
+  (drain-and-close [_ timeout-ms]
+    (.drainAndClose raw-snapshot (long timeout-ms) TimeUnit/MILLISECONDS)))
 
 ;; ----------------------------------------------------------------------------
 ;; Snapshot Lifecycle
@@ -378,7 +384,7 @@
 (defn count-nodes
   "Returns the cardinality of matching candidate nodes."
   ^long [traversal]
-  (.cardinality (to-bitset traversal)))
+  (long (execute-query traversal (.collect (build-query-builder traversal) ReturnType/COUNT))))
 
 (defn reduce-sum
   "Executes the traversal and returns the sum reduction of projected values."
@@ -437,12 +443,14 @@
       (let [pname (key->str k)]
         (cond
           (instance? Decimal64 v) (.bindDecimal64 s pname ^Decimal64 v)
-          (or (instance? Long v) (instance? Integer v)) (.bindLong s pname (long v))
+          (instance? ImpulseBitSet v) (.bindBitset s pname ^ImpulseBitSet v)
+          (or (instance? Long v) (instance? Integer v) (instance? Short v) (instance? Byte v)) (.bindLong s pname (long v))
           (or (instance? Double v) (instance? Float v)) (.bindDouble s pname (double v))
-          (instance? Boolean v) (.bindBoolean s pname (boolean v))
           (string? v) (.bindString s pname ^String v)
+          (and (coll? v) (seq v) (every? string? v)) (.bindStrings s pname ^Collection (vec v))
           (coll? v) (.bindNodes s pname ^Collection (mapv long v))
-          :else (.bind s pname v))))
+          :else (throw (IllegalArgumentException.
+                         (str "Unsupported ImpulseStatement parameter type for '" pname "': " (type v)))))))
     stmt
     param-map))
 

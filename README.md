@@ -10,8 +10,8 @@ It acts as the **"Apache Arrow for Graph Analytics"** on the JVM, pairing an imm
 
 ## 🚀 Key Architectural Properties
 
-- **Zero Garbage Collection (GC) Overhead**: Memory-maps `.imps` v0.10.0 binary snapshot files off-heap via `java.lang.foreign.MemorySegment`.
-- **Dual Runtime Target (JDK 21 LTS & JDK 22+)**: Multi-Release bytecode architecture supporting enterprise **Java 21 LTS** (FFM Preview 3) and modern **Java 22+ / Java 25 LTS / Java 26+** (standard finalized FFM in `java.base` with zero preview flags).
+- **Zero Garbage Collection (GC) Overhead**: Memory-maps `.imps` v0.11.0 binary snapshot files off-heap via `java.lang.foreign.MemorySegment`.
+- **Dual Runtime Target (JDK 21 LTS & JDK 22+ MRJAR)**: Multi-Release JAR (`Multi-Release: true`) bytecode architecture supporting enterprise **Java 21 LTS** (FFM Preview 3 with `--enable-preview`) and modern **Java 22+ / Java 25 LTS / Java 26+** (standard finalized FFM in `java.base` with zero preview flags).
 - **Zero External Runtime Dependencies**: All core modules maintain **strictly 0 third-party runtime dependencies** (`java.base`, `jdk.incubator.vector`, FFM).
 - **SIMD Vector API Acceleration**: Vectorizes graph traversal steps across unrolled AVX-512 and ARM Neon registers using `jdk.incubator.vector`.
 - **MethodHandle JIT Compilation**: Generates native `MethodHandle` combinator trees from frontend ASTs for dynamic queries.
@@ -32,8 +32,8 @@ It acts as the **"Apache Arrow for Graph Analytics"** on the JVM, pairing an imm
 | **`impulse-compiler`** | ImpScheme v0.11 SSA IR, CEL optimizer, openCypher / ImpK / ImpLog compilers, `ImpulseQueryCompiler` SPI provider, `.impb` v11 bytecode emitter. | **0** |
 | **`impulse-builder`** | Streaming snapshot builder (`SnapshotBuilder`), single-pass S3/disk serialization, topology sorting, and chunk iterators. | **0** |
 | **`impulse-kotlin`** | Idiomatic Kotlin 2.1 DSL (`ImpulseContexts.withContext`, `impCypher`/`impK`/`impLog`/`impScheme`, `withSession`, `QueryParamsDsl`, Coroutines `Async` helpers). Depends only on `impulse-api`. | Kotlin stdlib + coroutines |
-| **`impulse-scala`** | Scala 3 type-safe query DSL, receiver-less `using` forwarders (`ImpulseDsl`), `RelationName` / `DomainName` opaques, and `Future` async helpers. | Scala 3 library |
-| **`impulse-clojure`** | Clojure / Scheme Lisp functional traversal wrappers (`org.impulsegraph.core`) and `with-arena` / `with-snapshot` macros. | Clojure |
+| **`impulse-scala`** | Scala 3 type-safe query DSL, receiver-less `using` forwarders (`ImpulseDsl`), `RelationName` / `NodeId` opaques, and `Future` async helpers. | Scala 3 library |
+| **`impulse-clojure`** | Clojure / Scheme Lisp functional traversal wrappers (`org.impulsegraph.core`) and `with-snapshot` / `with-statement` macros. | Clojure |
 | **`samples`** | Executable Java sample applications and walkthroughs (excluded from publish/release). | **0** (Internal) |
 
 ---
@@ -47,29 +47,29 @@ It acts as the **"Apache Arrow for Graph Analytics"** on the JVM, pairing an imm
     <dependency>
         <groupId>org.impulsegraph</groupId>
         <artifactId>impulse-api</artifactId>
-        <version>0.10.0-SNAPSHOT</version>
+        <version>0.11.0</version>
     </dependency>
     <dependency>
         <groupId>org.impulsegraph</groupId>
         <artifactId>impulse-storage</artifactId>
-        <version>0.10.0-SNAPSHOT</version>
+        <version>0.11.0</version>
     </dependency>
     <dependency>
         <groupId>org.impulsegraph</groupId>
         <artifactId>impulse-vm</artifactId>
-        <version>0.10.0-SNAPSHOT</version>
+        <version>0.11.0</version>
     </dependency>
     <!-- Optional: Add impulse-compiler for openCypher parsing and multi-stage optimizations -->
     <dependency>
         <groupId>org.impulsegraph</groupId>
         <artifactId>impulse-compiler</artifactId>
-        <version>0.10.0-SNAPSHOT</version>
+        <version>0.11.0</version>
     </dependency>
     <!-- Optional: Add impulse-builder for streaming snapshot generation -->
     <dependency>
         <groupId>org.impulsegraph</groupId>
         <artifactId>impulse-builder</artifactId>
-        <version>0.10.0-SNAPSHOT</version>
+        <version>0.11.0</version>
     </dependency>
 </dependencies>
 ```
@@ -144,7 +144,7 @@ import java.nio.file.Path;
 try (GraphContext ctx = GraphContext.open(Path.of("datasets/social.imps"))) {
     // 1. openCypher (auto-cached in proc cache on first run)
     QueryResult reached = ctx.impCypher(
-        "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b",
+        "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = $seed RETURN b",
         QueryParams.builder().bindNode("seed", 0L).build()
     );
     System.out.println("Reached nodes: " + reached.count());
@@ -159,11 +159,11 @@ try (GraphContext ctx = GraphContext.open(Path.of("datasets/social.imps"))) {
     // 3. Epoch-pinned multi-step frontier workflow (safe across concurrent blue/green swaps)
     try (GraphSession session = ctx.openSession()) {
         var hop1 = session.impCypher(
-            "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b",
+            "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = $seed RETURN b",
             QueryParams.builder().bindNode("seed", 0L).build()
         ).toFrontier();
         var hop2 = session.impCypher(
-            "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b",
+            "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = $seed RETURN b",
             QueryParams.builder().bindFrontier("seed", hop1).build()
         );
     }

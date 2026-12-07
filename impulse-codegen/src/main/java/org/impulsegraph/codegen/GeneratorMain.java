@@ -50,12 +50,14 @@ public class GeneratorMain {
 			throw new IllegalArgumentException("Schema file not found: " + yamlPath);
 		}
 
-		ManifestModel model;
 		if (schemaFile.length() == 0) {
-			model = new ManifestModel();
-		} else {
-			ObjectMapper mapper = new ObjectMapper(new YAMLFactory());
-			model = mapper.readValue(schemaFile, ManifestModel.class);
+			throw new IllegalArgumentException("Schema file is empty: " + yamlPath);
+		}
+
+		ObjectMapper mapper = new ObjectMapper(new YAMLFactory());
+		ManifestModel model = mapper.readValue(schemaFile, ManifestModel.class);
+		if (model == null) {
+			throw new IllegalArgumentException("Schema file is empty: " + yamlPath);
 		}
 
 		String packageName = (packageNameOverride != null && !packageNameOverride.isBlank())
@@ -64,27 +66,31 @@ public class GeneratorMain {
 						? model.packageName
 						: "org.impulsegraph.generated");
 
-		String graphName = (model.graphName != null) ? model.graphName : "ImpulseGraph";
+		String graphName = (model.graphName != null && !model.graphName.isBlank()) ? model.graphName : "ImpulseGraph";
+
+		Map<String, Map<String, String>> entityMap = new LinkedHashMap<>();
+		collectDomains(model.domains, entityMap);
+		collectDomains(model.nodes, entityMap);
+
+		if (entityMap.isEmpty()) {
+			throw new IllegalArgumentException(
+					"Schema must define at least one domain under 'domains' or 'nodes': " + yamlPath);
+		}
 
 		List<GraphSchema.EntityDef> entities = new ArrayList<>();
-		if (model.domains != null) {
-			for (Map.Entry<String, ManifestModel.DomainDef> entry : model.domains.entrySet()) {
-				entities.add(new GraphSchema.EntityDef(entry.getKey(), entry.getValue().attributes));
-			}
+		for (Map.Entry<String, Map<String, String>> entry : entityMap.entrySet()) {
+			entities.add(new GraphSchema.EntityDef(entry.getKey(), entry.getValue()));
 		}
 
 		List<GraphSchema.RelationDef> relations = new ArrayList<>();
 		if (model.relations != null) {
 			for (Map.Entry<String, ManifestModel.RelationDef> entry : model.relations.entrySet()) {
 				ManifestModel.RelationDef rel = entry.getValue();
+				if (rel == null) {
+					continue;
+				}
 				relations.add(new GraphSchema.RelationDef(entry.getKey(), rel.source, rel.target));
 			}
-		}
-
-		if (entities.isEmpty()) {
-			entities.add(new GraphSchema.EntityDef("User", Map.of("fuelSurcharge", "DOUBLE")));
-			entities.add(new GraphSchema.EntityDef("Group", Map.of()));
-			relations.add(new GraphSchema.RelationDef("userToGroup", "User", "Group"));
 		}
 
 		GraphSchema schema = new GraphSchema(entities, relations);
@@ -107,5 +113,22 @@ public class GeneratorMain {
 				+ " */\n" + "public class " + graphName + "Snapshot {\n" + "    public String getName() { return \""
 				+ graphName + "\"; }\n" + "}\n";
 		Files.writeString(snapshotFile, snapshotCode);
+	}
+
+	private static void collectDomains(Map<String, ManifestModel.DomainDef> source,
+			Map<String, Map<String, String>> target) {
+		if (source == null) {
+			return;
+		}
+		for (Map.Entry<String, ManifestModel.DomainDef> entry : source.entrySet()) {
+			if (entry.getKey() == null || entry.getKey().isBlank()) {
+				continue;
+			}
+			ManifestModel.DomainDef def = entry.getValue();
+			Map<String, String> attrs = (def != null && def.attributes != null)
+					? new LinkedHashMap<>(def.attributes)
+					: Map.of();
+			target.putIfAbsent(entry.getKey(), attrs);
+		}
 	}
 }

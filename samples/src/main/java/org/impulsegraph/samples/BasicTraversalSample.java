@@ -15,7 +15,7 @@ import java.nio.file.Path;
 public class BasicTraversalSample {
 
 	public static void main(String[] args) throws Exception {
-		Path snapshotFile = Path.of("datasets/hetionet.imps");
+		Path snapshotFile = Path.of("datasets/social.imps");
 
 		// 1. Memory-map snapshot off-heap with an Arena lifecycle
 		try (Arena arena = Arena.ofShared()) {
