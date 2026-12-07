@@ -20,6 +20,16 @@ import java.util.Map;
  */
 public final class ImpulseSnapshotView {
 
+	private static final ValueLayout.OfShort SHORT_LE = ValueLayout.JAVA_SHORT_UNALIGNED
+			.withOrder(ByteOrder.LITTLE_ENDIAN);
+	private static final ValueLayout.OfInt INT_LE = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+	private static final ValueLayout.OfLong LONG_LE = ValueLayout.JAVA_LONG_UNALIGNED
+			.withOrder(ByteOrder.LITTLE_ENDIAN);
+	private static final ValueLayout.OfFloat FLOAT_LE = ValueLayout.JAVA_FLOAT_UNALIGNED
+			.withOrder(ByteOrder.LITTLE_ENDIAN);
+	private static final ValueLayout.OfDouble DOUBLE_LE = ValueLayout.JAVA_DOUBLE_UNALIGNED
+			.withOrder(ByteOrder.LITTLE_ENDIAN);
+
 	/**
 	 * Immutable off-heap attribute column descriptor (zero full-column heap
 	 * copies).
@@ -37,10 +47,10 @@ public final class ImpulseSnapshotView {
 			}
 			int base = typeCode & 0x7F;
 			if (base == 6) {
-				return !Float.isNaN(dataSeg.get(ValueLayout.JAVA_FLOAT_UNALIGNED, (long) idx << 2));
+				return !Float.isNaN(dataSeg.get(FLOAT_LE, (long) idx << 2));
 			}
 			if (base == 7 || base == 10) {
-				return !Double.isNaN(dataSeg.get(ValueLayout.JAVA_DOUBLE_UNALIGNED, (long) idx << 3));
+				return !Double.isNaN(dataSeg.get(DOUBLE_LE, (long) idx << 3));
 			}
 			return true;
 		}
@@ -49,9 +59,9 @@ public final class ImpulseSnapshotView {
 			int base = typeCode & 0x7F;
 			return switch (base) {
 				case 1 -> dataSeg.get(ValueLayout.JAVA_BYTE, idx);
-				case 2 -> dataSeg.get(ValueLayout.JAVA_SHORT_UNALIGNED, (long) idx << 1);
-				case 3 -> dataSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) idx << 2);
-				case 4, 8, 9, 21 -> dataSeg.get(ValueLayout.JAVA_LONG_UNALIGNED, (long) idx << 3);
+				case 2 -> dataSeg.get(SHORT_LE, (long) idx << 1);
+				case 3 -> dataSeg.get(INT_LE, (long) idx << 2);
+				case 4, 8, 9, 21 -> dataSeg.get(LONG_LE, (long) idx << 3);
 				default -> throw new IllegalStateException("Non-integer attribute typeCode: " + base);
 			};
 		}
@@ -59,8 +69,9 @@ public final class ImpulseSnapshotView {
 		public double readF64(int idx) {
 			int base = typeCode & 0x7F;
 			return switch (base) {
-				case 6 -> dataSeg.get(ValueLayout.JAVA_FLOAT_UNALIGNED, (long) idx << 2);
-				case 7, 10 -> dataSeg.get(ValueLayout.JAVA_DOUBLE_UNALIGNED, (long) idx << 3);
+				case 6 -> dataSeg.get(FLOAT_LE, (long) idx << 2);
+				case 7, 10 -> dataSeg.get(DOUBLE_LE, (long) idx << 3);
+				case 8, 9 -> ImpulseMath.u64ToF64(readI64(idx));
 				default -> (double) readI64(idx);
 			};
 		}
@@ -71,13 +82,31 @@ public final class ImpulseSnapshotView {
 			long offBytePos = (long) (idx + 1) << 2;
 			if (offBytePos + 4L > offsetsSeg.byteSize())
 				return null;
-			long start = Integer.toUnsignedLong(offsetsSeg.get(ValueLayout.JAVA_INT_UNALIGNED, (long) idx << 2));
-			long end = Integer.toUnsignedLong(offsetsSeg.get(ValueLayout.JAVA_INT_UNALIGNED, offBytePos));
+			long start = Integer.toUnsignedLong(offsetsSeg.get(INT_LE, (long) idx << 2));
+			long end = Integer.toUnsignedLong(offsetsSeg.get(INT_LE, offBytePos));
 			if (end < start || end > dataSeg.byteSize()) {
 				throw new IllegalStateException("Out-of-bounds UTF-8 string offset [" + start + ", " + end + ")");
 			}
 			byte[] tmp = dataSeg.asSlice(start, end - start).toArray(ValueLayout.JAVA_BYTE);
 			return new String(tmp, StandardCharsets.UTF_8);
+		}
+
+		public int embDim() {
+			if (count <= 0 || dataSeg == null || dataSeg.equals(MemorySegment.NULL))
+				return 0;
+			int base = typeCode & 0x7F;
+			if (base == 12 || (base == 9 && dataSeg.byteSize() >= (long) count * 4L
+					&& (dataSeg.byteSize() % ((long) count * 4L)) == 0L)) {
+				return (int) (dataSeg.byteSize() / ((long) count * 4L));
+			}
+			return 0;
+		}
+
+		public void readEmbRow(int idx, int dim, double[] dst) {
+			long baseOff = (long) idx * dim * 4L;
+			for (int d = 0; d < dim; d++) {
+				dst[d] = dataSeg.get(FLOAT_LE, baseOff + ((long) d << 2));
+			}
 		}
 
 		public int elemTag() {
@@ -90,6 +119,8 @@ public final class ImpulseSnapshotView {
 				return ImpulseVector.TAG_U64;
 			if (base == 11)
 				return ImpulseVector.TAG_STR;
+			if (base == 12)
+				return ImpulseVector.TAG_EMB;
 			return ImpulseVector.TAG_I64;
 		}
 	}
@@ -172,6 +203,16 @@ public final class ImpulseSnapshotView {
 	public interface KeyResolver {
 		int nodeCount();
 		String resolveKey(int denseId);
+		default int resolveDenseId(String key) {
+			if (key == null)
+				return -1;
+			int n = nodeCount();
+			for (int i = 0; i < n; i++) {
+				if (key.equals(resolveKey(i)))
+					return i;
+			}
+			return -1;
+		}
 	}
 
 	public static final class RelView {

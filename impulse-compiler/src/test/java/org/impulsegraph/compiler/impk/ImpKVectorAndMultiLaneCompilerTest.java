@@ -32,7 +32,12 @@ public class ImpKVectorAndMultiLaneCompilerTest {
 		RelationSnapshot rel = new RelationSnapshot(arena, 3, 3, offsets, targets);
 		rel.getAttributeSegments().add(embSeg);
 		rel.setAttributeNames(List.of("emb"));
-		return new GraphSnapshot(arena, Map.of("A", rel), Map.of());
+		org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedAttribute embAttr = new org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedAttribute(
+				"emb", (byte) 12, 2, 0L, 0L, 0L, embs.length * 4L, 0L, 0L);
+		org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain dom = new org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain(
+				0, "Node", (byte) 0, (byte) 4, 3L, 0xFFFF, List.of(embAttr), List.of(embSeg),
+				List.of(MemorySegment.NULL), List.of(MemorySegment.NULL));
+		return new GraphSnapshot(arena, Map.of("A", rel), Map.of(), Map.of(), Map.of("Node", dom));
 	}
 
 	@Test

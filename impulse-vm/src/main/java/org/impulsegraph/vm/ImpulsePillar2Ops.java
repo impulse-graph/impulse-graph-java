@@ -819,7 +819,8 @@ public final class ImpulsePillar2Ops {
 	private static double readNumericAsF64(ImpulseVector v, int idx) {
 		return switch (v.elemTag) {
 			case ImpulseVector.TAG_F64 -> v.f64Data[idx];
-			case ImpulseVector.TAG_I64, ImpulseVector.TAG_U64 -> (double) v.i64Data[idx];
+			case ImpulseVector.TAG_I64 -> (double) v.i64Data[idx];
+			case ImpulseVector.TAG_U64 -> ImpulseMath.u64ToF64(v.i64Data[idx]);
 			default -> 0.0;
 		};
 	}

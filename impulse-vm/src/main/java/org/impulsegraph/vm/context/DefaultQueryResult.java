@@ -63,26 +63,30 @@ final class DefaultQueryResult implements QueryResult {
 				}
 			}
 			return new DefaultQueryResult(epochGeneration, defaultDomainId, schema,
-					new OffHeapBitSet(Arena.ofAuto(), Math.max(64, maxDomainCard)), maxDomainCard);
+					newHeapBackedBitSet(Math.max(64, maxDomainCard)), maxDomainCard);
 		}
+
+		int resolvedDomainId = (finalFReg >= 0 && finalFReg < ws.fRegs.length && ws.isFInitialized(finalFReg))
+				? ws.fRegs[finalFReg].domainId
+				: defaultDomainId;
 
 		if (scalarResult && out.length == 1 && (out.elemTag == ImpulseVector.TAG_F64
 				|| out.elemTag == ImpulseVector.TAG_I64 || out.elemTag == ImpulseVector.TAG_U64)) {
 			if (out.isValidAt(0)) {
 				if (out.elemTag == ImpulseVector.TAG_F64) {
-					return new DefaultQueryResult(epochGeneration, defaultDomainId, schema,
+					return new DefaultQueryResult(epochGeneration, resolvedDomainId, schema,
 							Double.valueOf(out.f64Data[0]), maxDomainCard);
 				}
-				return new DefaultQueryResult(epochGeneration, defaultDomainId, schema, Long.valueOf(out.i64Data[0]),
+				return new DefaultQueryResult(epochGeneration, resolvedDomainId, schema, Long.valueOf(out.i64Data[0]),
 						maxDomainCard);
 			}
-			return new DefaultQueryResult(epochGeneration, defaultDomainId, schema, Long.valueOf(0L), maxDomainCard);
+			return new DefaultQueryResult(epochGeneration, resolvedDomainId, schema, Long.valueOf(0L), maxDomainCard);
 		}
 
 		return switch (out.elemTag) {
 			case ImpulseVector.TAG_BOOL_3VL -> {
 				int n = Math.max(1, out.length);
-				OffHeapBitSet bs = new OffHeapBitSet(Arena.ofAuto(), n);
+				OffHeapBitSet bs = newHeapBackedBitSet(n);
 				int words = (out.length + 63) >>> 6;
 				if (out.boolDataBits != null) {
 					for (int w = 0; w < words; w++) {
@@ -98,37 +102,43 @@ final class DefaultQueryResult implements QueryResult {
 						}
 					}
 				}
-				yield new DefaultQueryResult(epochGeneration, defaultDomainId, schema, bs, maxDomainCard);
+				yield new DefaultQueryResult(epochGeneration, resolvedDomainId, schema, bs, maxDomainCard);
 			}
 			case ImpulseVector.TAG_I64, ImpulseVector.TAG_U64 -> {
 				long[] arr = new long[out.length];
 				if (out.i64Data != null && out.length > 0) {
 					System.arraycopy(out.i64Data, 0, arr, 0, out.length);
 				}
-				yield new DefaultQueryResult(epochGeneration, defaultDomainId, schema, arr, maxDomainCard);
+				yield new DefaultQueryResult(epochGeneration, resolvedDomainId, schema, arr, maxDomainCard);
 			}
 			case ImpulseVector.TAG_F64 -> {
 				double[] arr = new double[out.length];
 				if (out.f64Data != null && out.length > 0) {
 					System.arraycopy(out.f64Data, 0, arr, 0, out.length);
 				}
-				yield new DefaultQueryResult(epochGeneration, defaultDomainId, schema, arr, maxDomainCard);
+				yield new DefaultQueryResult(epochGeneration, resolvedDomainId, schema, arr, maxDomainCard);
 			}
 			case ImpulseVector.TAG_STR -> {
 				String[] arr = new String[out.length];
 				if (out.strData != null && out.length > 0) {
 					System.arraycopy(out.strData, 0, arr, 0, out.length);
 				}
-				yield new DefaultQueryResult(epochGeneration, defaultDomainId, schema, arr, maxDomainCard);
+				yield new DefaultQueryResult(epochGeneration, resolvedDomainId, schema, arr, maxDomainCard);
 			}
-			default -> new DefaultQueryResult(epochGeneration, defaultDomainId, schema,
-					new OffHeapBitSet(Arena.ofAuto(), Math.max(64, maxDomainCard)), maxDomainCard);
+			default -> new DefaultQueryResult(epochGeneration, resolvedDomainId, schema,
+					newHeapBackedBitSet(Math.max(64, maxDomainCard)), maxDomainCard);
 		};
+	}
+
+	private static OffHeapBitSet newHeapBackedBitSet(int bitCount) {
+		int cap = Math.max(1, bitCount);
+		int words = (int) (((long) cap + 63L) >>> 6);
+		return new OffHeapBitSet(org.impulsegraph.api.memory.OffHeapSlice.ofArray(new long[words]), cap, true);
 	}
 
 	private static OffHeapBitSet frontierToBitSet(ImpulseFrontier f) {
 		int cap = Math.max(1, f.domainCard);
-		OffHeapBitSet bs = new OffHeapBitSet(Arena.ofAuto(), cap);
+		OffHeapBitSet bs = newHeapBackedBitSet(cap);
 		for (int u : f.toSortedArray()) {
 			if (u >= 0 && u < cap) {
 				bs.set(u);
