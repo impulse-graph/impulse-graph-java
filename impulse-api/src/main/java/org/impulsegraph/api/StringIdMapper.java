@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * High-performance thread-safe {@link IdMapper} for String external business
  * keys.
  */
+@Deprecated(since = "0.11.0", forRemoval = true)
 public class StringIdMapper implements IdMapper<String> {
 
 	private final String domainType;
@@ -25,7 +26,7 @@ public class StringIdMapper implements IdMapper<String> {
 	}
 
 	@Override
-	public long getOrAssignId(String key) {
+	public synchronized long getOrAssignId(String key) {
 		Objects.requireNonNull(key, "key must not be null");
 		return stringToIdMap.computeIfAbsent(key, k -> {
 			long newId = sequence.getAndIncrement();
@@ -55,7 +56,7 @@ public class StringIdMapper implements IdMapper<String> {
 
 	@Override
 	public Long getId(String key) {
-		return stringToIdMap.get(key);
+		return (key == null) ? null : stringToIdMap.get(key);
 	}
 
 	@Override

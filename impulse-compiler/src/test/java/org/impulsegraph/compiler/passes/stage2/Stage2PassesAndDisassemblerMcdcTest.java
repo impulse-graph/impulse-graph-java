@@ -3,7 +3,7 @@ package org.impulsegraph.compiler.passes.stage2;
 import org.impulsegraph.api.stats.RelationStatistics;
 import org.impulsegraph.api.stats.RelationStatistics.Multiplicity;
 import org.impulsegraph.compiler.ast.*;
-import org.impulsegraph.compiler.emitter.ImpAsmDisassembler;
+import org.impulsegraph.compiler.disasm.ImpAsmDisassembler;
 import org.impulsegraph.compiler.emitter.ProgramBuilder;
 import org.impulsegraph.compiler.passes.CompilerContext;
 import org.impulsegraph.compiler.trace.CompilerOptions;

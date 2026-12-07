@@ -338,7 +338,7 @@ public final class GraphContextImpl implements GraphContext {
 	public void pin(QueryLanguage language, String source, Map<String, String> paramTypes) {
 		Objects.requireNonNull(language, "language must not be null");
 		Objects.requireNonNull(source, "source must not be null");
-		Map<String, String> normalized = normalizeAndFilterParamTypes(source, paramTypes);
+		Map<String, String> normalized = normalizeAndFilterParamTypes(language, source, paramTypes);
 		PlanKey key = new PlanKey(language, source, normalized);
 		swapLock.lock();
 		try {
@@ -580,7 +580,7 @@ public final class GraphContextImpl implements GraphContext {
 
 	private BoundPlan resolveOrCompilePlan(ActiveEpoch ep, QueryLanguage language, String source,
 			Map<String, String> paramTypes) {
-		Map<String, String> referencedParamTypes = normalizeAndFilterParamTypes(source, paramTypes);
+		Map<String, String> referencedParamTypes = normalizeAndFilterParamTypes(language, source, paramTypes);
 		PlanKey key = new PlanKey(language, source, referencedParamTypes);
 		BoundPlan hit = ep.pinnedPlans.get(key);
 		if (hit != null) {
@@ -634,14 +634,15 @@ public final class GraphContextImpl implements GraphContext {
 				spec.finalFReg(), spec.scalarResult(), spec.allowLegacySeedSlot0());
 	}
 
-	private static Map<String, String> normalizeAndFilterParamTypes(String source, Map<String, String> paramTypes) {
+	private static Map<String, String> normalizeAndFilterParamTypes(QueryLanguage language, String source,
+			Map<String, String> paramTypes) {
 		if (paramTypes == null || paramTypes.isEmpty()) {
 			return Map.of();
 		}
 		Map<String, String> filtered = new java.util.LinkedHashMap<>();
 		for (Map.Entry<String, String> e : paramTypes.entrySet()) {
 			String pname = QueryParams.normalizeName(e.getKey());
-			if (containsParamReference(source, pname)) {
+			if (containsParamReference(source, pname) || (language == QueryLanguage.IMPLOG && "$seed".equals(pname))) {
 				filtered.put(pname, e.getValue());
 			}
 		}

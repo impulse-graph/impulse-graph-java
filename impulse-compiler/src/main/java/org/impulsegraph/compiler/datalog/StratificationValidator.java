@@ -1,6 +1,8 @@
 package org.impulsegraph.compiler.datalog;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -36,13 +38,74 @@ public final class StratificationValidator {
 			adj.computeIfAbsent(edge.from(), k -> new ArrayList<>()).add(edge);
 		}
 
-		Set<String> inStack = new HashSet<>();
-		List<DependencyEdge> path = new ArrayList<>();
-		Set<String> memo = new HashSet<>();
+		// O(V + E) iterative Tarjan SCC algorithm
+		Map<String, Integer> index = new HashMap<>();
+		Map<String, Integer> lowlink = new HashMap<>();
+		Set<String> onStack = new HashSet<>();
+		Deque<String> tarjanStack = new ArrayDeque<>();
+		Map<String, Integer> sccId = new HashMap<>();
+		int nextIndex = 0;
+		int nextSccId = 0;
 
-		for (String pred : predicates) {
-			if (!memo.contains(pred)) {
-				dfsCheck(pred, adj, inStack, path, memo);
+		record Frame(String node, List<DependencyEdge> outgoing, int edgeIdx) {
+		}
+		Deque<Frame> callStack = new ArrayDeque<>();
+
+		for (String start : predicates) {
+			if (index.containsKey(start)) {
+				continue;
+			}
+			index.put(start, nextIndex);
+			lowlink.put(start, nextIndex);
+			nextIndex++;
+			tarjanStack.push(start);
+			onStack.add(start);
+			callStack.push(new Frame(start, adj.getOrDefault(start, List.of()), 0));
+
+			while (!callStack.isEmpty()) {
+				Frame f = callStack.pop();
+				String v = f.node();
+				List<DependencyEdge> outgoing = f.outgoing();
+				int i = f.edgeIdx();
+
+				if (i < outgoing.size()) {
+					callStack.push(new Frame(v, outgoing, i + 1));
+					String w = outgoing.get(i).to();
+					if (!index.containsKey(w)) {
+						index.put(w, nextIndex);
+						lowlink.put(w, nextIndex);
+						nextIndex++;
+						tarjanStack.push(w);
+						onStack.add(w);
+						callStack.push(new Frame(w, adj.getOrDefault(w, List.of()), 0));
+					} else if (onStack.contains(w)) {
+						lowlink.put(v, Math.min(lowlink.get(v), index.get(w)));
+					}
+				} else {
+					if (lowlink.get(v).equals(index.get(v))) {
+						int currentScc = nextSccId++;
+						while (true) {
+							String w = tarjanStack.pop();
+							onStack.remove(w);
+							sccId.put(w, currentScc);
+							if (w.equals(v)) {
+								break;
+							}
+						}
+					}
+					if (!callStack.isEmpty()) {
+						String parent = callStack.peek().node();
+						lowlink.put(parent, Math.min(lowlink.get(parent), lowlink.get(v)));
+					}
+				}
+			}
+		}
+
+		for (DependencyEdge edge : edges) {
+			if (edge.negated() && Objects.equals(sccId.get(edge.from()), sccId.get(edge.to()))) {
+				throw new IllegalArgumentException(
+						"Datalog Stratification Error: Non-stratifiable negation cycle detected involving predicate: "
+								+ edge.from());
 			}
 		}
 	}
@@ -66,51 +129,5 @@ public final class StratificationValidator {
 			}
 		}
 		return false;
-	}
-
-	private static boolean dfsCheck(String current, Map<String, List<DependencyEdge>> adj, Set<String> inStack,
-			List<DependencyEdge> path, Set<String> memo) {
-		if (memo.contains(current)) {
-			return false;
-		}
-		inStack.add(current);
-		boolean reachesStack = false;
-		List<DependencyEdge> outgoing = adj.get(current);
-		if (outgoing != null) {
-			for (DependencyEdge edge : outgoing) {
-				String next = edge.to();
-				path.add(edge);
-				if (inStack.contains(next)) {
-					reachesStack = true;
-					boolean inCycle = false;
-					boolean hasNegation = false;
-					for (DependencyEdge p : path) {
-						if (p.from().equals(next)) {
-							inCycle = true;
-						}
-						if (inCycle && p.negated()) {
-							hasNegation = true;
-							break;
-						}
-					}
-					if (hasNegation) {
-						throw new IllegalArgumentException(
-								"Datalog Stratification Error: Non-stratifiable negation cycle detected involving predicate: "
-										+ next);
-					}
-				} else {
-					boolean childReachesStack = dfsCheck(next, adj, inStack, path, memo);
-					if (childReachesStack) {
-						reachesStack = true;
-					}
-				}
-				path.remove(path.size() - 1);
-			}
-		}
-		inStack.remove(current);
-		if (!reachesStack) {
-			memo.add(current);
-		}
-		return reachesStack;
 	}
 }

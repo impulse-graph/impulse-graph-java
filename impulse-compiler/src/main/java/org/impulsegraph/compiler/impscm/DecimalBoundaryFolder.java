@@ -45,7 +45,23 @@ public final class DecimalBoundaryFolder {
 		}
 		long colMax = Decimal64.POW10[colPrecision] - 1L;
 		long colMin = -colMax;
+		return foldWithBounds(op, colScale, colMin, colMax, litUnscaled, litScale);
+	}
 
+	/**
+	 * Folds a comparison between a signed 64-bit integer column ({@code INT64},
+	 * full range {@code [Long.MIN_VALUE, Long.MAX_VALUE]}) and a constant
+	 * {@code DECIMAL} literal {@code litUnscaled * 10^-litScale}.
+	 */
+	public static FoldedComparison foldInt64Comparison(CmpOp op, long litUnscaled, int litScale) {
+		if (litScale < 0 || litScale > 18) {
+			throw new IllegalArgumentException("Literal scale must be in [0, 18], got " + litScale);
+		}
+		return foldWithBounds(op, 0, Long.MIN_VALUE, Long.MAX_VALUE, litUnscaled, litScale);
+	}
+
+	private static FoldedComparison foldWithBounds(CmpOp op, int colScale, long colMin, long colMax, long litUnscaled,
+			int litScale) {
 		if (litScale <= colScale) {
 			int delta = colScale - litScale;
 			long mult = Decimal64.POW10[delta];

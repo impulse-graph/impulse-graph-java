@@ -83,12 +83,13 @@ class ImpulseKotlinMcdcTest {
                 walkEdge("follows")
                 projectState("1.0")
             }.reduceMin()
-        val avgQ =
+        org.junit.jupiter.api.Assertions.assertThrows(UnsupportedOperationException::class.java) {
             impulseQuery<Double> {
                 input("User", ArgType.SINGLE_NODE)
                 walkEdge("follows")
                 projectState("1.0")
             }.reduceAvg()
+        }
         val firstQ =
             impulseQuery<Any> {
                 input("User", ArgType.SINGLE_NODE)
@@ -107,7 +108,6 @@ class ImpulseKotlinMcdcTest {
 
         assertTrue(maxQ.exportAst().contains("reduce"))
         assertTrue(minQ.exportAst().contains("reduce"))
-        assertTrue(avgQ.exportAst().contains("reduce"))
         assertTrue(firstQ.exportAst().contains("reduce"))
         assertTrue(argMaxQ.exportAst().contains("reduce"))
         assertTrue(argMinQ.exportAst().contains("reduce"))
@@ -162,7 +162,9 @@ class ImpulseKotlinMcdcTest {
         assertTrue(makeDsl().apply { projectState("1.0") }.reduceSum().exportAst().contains("reduce"))
         assertTrue(makeDsl().apply { projectState("1.0") }.reduceMin().exportAst().contains("reduce"))
         assertTrue(makeDsl().apply { projectState("1.0") }.reduceMax().exportAst().contains("reduce"))
-        assertTrue(makeDsl().apply { projectState("1.0") }.reduceAvg().exportAst().contains("reduce"))
+        org.junit.jupiter.api.Assertions.assertThrows(UnsupportedOperationException::class.java) {
+            makeDsl().apply { projectState("1.0") }.reduceAvg()
+        }
         assertTrue(makeDsl().reduceFirst().exportAst().contains("reduce"))
         assertTrue(makeDsl().reduceArgMax().exportAst().contains("reduce"))
         assertTrue(makeDsl().reduceArgMin().exportAst().contains("reduce"))

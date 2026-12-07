@@ -293,9 +293,13 @@ class Decimal64IndexScanCompilerTest {
 			Path pRel = tempDir.resolve("audit_rel.imps");
 			Files.write(pRel, bytesWithRel);
 			GraphSnapshot snapRel = BinarySnapshotLoader.loadSnapshot(pRel, arena).graph();
-			assertThrows(IllegalArgumentException.class, () -> CypherCompiler.compileToBytecode(
+			// Target alias 'b' predicate now lowers to post-walk node-filter on target
+			// domain (CRIT-28)
+			var crTarget = CypherCompiler.compileToBytecode(
 					"MATCH (a:Account)-[r:TRANSFER]->(b:Account) WHERE b.balance > 100.00d RETURN COUNT(b) AS cnt",
-					snapRel), "Predicate on target alias 'b' must not silently compile to OP_INDEX_SCAN on 'a'");
+					snapRel);
+			assertTrue(crTarget.codeWords().length > 0,
+					"Predicate on target alias 'b' should compile cleanly to post-walk filter on target domain");
 
 			// 3. HIGH #6: Multi-domain shared attribute name ("balance" on both Account and
 			// Ledger) must NOT prune in ZoneMapPruningPass

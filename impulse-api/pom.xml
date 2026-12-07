@@ -11,6 +11,10 @@
     </parent>
 
     <artifactId>impulse-api</artifactId>
+
+    <properties>
+        <impulse.automaticModuleName>org.impulsegraph.api</impulse.automaticModuleName>
+    </properties>
     <name>Impulse Graph Engine - API Contracts</name>
     <description>Public API contracts, query interfaces, and traversal primitives for Impulse Graph Engine</description>
 

@@ -81,7 +81,7 @@ class GraphContextTest {
 			assertThat(ctx.config().defaultGasLimit()).isEqualTo(100_000L);
 
 			// 1. impCypher Kleene star
-			QueryResult rCypher = ctx.impCypher("MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b",
+			QueryResult rCypher = ctx.impCypher("MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = $seed RETURN b",
 					QueryParams.builder().bindNode("seed", 0L).build());
 			assertThat(rCypher.toBitSet().get(2)).isTrue();
 			assertThat(rCypher.toBitSet().get(3)).isTrue();
@@ -174,8 +174,8 @@ class GraphContextTest {
 		GraphContextConfig cfg = GraphContextConfig.builder().maxCachedPlans(2)
 				.swapPolicy(GraphContextConfig.SwapPolicy.EAGER_STRICT).build();
 		try (GraphContext ctx = GraphContext.open(v1, cfg)) {
-			String knowsQ = "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b";
-			String likesQ = "MATCH (a:User)-[:LIKES*]->(b:User) WHERE a.id = 0 RETURN b";
+			String knowsQ = "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = $seed RETURN b";
+			String likesQ = "MATCH (a:User)-[:LIKES*]->(b:User) WHERE a.id = $seed RETURN b";
 
 			ctx.pin(QueryLanguage.IMP_CYPHER, knowsQ);
 			assertThat(ctx.pinnedPlanCount()).isEqualTo(1);
@@ -199,7 +199,7 @@ class GraphContextTest {
 
 		// Now pin likesQ under EAGER_STRICT -> swap to v2 MUST abort and keep v1 live!
 		try (GraphContext ctx = GraphContext.open(v1)) {
-			String likesQ = "MATCH (a:User)-[:LIKES*]->(b:User) WHERE a.id = 0 RETURN b";
+			String likesQ = "MATCH (a:User)-[:LIKES*]->(b:User) WHERE a.id = $seed RETURN b";
 			ctx.pin(QueryLanguage.IMP_CYPHER, likesQ);
 
 			assertThatThrownBy(() -> ctx.swap(v2)).isInstanceOf(IllegalArgumentException.class)
@@ -220,7 +220,7 @@ class GraphContextTest {
 				new long[]{10_000L, 25_050L, 7_525L, 1_000L});
 
 		try (GraphContext ctx = GraphContext.open(v1)) {
-			String q = "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b";
+			String q = "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = $seed RETURN b";
 			FrontierHandle gen1Frontier = ctx.impCypher(q, QueryParams.builder().bindNode("seed", 0L).build())
 					.toFrontier();
 			assertThat(gen1Frontier.epochGeneration()).isEqualTo(1L);

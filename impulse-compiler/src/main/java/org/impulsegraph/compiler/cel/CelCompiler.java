@@ -210,7 +210,7 @@ public final class CelCompiler {
 				yield "(dec \"" + node.strVal() + "\" " + ps[0] + " " + ps[1] + ")";
 			}
 			case LITERAL_BOOL -> node.boolVal() ? "#t" : "#f";
-			case LITERAL_STRING -> "\"" + node.strVal() + "\"";
+			case LITERAL_STRING -> "\"" + escapeString(node.strVal()) + "\"";
 			case IDENTIFIER, PARAMETER_REF -> node.text();
 			case MEMBER_ACCESS -> {
 				String member = node.text();
@@ -219,7 +219,7 @@ public final class CelCompiler {
 							+ toImpScheme(node.children().get(0), streamMode) + ")";
 				}
 				yield (streamMode ? "(stream-load-attr " : "(get-attr ")
-						+ toImpScheme(node.children().get(0), streamMode) + " \"" + member + "\")";
+						+ toImpScheme(node.children().get(0), streamMode) + " \"" + escapeString(member) + "\")";
 			}
 			case UNARY_OP -> {
 				String op = node.text();
@@ -251,7 +251,7 @@ public final class CelCompiler {
 					case ">" -> (streamMode ? "(stream-cmp-gt " : "(vec-cmp-gt ") + lhs + " " + rhs + ")";
 					case "<" -> (streamMode ? "(stream-cmp-lt " : "(vec-cmp-lt ") + lhs + " " + rhs + ")";
 					case ">=" -> (streamMode ? "(stream-cmp-gte " : "(vec-cmp-gte ") + lhs + " " + rhs + ")";
-					case "<=" -> (streamMode ? "(<= " : "(<= ") + lhs + " " + rhs + ")";
+					case "<=" -> (streamMode ? "(stream-cmp-lte " : "(<= ") + lhs + " " + rhs + ")";
 					case "==" -> (streamMode ? "(stream-cmp-eq " : "(vec-cmp-eq ") + lhs + " " + rhs + ")";
 					case "!=" -> streamMode
 							? "(stream-cmp-neq " + lhs + " " + rhs + ")"
@@ -351,5 +351,24 @@ public final class CelCompiler {
 				yield sb.toString();
 			}
 		};
+	}
+
+	private static String escapeString(String s) {
+		if (s == null || s.isEmpty()) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder(s.length() + 4);
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			switch (c) {
+				case '\\' -> sb.append("\\\\");
+				case '"' -> sb.append("\\\"");
+				case '\n' -> sb.append("\\n");
+				case '\r' -> sb.append("\\r");
+				case '\t' -> sb.append("\\t");
+				default -> sb.append(c);
+			}
+		}
+		return sb.toString();
 	}
 }

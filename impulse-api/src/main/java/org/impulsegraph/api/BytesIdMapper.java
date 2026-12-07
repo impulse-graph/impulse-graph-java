@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * High-performance thread-safe {@link IdMapper} for binary byte array external
  * keys.
  */
+@Deprecated(since = "0.11.0", forRemoval = true)
 public class BytesIdMapper implements IdMapper<byte[]> {
 
 	private static final class ByteArrayWrapper {
@@ -16,8 +17,8 @@ public class BytesIdMapper implements IdMapper<byte[]> {
 		private final int hashCode;
 
 		public ByteArrayWrapper(byte[] data) {
-			this.data = Objects.requireNonNull(data, "data must not be null");
-			this.hashCode = Arrays.hashCode(data);
+			this.data = Objects.requireNonNull(data, "data must not be null").clone();
+			this.hashCode = Arrays.hashCode(this.data);
 		}
 
 		@Override
@@ -55,7 +56,7 @@ public class BytesIdMapper implements IdMapper<byte[]> {
 	}
 
 	@Override
-	public long getOrAssignId(byte[] key) {
+	public synchronized long getOrAssignId(byte[] key) {
 		Objects.requireNonNull(key, "key must not be null");
 		ByteArrayWrapper wrapper = new ByteArrayWrapper(key);
 		return bytesToIdMap.computeIfAbsent(wrapper, k -> {
@@ -82,7 +83,8 @@ public class BytesIdMapper implements IdMapper<byte[]> {
 
 	@Override
 	public byte[] getExternalKey(long denseId) {
-		return idToBytesMap.get(denseId);
+		byte[] stored = idToBytesMap.get(denseId);
+		return (stored != null) ? stored.clone() : null;
 	}
 
 	@Override

@@ -71,9 +71,14 @@ public final class CypherParser {
 	public record ReturnProjection(String variable, boolean isCount) {
 	}
 
-	public record OrderByClause(String targetVar, String attrName, List<Float> queryVector, int metric, int limit) {
+	public record OrderByClause(String targetVar, String attrName, List<Float> queryVector, int metric, int limit,
+			boolean descending) {
 		public OrderByClause {
 			queryVector = queryVector != null ? List.copyOf(queryVector) : List.of();
+		}
+
+		public OrderByClause(String targetVar, String attrName, List<Float> queryVector, int metric, int limit) {
+			this(targetVar, attrName, queryVector, metric, limit, false);
 		}
 	}
 
@@ -160,6 +165,11 @@ public final class CypherParser {
 		} else if (match(CypherTokenType.KW_LIMIT)) {
 			int lim = parseSignedInt();
 			orderBy = new OrderByClause(projection.variable(), "", List.of(), 0, lim);
+		}
+
+		if (curr.type() != CypherTokenType.EOF) {
+			throw new IllegalArgumentException("Unexpected trailing token '" + curr.lexeme()
+					+ "' at end of query [Line " + curr.line() + ":" + curr.column() + "]");
 		}
 
 		return new CypherQuery(path, wherePredicates, projection, orderBy, withItems, returnItems, postWithPredicates);
@@ -282,10 +292,12 @@ public final class CypherParser {
 		}
 
 		if (match(CypherTokenType.COLON)) {
-			if (curr.type() != CypherTokenType.RPAREN && curr.type() != CypherTokenType.EOF) {
-				label = curr.lexeme();
-				advance();
+			if (curr.type() != CypherTokenType.IDENTIFIER) {
+				throw new IllegalArgumentException("Expected node label identifier after ':', got: '" + curr.lexeme()
+						+ "' [Line " + curr.line() + ":" + curr.column() + "]");
 			}
+			label = curr.lexeme();
+			advance();
 		}
 
 		consume(CypherTokenType.RPAREN, "Expected ')' at end of node pattern");
@@ -293,16 +305,99 @@ public final class CypherParser {
 	}
 
 	private List<WherePredicate> parseWhereClause() {
+		return parseWhereOr(0);
+	}
+
+	private List<WherePredicate> parseWhereOr(int depth) {
+		if (depth > MAX_PARSE_DEPTH) {
+			throw new IllegalArgumentException("Cypher WHERE max nesting depth (256) exceeded");
+		}
+		List<WherePredicate> left = parseWhereAnd(depth);
+		if (curr.type() != CypherTokenType.KW_OR) {
+			return left;
+		}
+		StringBuilder combined = new StringBuilder();
+		combined.append('(').append(predicatesToAndExprText(left)).append(')');
+		while (match(CypherTokenType.KW_OR)) {
+			List<WherePredicate> right = parseWhereAnd(depth + 1);
+			combined.append(" OR (").append(predicatesToAndExprText(right)).append(')');
+		}
+		return List.of(new WherePredicate("", "", "EXPR", "", List.of(), List.of(), 0, combined.toString(), false));
+	}
+
+	private List<WherePredicate> parseWhereAnd(int depth) {
+		if (depth > MAX_PARSE_DEPTH) {
+			throw new IllegalArgumentException("Cypher WHERE max nesting depth (256) exceeded");
+		}
 		List<WherePredicate> predicates = new ArrayList<>();
 		do {
-			predicates.addAll(parseWhereExpr(0));
+			predicates.addAll(parseWhereNot(depth));
 		} while (match(CypherTokenType.KW_AND));
-
 		return predicates;
 	}
 
+	private List<WherePredicate> parseWhereNot(int depth) {
+		if (depth > MAX_PARSE_DEPTH) {
+			throw new IllegalArgumentException("Cypher WHERE max nesting depth (256) exceeded");
+		}
+		if (match(CypherTokenType.KW_NOT)) {
+			List<WherePredicate> inner = parseWhereNot(depth + 1);
+			String innerText = predicatesToAndExprText(inner);
+			return List.of(
+					new WherePredicate("", "", "EXPR", "", List.of(), List.of(), 0, "NOT (" + innerText + ")", false));
+		}
+		return parseWhereExpr(depth);
+	}
+
+	private static String predicateToExprText(WherePredicate p) {
+		if ("EXPR".equals(p.op())) {
+			return p.lhsExpr();
+		}
+		if ("IN".equalsIgnoreCase(p.op()) || "ANN".equalsIgnoreCase(p.op()) || "quorum".equalsIgnoreCase(p.field())) {
+			throw new IllegalArgumentException("Cannot combine " + p.op() + "/" + p.field() + " predicate with OR/NOT");
+		}
+		String lhs = p.lhsExpr() != null
+				? p.lhsExpr()
+				: (p.field().isEmpty() ? p.targetVar() : p.targetVar() + "." + p.field());
+		String rhs = p.isStringLiteral() ? "\"" + escapeStringLiteral(p.valueOrParam()) + "\"" : p.valueOrParam();
+		return lhs + " " + p.op() + " " + rhs;
+	}
+
+	private static String predicatesToAndExprText(List<WherePredicate> preds) {
+		if (preds.size() == 1) {
+			return predicateToExprText(preds.get(0));
+		}
+		StringBuilder sb = new StringBuilder();
+		for (int i = 0; i < preds.size(); i++) {
+			if (i > 0) {
+				sb.append(" AND ");
+			}
+			sb.append('(').append(predicateToExprText(preds.get(i))).append(')');
+		}
+		return sb.toString();
+	}
+
+	private static String escapeStringLiteral(String s) {
+		if (s == null || s.isEmpty()) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder(s.length() + 4);
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			switch (c) {
+				case '\\' -> sb.append("\\\\");
+				case '"' -> sb.append("\\\"");
+				case '\n' -> sb.append("\\n");
+				case '\r' -> sb.append("\\r");
+				case '\t' -> sb.append("\\t");
+				default -> sb.append(c);
+			}
+		}
+		return sb.toString();
+	}
+
 	public List<WherePredicate> parseWhereExpr() {
-		return parseWhereExpr(0);
+		return parseWhereOr(0);
 	}
 
 	public List<WherePredicate> parseWhereExpr(int depth) {
@@ -318,10 +413,7 @@ public final class CypherParser {
 				return List.of(new WherePredicate("", "", op, rhsExpr, List.of(), List.of(), 0, lhsExpr, isStr));
 			}
 			advance(); // consume '('
-			List<WherePredicate> inner = new ArrayList<>();
-			do {
-				inner.addAll(parseWhereExpr(depth + 1));
-			} while (match(CypherTokenType.KW_AND));
+			List<WherePredicate> inner = parseWhereOr(depth + 1);
 			consume(CypherTokenType.RPAREN, "Expected ')' after nested WHERE expression");
 			return inner;
 		}
@@ -364,7 +456,9 @@ public final class CypherParser {
 		if (firstIdent.equalsIgnoreCase("vector_ann") && match(CypherTokenType.LPAREN)) {
 			String var = curr.lexeme();
 			consume(CypherTokenType.IDENTIFIER, "Expected variable in vector_ann(...)");
+			String attrName = null;
 			if (match(CypherTokenType.DOT)) {
+				attrName = curr.lexeme();
 				consume(CypherTokenType.IDENTIFIER, "Expected property after '.' in vector_ann");
 			}
 			consume(CypherTokenType.COMMA, "Expected ',' after variable in vector_ann");
@@ -374,7 +468,8 @@ public final class CypherParser {
 				k = parseSignedInt();
 			}
 			consume(CypherTokenType.RPAREN, "Expected ')' at end of vector_ann(...)");
-			predicates.add(new WherePredicate(var, "vector_ann", "ANN", String.valueOf(k), List.of(), qVec, k));
+			predicates
+					.add(new WherePredicate(var, "vector_ann", "ANN", String.valueOf(k), List.of(), qVec, k, attrName));
 			return predicates;
 		}
 
@@ -479,8 +574,9 @@ public final class CypherParser {
 			consume(CypherTokenType.IDENTIFIER, "Expected attribute name after '.'");
 		}
 
+		boolean descending = false;
 		if (match(CypherTokenType.KW_DESC)) {
-			// Descending order
+			descending = true;
 		} else {
 			match(CypherTokenType.KW_ASC);
 		}
@@ -489,7 +585,7 @@ public final class CypherParser {
 		if (match(CypherTokenType.KW_LIMIT)) {
 			limit = parseSignedInt();
 		}
-		return new OrderByClause(targetVar, attrName, queryVec, metric, limit);
+		return new OrderByClause(targetVar, attrName, queryVec, metric, limit, descending);
 	}
 
 	private List<WithItem> parseWithClause() {
@@ -693,7 +789,7 @@ public final class CypherParser {
 		if (curr.type() == CypherTokenType.STRING_LITERAL) {
 			String lex = curr.lexeme();
 			advance();
-			return "\"" + lex.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+			return "\"" + escapeStringLiteral(lex) + "\"";
 		}
 		if (curr.type() == CypherTokenType.IDENTIFIER) {
 			String ident = curr.lexeme();

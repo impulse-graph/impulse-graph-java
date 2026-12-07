@@ -472,9 +472,8 @@ public class ImpulseQueryBuilder<R> {
 	 */
 	@SuppressWarnings("unchecked")
 	public <T> ImpulseGraphQuery<T> reduceAvg() {
-		steps.add(new ScmReduce(ScmReduce.Op.COUNT));
-		return new DefaultImpulseGraphQuery<>(entityType, inputArgType, new ScmProgram(steps), (Class<T>) Double.class,
-				parameters);
+		throw new UnsupportedOperationException(
+				"reduceAvg() is not supported on ImpulseQueryBuilder; use ImpScheme (reduce :avg ...) or ImpCypher AVG(...)");
 	}
 
 	/**

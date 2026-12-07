@@ -37,9 +37,13 @@ public final class ImpulseEngineRegistry {
 			return p;
 		}
 
-		// 1. Discover via ServiceLoader
-		ServiceLoader<ImpulseEngineProvider> loader = ServiceLoader.load(ImpulseEngineProvider.class);
-		Optional<ImpulseEngineProvider> first = loader.findFirst();
+		// 1. Discover via ServiceLoader (TCCL then class's own ClassLoader for
+		// OSGi/containers)
+		Optional<ImpulseEngineProvider> first = ServiceLoader.load(ImpulseEngineProvider.class).findFirst();
+		if (first.isEmpty()) {
+			first = ServiceLoader.load(ImpulseEngineProvider.class, ImpulseEngineRegistry.class.getClassLoader())
+					.findFirst();
+		}
 		if (first.isPresent()) {
 			REGISTERED_PROVIDER.compareAndSet(null, first.get());
 			return REGISTERED_PROVIDER.get();

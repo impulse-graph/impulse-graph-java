@@ -28,7 +28,7 @@ public interface ImpulseGraphSnapshot extends AutoCloseable {
 	/**
 	 * Minor spec version.
 	 */
-	short SPEC_VERSION_MINOR = 9;
+	short SPEC_VERSION_MINOR = 11;
 
 	/**
 	 * Returns the parsed Page 0 binary snapshot header metadata, or null for
@@ -345,7 +345,13 @@ public interface ImpulseGraphSnapshot extends AutoCloseable {
 	 * domain).
 	 */
 	default org.impulsegraph.api.traversal.Traversal<org.impulsegraph.api.bitset.ImpulseBitSet> traverse(long seed) {
-		return domain("default").from(seed);
+		Set<String> doms = getDomainNames();
+		if (doms != null && doms.size() > 1) {
+			throw new IllegalStateException(
+					"Ambiguous traverse(long) on multi-domain snapshot; call snapshot.domain(\"<Domain>\").from(...)");
+		}
+		String dom = (doms != null && doms.size() == 1) ? doms.iterator().next() : "default";
+		return domain(dom).from(seed);
 	}
 
 	/**
@@ -353,7 +359,13 @@ public interface ImpulseGraphSnapshot extends AutoCloseable {
 	 */
 	default org.impulsegraph.api.traversal.Traversal<org.impulsegraph.api.bitset.ImpulseBitSet> traverse(
 			long... seeds) {
-		return domain("default").from(seeds);
+		Set<String> doms = getDomainNames();
+		if (doms != null && doms.size() > 1) {
+			throw new IllegalStateException(
+					"Ambiguous traverse(long...) on multi-domain snapshot; call snapshot.domain(\"<Domain>\").from(...)");
+		}
+		String dom = (doms != null && doms.size() == 1) ? doms.iterator().next() : "default";
+		return domain(dom).from(seeds);
 	}
 
 	/**

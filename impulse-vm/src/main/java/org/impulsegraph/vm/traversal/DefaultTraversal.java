@@ -115,6 +115,10 @@ public class DefaultTraversal<T> implements Traversal<T> {
 
 	@Override
 	public Traversal<T> out(String relation, Reducer reducer) {
+		if (reducer != null && reducer != Reducer.OR) {
+			throw new UnsupportedOperationException(
+					"Fluent traversal only supports Reducer.OR; use ImpScheme or ImpK for " + reducer + " reductions");
+		}
 		builder.walkEdge(relation);
 		updateDomainAfterWalk(relation, false);
 		return this;
@@ -166,6 +170,10 @@ public class DefaultTraversal<T> implements Traversal<T> {
 
 	@Override
 	public Traversal<T> in(String relation, Reducer reducer) {
+		if (reducer != null && reducer != Reducer.OR) {
+			throw new UnsupportedOperationException(
+					"Fluent traversal only supports Reducer.OR; use ImpScheme or ImpK for " + reducer + " reductions");
+		}
 		builder.walkReverse(relation);
 		updateDomainAfterWalk(relation, true);
 		return this;
@@ -327,11 +335,14 @@ public class DefaultTraversal<T> implements Traversal<T> {
 			return List.of();
 		}
 
-		if (lastRerankVector != null && lastRerankVector.length > 0 && lastRerankAttrName != null
-				&& !lastRerankAttrName.isEmpty() && snapshot instanceof org.impulsegraph.storage.csr.GraphSnapshot gs
+		String resolvedRerankAttr = (lastRerankAttrName != null && !lastRerankAttrName.isEmpty())
+				? lastRerankAttrName
+				: DefaultMultiLaneResult.findNodeEmbeddingAttr(snapshot, currentDomain);
+		if (lastRerankVector != null && lastRerankVector.length > 0 && resolvedRerankAttr != null
+				&& !resolvedRerankAttr.isEmpty() && snapshot instanceof org.impulsegraph.storage.csr.GraphSnapshot gs
 				&& gs.getDomain(currentDomain) != null) {
 			List<ImpScmNode> rerankSteps = new ArrayList<>(builder.getSteps());
-			rerankSteps.add(new ScmVectorRerankDot(lastRerankVector, 0, currentDomain + "\0" + lastRerankAttrName,
+			rerankSteps.add(new ScmVectorRerankDot(lastRerankVector, 0, currentDomain + "\0" + resolvedRerankAttr,
 					lastRerankMetric));
 			ScmProgram prog = new ScmProgram(rerankSteps);
 			try (Arena arena = Arena.ofConfined()) {
@@ -357,33 +368,14 @@ public class DefaultTraversal<T> implements Traversal<T> {
 				}
 			}
 		}
-		float[] emb = DefaultMultiLaneResult.resolveDomainEmbeddings(snapshot);
-		int qDim = (lastRerankVector != null && lastRerankVector.length > 0) ? lastRerankVector.length : 1;
-		int maxNode = 0;
-		for (long id : candidates) {
-			maxNode = Math.max(maxNode, (int) id + 1);
-		}
-		int stride = (emb != null && emb.length >= maxNode * qDim) ? qDim : 1;
-
-		List<ScoredNode> scored = new ArrayList<>(candidates.size());
-		for (long uLong : candidates) {
-			int u = (int) uLong;
-			float score = 0.0f;
-			if (lastRerankVector != null && lastRerankVector.length > 0) {
-				score = evaluateMetricScore(lastRerankVector, emb, u, stride, lastRerankMetric);
-			} else {
-				score = 1.0f;
-			}
-			scored.add(new ScoredNode(uLong, score, 1));
+		if (lastRerankVector != null && lastRerankVector.length > 0) {
+			throw new UnsupportedOperationException(
+					"rerank/topK requires an explicit node embedding attribute on domain '" + currentDomain + "'");
 		}
 
-		scored.sort((a, b) -> {
-			int cmp = Float.compare(b.score(), a.score());
-			return (cmp != 0) ? cmp : Long.compare(a.nodeId(), b.nodeId());
-		});
-
-		if (scored.size() > k) {
-			return Collections.unmodifiableList(new ArrayList<>(scored.subList(0, k)));
+		List<ScoredNode> scored = new ArrayList<>(Math.min(k, candidates.size()));
+		for (int i = 0; i < candidates.size() && i < k; i++) {
+			scored.add(new ScoredNode(candidates.get(i), 1.0f, 1));
 		}
 		return Collections.unmodifiableList(scored);
 	}
@@ -397,49 +389,6 @@ public class DefaultTraversal<T> implements Traversal<T> {
 			keys.add(new ScoredKey(dv.toKey(sn.nodeId()), sn.score(), sn.quorum()));
 		}
 		return Collections.unmodifiableList(keys);
-	}
-
-	private static float evaluateMetricScore(float[] q, float[] emb, int u, int stride, int metric) {
-		int dim = emb != null ? Math.min(q.length, stride) : 1;
-		int base = u * stride;
-		int m = metric & 0x03;
-		if (m == 0) {
-			float dot = 0.0f;
-			for (int d = 0; d < dim; d++) {
-				float rv = (emb != null && base + d < emb.length) ? emb[base + d] : (float) (u + 1);
-				dot += q[d] * rv;
-			}
-			return dot;
-		} else if (m == 1) {
-			float l2Sq = 0.0f;
-			for (int d = 0; d < dim; d++) {
-				float rv = (emb != null && base + d < emb.length) ? emb[base + d] : (float) (u + 1);
-				float diff = q[d] - rv;
-				l2Sq += diff * diff;
-			}
-			return -l2Sq;
-		} else if (m == 2) {
-			float dot = 0.0f;
-			float nq = 0.0f;
-			float nr = 0.0f;
-			for (int d = 0; d < dim; d++) {
-				float rv = (emb != null && base + d < emb.length) ? emb[base + d] : (float) (u + 1);
-				dot += q[d] * rv;
-				nq += q[d] * q[d];
-				nr += rv * rv;
-			}
-			double denom = Math.sqrt(nq) * Math.sqrt(nr);
-			return denom > 1e-12 ? (float) (dot / denom) : 0.0f;
-		} else {
-			int ham = 0;
-			for (int d = 0; d < dim; d++) {
-				float rv = (emb != null && base + d < emb.length) ? emb[base + d] : (float) (u + 1);
-				if ((q[d] >= 0.0f) != (rv >= 0.0f)) {
-					ham++;
-				}
-			}
-			return -(float) ham;
-		}
 	}
 
 	@Override

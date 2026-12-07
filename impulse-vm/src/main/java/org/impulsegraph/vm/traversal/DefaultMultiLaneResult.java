@@ -252,9 +252,27 @@ public final class DefaultMultiLaneResult implements MultiLaneResult {
 			return List.of();
 		}
 		int threshold = Math.max(1, minQuorum);
-		float[] emb = resolveDomainEmbeddings(snapshot);
-		int qDim = (queryVec != null && queryVec.length > 0) ? queryVec.length : 1;
-		int stride = (emb != null && domainNodeCount > 0 && emb.length >= domainNodeCount * qDim) ? qDim : 1;
+		if (queryVec != null && queryVec.length > 0) {
+			String embAttr = findNodeEmbeddingAttr(snapshot, domainName);
+			if (embAttr == null) {
+				throw new UnsupportedOperationException("No node embedding attribute found on domain '" + domainName
+						+ "'; topKWithQuorum with a query vector requires a real embedding attribute");
+			}
+			List<Long> activeNodes = nodesWithQuorum(threshold);
+			if (activeNodes.isEmpty()) {
+				return List.of();
+			}
+			long[] seedArr = new long[activeNodes.size()];
+			for (int i = 0; i < activeNodes.size(); i++) {
+				seedArr[i] = activeNodes.get(i);
+			}
+			List<ScoredNode> rawTop = snapshot.domain(domainName).from(seedArr).rerank(queryVec, embAttr, 0).topK(k);
+			List<ScoredNode> withQuorum = new ArrayList<>(rawTop.size());
+			for (ScoredNode sn : rawTop) {
+				withQuorum.add(new ScoredNode(sn.nodeId(), sn.score(), lanePopcountFor(sn.nodeId())));
+			}
+			return Collections.unmodifiableList(withQuorum);
+		}
 
 		List<ScoredNode> scored = new ArrayList<>();
 		for (int u = 0; u < laneMasks.length; u++) {
@@ -262,23 +280,7 @@ public final class DefaultMultiLaneResult implements MultiLaneResult {
 			if (q < threshold) {
 				continue;
 			}
-			float dot = 0.0f;
-			if (queryVec != null && queryVec.length > 0) {
-				if (emb != null) {
-					int base = u * stride;
-					int dim = Math.min(queryVec.length, stride);
-					for (int d = 0; d < dim; d++) {
-						if (base + d < emb.length) {
-							dot += queryVec[d] * emb[base + d];
-						}
-					}
-				} else {
-					dot = queryVec[0] * (u + 1);
-				}
-			} else {
-				dot = (float) q;
-			}
-			scored.add(new ScoredNode(u, dot, q));
+			scored.add(new ScoredNode(u, (float) q, q));
 		}
 
 		scored.sort((a, b) -> {
@@ -299,20 +301,14 @@ public final class DefaultMultiLaneResult implements MultiLaneResult {
 		return Collections.unmodifiableList(scored);
 	}
 
-	static float[] resolveDomainEmbeddings(ImpulseGraphSnapshot snapshot) {
-		if (snapshot == null) {
-			return null;
-		}
-		for (RelationSnapshot rel : snapshot.getAllRelationSnapshots().values()) {
-			if (rel instanceof org.impulsegraph.storage.csr.RelationSnapshot csrRel) {
-				for (java.lang.foreign.MemorySegment seg : csrRel.getAttributeSegments()) {
-					if (seg != null && seg.byteSize() >= 4L) {
-						int nFloats = (int) (seg.byteSize() / 4L);
-						float[] out = new float[nFloats];
-						for (int i = 0; i < nFloats; i++) {
-							out[i] = seg.get(java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED, (long) i * 4L);
-						}
-						return out;
+	static String findNodeEmbeddingAttr(ImpulseGraphSnapshot snapshot, String domainName) {
+		if (snapshot instanceof org.impulsegraph.storage.csr.GraphSnapshot gs && domainName != null) {
+			org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain dom = gs.getDomain(domainName);
+			if (dom != null) {
+				for (int i = 0; i < dom.attributeCount(); i++) {
+					org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedAttribute attr = dom.getAttribute(i);
+					if (attr != null && ((attr.typeCode() & 0x7F) == 12 || "emb".equals(attr.name()))) {
+						return attr.name();
 					}
 				}
 			}

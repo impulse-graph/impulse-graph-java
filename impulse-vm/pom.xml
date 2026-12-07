@@ -11,6 +11,10 @@
     </parent>
 
     <artifactId>impulse-vm</artifactId>
+
+    <properties>
+        <impulse.automaticModuleName>org.impulsegraph.vm</impulse.automaticModuleName>
+    </properties>
     <name>Impulse Graph Engine - Compute VM</name>
     <description>Pure Java 21 LTS FFM off-heap CSR graph engine with zero external runtime dependencies</description>
 

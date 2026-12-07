@@ -277,7 +277,7 @@ class MetricsAndSpiRegistryTest {
 
 		assertThat(ImpulseGraphSnapshot.MAGIC).isEqualTo(0x494D5053);
 		assertThat(ImpulseGraphSnapshot.SPEC_VERSION_MAJOR).isEqualTo((short) 0);
-		assertThat(ImpulseGraphSnapshot.SPEC_VERSION_MINOR).isEqualTo((short) 9);
+		assertThat(ImpulseGraphSnapshot.SPEC_VERSION_MINOR).isEqualTo((short) 11);
 
 		assertThat(snap.getActiveQueryCount()).isEqualTo(0L);
 		assertThat(snap.isDrained()).isTrue();

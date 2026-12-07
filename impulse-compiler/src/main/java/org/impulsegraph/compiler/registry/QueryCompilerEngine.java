@@ -7,6 +7,7 @@ import org.impulsegraph.compiler.metrics.PlanCacheMetricsRecorder;
 import org.impulsegraph.compiler.passes.CompilerContext;
 import org.impulsegraph.compiler.passes.stage1.*;
 import org.impulsegraph.compiler.passes.stage2.*;
+import org.impulsegraph.vm.internal.PhysicalBindingPass;
 import org.impulsegraph.compiler.trace.CompilerOptions;
 import org.impulsegraph.compiler.trace.PassTracer;
 import org.impulsegraph.api.ImpulseGraphSnapshot;
@@ -97,7 +98,6 @@ public final class QueryCompilerEngine {
 			ast = ctx.executePass(DirectionSelectionPass.INSTANCE, ast);
 			ast = ctx.executePass(FilterPushdownPass.INSTANCE, ast);
 			ast = ctx.executePass(PhysicalBindingPass.INSTANCE, ast);
-			ast = ctx.executePass(RegisterAllocationPass.INSTANCE, ast);
 
 			long jitStart = System.nanoTime();
 			CompiledQuery compiled = CompiledQuery.fromBytecode(ast, snapshot);

@@ -46,7 +46,7 @@ public final class CelLexer {
 					cursor++;
 					yield CelToken.of(CelTokenType.EQ_EQ, "==", start);
 				}
-				yield CelToken.of(CelTokenType.END_OF_FILE, String.valueOf(c), start);
+				throw new IllegalArgumentException("Unexpected '=' (did you mean '=='?) at position " + start);
 			}
 			case '!' -> {
 				if (peek() == '=') {
@@ -142,6 +142,10 @@ public final class CelLexer {
 				break;
 			}
 		}
+		if (sb.length() == 1) {
+			throw new IllegalArgumentException(
+					"Expected parameter identifier after '" + src.charAt(start) + "' at position " + start);
+		}
 		return CelToken.of(CelTokenType.PARAMETER_REF, sb.toString(), start);
 	}
 
@@ -192,7 +196,10 @@ public final class CelLexer {
 					break;
 				}
 			}
-			long val = digits.isEmpty() ? 0L : Long.parseUnsignedLong(digits.toString(), 16);
+			if (digits.isEmpty()) {
+				throw new IllegalArgumentException("Invalid hex literal '" + raw + "' at position " + start);
+			}
+			long val = Long.parseUnsignedLong(digits.toString(), 16);
 			return CelToken.ofInt(val, raw.toString(), start);
 		}
 		if (firstDigit == '0' && cursor < src.length() && (src.charAt(cursor) == 'b' || src.charAt(cursor) == 'B')) {
@@ -211,7 +218,10 @@ public final class CelLexer {
 					break;
 				}
 			}
-			long val = digits.isEmpty() ? 0L : Long.parseUnsignedLong(digits.toString(), 2);
+			if (digits.isEmpty()) {
+				throw new IllegalArgumentException("Invalid binary literal '" + raw + "' at position " + start);
+			}
+			long val = Long.parseUnsignedLong(digits.toString(), 2);
 			return CelToken.ofInt(val, raw.toString(), start);
 		}
 

@@ -1,4 +1,4 @@
-package org.impulsegraph.compiler.passes.stage2;
+package org.impulsegraph.vm.internal;
 
 import org.impulsegraph.compiler.ast.*;
 import org.impulsegraph.compiler.passes.CompilerContext;

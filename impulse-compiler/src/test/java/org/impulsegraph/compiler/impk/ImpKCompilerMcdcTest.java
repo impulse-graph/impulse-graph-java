@@ -17,17 +17,17 @@ class ImpKCompilerMcdcTest {
 				n = 42;
 				y = A @ x;
 				z : v + w;
-				u = unknown_fn(1, "abc", 'def');
 				""";
 		List<ImpKStatement> stmts = ImpKCompiler.parse(script);
-		assertEquals(2, stmts.size());
-		assertEquals(ImpKOpType.MATRIX_VECTOR_MUL, stmts.get(0).opType());
-		assertEquals("A", stmts.get(0).matrixVar());
-		assertEquals("x", stmts.get(0).vectorVar1());
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.parse("u = unknown_fn(1, \"abc\", 'def');"));
+		assertEquals(3, stmts.size());
+		assertEquals(ImpKOpType.MATRIX_VECTOR_MUL, stmts.get(1).opType());
+		assertEquals("A", stmts.get(1).matrixVar());
+		assertEquals("x", stmts.get(1).vectorVar1());
 
-		assertEquals(ImpKOpType.VECTOR_ADD, stmts.get(1).opType());
-		assertEquals("v", stmts.get(1).vectorVar1());
-		assertEquals("w", stmts.get(1).vectorVar2());
+		assertEquals(ImpKOpType.VECTOR_ADD, stmts.get(2).opType());
+		assertEquals("v", stmts.get(2).vectorVar1());
+		assertEquals("w", stmts.get(2).vectorVar2());
 	}
 
 	@Test
@@ -113,11 +113,8 @@ class ImpKCompilerMcdcTest {
 
 	@Test
 	void testLoweringBranchesAndErrors() {
-		// Empty script lowers to default edge walk + collect bitset
-		ScmProgram emptyProg = ImpKCompiler.compile("");
-		assertEquals(2, emptyProg.steps().size());
-		assertInstanceOf(ScmWalk.class, emptyProg.steps().get(0));
-		assertInstanceOf(ScmCollect.class, emptyProg.steps().get(1));
+		// Empty script fails fast (CRIT-29)
+		assertThrows(IllegalArgumentException.class, () -> ImpKCompiler.compile(""));
 
 		// Unfused ANN search lowers to collect vector
 		ScmProgram vecProg = ImpKCompiler.compile("a = ann_search(q, 5);");

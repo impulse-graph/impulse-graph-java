@@ -2,7 +2,7 @@ package org.impulsegraph.compiler.explain;
 
 import org.impulsegraph.api.ImpulseGraphSnapshot;
 import org.impulsegraph.compiler.ast.*;
-import org.impulsegraph.compiler.emitter.ImpAsmDisassembler;
+import org.impulsegraph.compiler.disasm.ImpAsmDisassembler;
 import org.impulsegraph.compiler.emitter.ProgramBuilder;
 import org.impulsegraph.compiler.harness.CrossCompilerParityHarness;
 import org.impulsegraph.compiler.metrics.CompilerMetricsRecorder;
@@ -228,7 +228,6 @@ public class CompilerMetricsAndExplainerTest {
 				assertThat(report).contains("DirectionSelectionPass");
 				assertThat(report).contains("FilterPushdownPass");
 				assertThat(report).contains("PhysicalBindingPass");
-				assertThat(report).contains("RegisterAllocationPass");
 				assertThat(report).contains("IMPULSE VM BYTECODE DISASSEMBLY");
 				assertThat(report).contains("OP_WALK");
 			}

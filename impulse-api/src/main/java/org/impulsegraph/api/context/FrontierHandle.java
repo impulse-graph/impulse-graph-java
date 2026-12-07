@@ -18,6 +18,12 @@ public record FrontierHandle(long epochGeneration, int domainId, ImpulseBitSet b
 
 	public FrontierHandle {
 		Objects.requireNonNull(bitset, "bitset must not be null");
+		bitset = org.impulsegraph.api.bitset.OffHeapBitSet.heapCopy(bitset);
+	}
+
+	@Override
+	public ImpulseBitSet bitset() {
+		return org.impulsegraph.api.bitset.OffHeapBitSet.heapCopy(bitset);
 	}
 
 	public long cardinality() {

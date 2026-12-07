@@ -39,7 +39,7 @@ public interface Traversal<T> {
 	 * predicate (e.g. "edge.timestamp >= 1700000000").
 	 */
 	default Traversal<T> out(String relation, String edgePredicate) {
-		return out(relation).filter(edgePredicate);
+		throw new UnsupportedOperationException("Traversal.out(relation, edgePredicate) not implemented");
 	}
 
 	/**
@@ -58,7 +58,8 @@ public interface Traversal<T> {
 	 * Traverses outgoing edges, applying a filter and state projections.
 	 */
 	default Traversal<T> outWithState(String relation, String edgePredicate, String stateProjections) {
-		return filter(edgePredicate).outWithState(relation, stateProjections);
+		throw new UnsupportedOperationException(
+				"Traversal.outWithState(relation, edgePredicate, stateProjections) not implemented");
 	}
 
 	/**
@@ -72,7 +73,7 @@ public interface Traversal<T> {
 	 * predicate.
 	 */
 	default Traversal<T> in(String relation, String edgePredicate) {
-		return in(relation).filter(edgePredicate);
+		throw new UnsupportedOperationException("Traversal.in(relation, edgePredicate) not implemented");
 	}
 
 	/**
@@ -141,7 +142,7 @@ public interface Traversal<T> {
 	 * `OP_VECTOR_RERANK_DOT`).
 	 */
 	default Traversal<T> rerank(float[] queryVector, String attrName, int metric) {
-		return this;
+		throw new UnsupportedOperationException("Traversal.rerank not implemented");
 	}
 
 	/**
@@ -157,7 +158,7 @@ public interface Traversal<T> {
 	 * frontier (or first K active nodes if unreranked).
 	 */
 	default List<ScoredNode> topK(int k) {
-		return List.of();
+		throw new UnsupportedOperationException("Traversal.topK not implemented");
 	}
 
 	/**
@@ -165,7 +166,7 @@ public interface Traversal<T> {
 	 * business keys.
 	 */
 	default List<ScoredKey> topKKeys(int k) {
-		return List.of();
+		throw new UnsupportedOperationException("Traversal.topKKeys not implemented");
 	}
 
 	/**
@@ -317,10 +318,7 @@ public interface Traversal<T> {
 	 * {@code maxHops} iterations, including {@code F_0}.
 	 */
 	default Traversal<T> fixpointOut(String relation, int maxHops) {
-		if (maxHops <= 0) {
-			return this;
-		}
-		return repeatUntilStable(relation);
+		throw new UnsupportedOperationException("Traversal.fixpointOut(relation, maxHops) not implemented");
 	}
 
 	/**

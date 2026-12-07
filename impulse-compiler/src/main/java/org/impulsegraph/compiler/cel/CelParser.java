@@ -14,6 +14,7 @@ public final class CelParser {
 		PREC_NONE, PREC_CONDITIONAL, // ? :
 		PREC_OR, // ||
 		PREC_AND, // &&
+		PREC_NOT, // NOT (SQL/Cypher logical NOT: lower than comparisons, higher than AND/OR)
 		PREC_COMPARE, // == != < <= > >= in
 		PREC_BIT_OR, // |
 		PREC_BIT_XOR, // ^
@@ -85,6 +86,15 @@ public final class CelParser {
 		};
 	}
 
+	private static boolean canStartPrefix(CelTokenType type) {
+		return switch (type) {
+			case INT_LITERAL, FLOAT_LITERAL, DECIMAL_LITERAL, BOOL_LITERAL, STRING_LITERAL, IDENTIFIER, PARAMETER_REF,
+					BANG, MINUS, PLUS, TILDE, LPAREN, LBRACKET ->
+				true;
+			default -> false;
+		};
+	}
+
 	private CelAstNode parsePrefix(int depth) {
 		if (depth > MAX_PARSE_DEPTH) {
 			throw new IllegalArgumentException("CEL max nesting depth (256) exceeded");
@@ -98,7 +108,13 @@ public final class CelParser {
 			case DECIMAL_LITERAL -> CelAstNode.makeDecimal(t.text());
 			case BOOL_LITERAL -> CelAstNode.makeBool(t.boolVal());
 			case STRING_LITERAL -> CelAstNode.makeString(t.text());
-			case IDENTIFIER -> CelAstNode.makeIdent(t.text());
+			case IDENTIFIER -> {
+				if (t.text().equalsIgnoreCase("not") && canStartPrefix(curr.type())) {
+					CelAstNode operand = parsePrecedence(Precedence.PREC_NOT, depth + 1);
+					yield CelAstNode.makeUnary("!", operand);
+				}
+				yield CelAstNode.makeIdent(t.text());
+			}
 			case PARAMETER_REF -> CelAstNode.makeParam(t.text());
 			case BANG, MINUS, PLUS, TILDE -> {
 				CelAstNode operand = parsePrecedence(Precedence.PREC_UNARY, depth + 1);
@@ -141,31 +157,35 @@ public final class CelParser {
 			if (op.type() == CelTokenType.QUESTION) {
 				// Ternary conditional ? :
 				CelAstNode thenBranch = parseExpression(depth + 1);
-				match(CelTokenType.COLON);
+				if (!match(CelTokenType.COLON)) {
+					throw new IllegalArgumentException("Expected ':' in ternary conditional expression");
+				}
 				CelAstNode elseBranch = parsePrecedence(Precedence.PREC_CONDITIONAL, depth + 1);
 				left = CelAstNode.makeTernary(left, thenBranch, elseBranch);
 			} else if (op.type() == CelTokenType.DOT) {
 				// Field access target.field
-				if (curr.type() == CelTokenType.IDENTIFIER) {
-					String field = curr.text();
-					advance();
-					// Check if member call: target.func(args)
-					if (match(CelTokenType.LPAREN)) {
-						List<CelAstNode> args = new ArrayList<>();
-						args.add(left); // receiver is first arg
-						if (curr.type() != CelTokenType.RPAREN) {
+				if (curr.type() != CelTokenType.IDENTIFIER) {
+					throw new IllegalArgumentException(
+							"Expected field identifier after '.' (found '" + curr.text() + "')");
+				}
+				String field = curr.text();
+				advance();
+				// Check if member call: target.func(args)
+				if (match(CelTokenType.LPAREN)) {
+					List<CelAstNode> args = new ArrayList<>();
+					args.add(left); // receiver is first arg
+					if (curr.type() != CelTokenType.RPAREN) {
+						args.add(parseExpression(depth + 1));
+						while (match(CelTokenType.COMMA)) {
 							args.add(parseExpression(depth + 1));
-							while (match(CelTokenType.COMMA)) {
-								args.add(parseExpression(depth + 1));
-							}
 						}
-						if (!match(CelTokenType.RPAREN)) {
-							throw new IllegalArgumentException("Expected ')' after member call arguments");
-						}
-						left = CelAstNode.makeCall(field, args);
-					} else {
-						left = CelAstNode.makeMember(left, field);
 					}
+					if (!match(CelTokenType.RPAREN)) {
+						throw new IllegalArgumentException("Expected ')' after member call arguments");
+					}
+					left = CelAstNode.makeCall(field, args);
+				} else {
+					left = CelAstNode.makeMember(left, field);
 				}
 			} else if (op.type() == CelTokenType.LPAREN) {
 				// Function call ident(args)
@@ -179,9 +199,11 @@ public final class CelParser {
 				if (!match(CelTokenType.RPAREN)) {
 					throw new IllegalArgumentException("Expected ')' after function call arguments");
 				}
-				if (left.kind() == CelAstNode.Kind.IDENTIFIER) {
-					left = CelAstNode.makeCall(left.text(), args);
+				if (left.kind() != CelAstNode.Kind.IDENTIFIER) {
+					throw new IllegalArgumentException(
+							"Cannot invoke non-identifier expression of kind " + left.kind() + " as a function");
 				}
+				left = CelAstNode.makeCall(left.text(), args);
 			} else if (op.type() == CelTokenType.LBRACKET) {
 				CelAstNode index = parseExpression(depth + 1);
 				if (!match(CelTokenType.RBRACKET)) {
