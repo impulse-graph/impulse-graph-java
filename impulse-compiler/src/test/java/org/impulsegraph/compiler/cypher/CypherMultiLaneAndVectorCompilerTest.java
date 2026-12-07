@@ -54,7 +54,12 @@ public class CypherMultiLaneAndVectorCompilerTest {
 		Map<String, RelationSnapshot> rels = new LinkedHashMap<>();
 		rels.put("KNOWS", kRel);
 		rels.put("LIKES", lRel);
-		return new GraphSnapshot(arena, rels, Map.of());
+		org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedAttribute embAttr = new org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedAttribute(
+				"emb", (byte) 12, 2, 0L, 0L, 0L, embs.length * 4L, 0L, 0L);
+		org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain dom = new org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain(
+				0, "User", (byte) 0, (byte) 4, 4L, 0xFFFF, List.of(embAttr), List.of(embSeg),
+				List.of(MemorySegment.NULL), List.of(MemorySegment.NULL));
+		return new GraphSnapshot(arena, rels, Map.of(), Map.of(), Map.of("User", dom));
 	}
 
 	@Test

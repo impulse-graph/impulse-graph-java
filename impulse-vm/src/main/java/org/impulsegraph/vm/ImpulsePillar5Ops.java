@@ -1046,15 +1046,26 @@ public final class ImpulsePillar5Ops {
 			}
 			if (!attr.isValidAt(u))
 				continue;
-			double v = (attr.elemTag == ImpulseVector.TAG_F64) ? attr.f64Data[u] : (double) attr.i64Data[u];
+			double v = (attr.elemTag == ImpulseVector.TAG_F64)
+					? attr.f64Data[u]
+					: (attr.elemTag == ImpulseVector.TAG_U64
+							? ImpulseMath.u64ToF64(attr.i64Data[u])
+							: (double) attr.i64Data[u]);
+			if (Double.isNaN(v))
+				continue;
 			long lm = fa.mlMasks[i];
 			for (int l = 0; l < ac; l++) {
 				if ((lm & (1L << l)) == 0L)
 					continue;
 				boolean has = ((valid[l >>> 6] >>> (l & 63)) & 1L) != 0L;
 				if (subop == 0) {
-					acc[l] = has ? (acc[l] + v) : v;
-					valid[l >>> 6] |= (1L << (l & 63));
+					double s = has ? (acc[l] + v) : v;
+					if (Double.isNaN(s)) {
+						valid[l >>> 6] &= ~(1L << (l & 63));
+					} else {
+						acc[l] = s;
+						valid[l >>> 6] |= (1L << (l & 63));
+					}
 				} else if (subop == 1) {
 					acc[l] = has ? ImpulsePillar4MathOps.ieeeMinF64(acc[l], v) : v;
 					valid[l >>> 6] |= (1L << (l & 63));
@@ -1129,7 +1140,14 @@ public final class ImpulsePillar5Ops {
 			}
 		}
 		ImpulseVector col = view.getNodeAttr(dom, aid);
-		if (col == null || col.elemTag != ImpulseVector.TAG_EMB) {
+		ImpulseSnapshotView.OffHeapAttrColumn offCol = (col == null) ? view.getOffHeapNodeAttr(dom, aid) : null;
+		int colLen;
+		int offDim = 0;
+		if (col != null && col.elemTag == ImpulseVector.TAG_EMB) {
+			colLen = col.length;
+		} else if (offCol != null && (offDim = offCol.embDim()) > 0) {
+			colLen = offCol.count();
+		} else {
 			ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 			return;
 		}
@@ -1138,15 +1156,24 @@ public final class ImpulsePillar5Ops {
 			return;
 		}
 
-		double[] scores = ws.arena.allocDouble(col.length);
-		int[] ids = ws.arena.allocInt(col.length);
+		double[] scores = ws.arena.allocDouble(colLen);
+		int[] ids = ws.arena.allocInt(colLen);
+		double[] tmpRow = (offCol != null) ? ws.arena.allocDouble(offDim) : null;
 		int scoredCnt = 0;
-		for (int u = 0; u < col.length; u++) {
+		for (int u = 0; u < colLen; u++) {
 			if (mask != null && !mask.contains(u))
 				continue;
-			if (!col.isValidAt(u))
-				continue;
-			double sc = simMetric(1, q, qLen, col.embData[u], col.embData[u].length);
+			double sc;
+			if (col != null) {
+				if (!col.isValidAt(u))
+					continue;
+				sc = simMetric(1, q, qLen, col.embData[u], col.embData[u].length);
+			} else {
+				if (!offCol.isValidAt(u))
+					continue;
+				offCol.readEmbRow(u, offDim, tmpRow);
+				sc = simMetric(1, q, qLen, tmpRow, offDim);
+			}
 			if (!Double.isNaN(sc)) {
 				scores[scoredCnt] = sc;
 				ids[scoredCnt] = u;
@@ -1194,7 +1221,14 @@ public final class ImpulsePillar5Ops {
 		if (view == null)
 			return;
 		ImpulseVector col = view.getNodeAttr(dom, aid);
-		if (col == null || col.elemTag != ImpulseVector.TAG_EMB) {
+		ImpulseSnapshotView.OffHeapAttrColumn offCol = (col == null) ? view.getOffHeapNodeAttr(dom, aid) : null;
+		int colLen;
+		int offDim = 0;
+		if (col != null && col.elemTag == ImpulseVector.TAG_EMB) {
+			colLen = col.length;
+		} else if (offCol != null && (offDim = offCol.embDim()) > 0) {
+			colLen = offCol.count();
+		} else {
 			ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 			return;
 		}
@@ -1218,6 +1252,7 @@ public final class ImpulsePillar5Ops {
 			int n = ids.length;
 			double[] out = ws.arena.allocDoubleZeroed(n);
 			long[] valid = ws.arena.allocLongZeroed(Math.max(1, (n + 63) >>> 6));
+			double[] tmpRow = (offCol != null) ? ws.arena.allocDouble(offDim) : null;
 			boolean any = false;
 			for (int i = 0; i < n; i++) {
 				if (mask != null && !mask.contains(i))
@@ -1226,12 +1261,22 @@ public final class ImpulsePillar5Ops {
 					continue;
 				long u64 = ids.i64Data[i];
 				int u = (int) u64;
-				if (u64 < 0L || u < 0 || u >= col.length) {
+				if (u64 < 0L || u < 0 || u >= colLen) {
 					ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 					return;
 				}
-				if (col.isValidAt(u)) {
-					double sc = simMetric(metric, q, qLen, col.embData[u], col.embData[u].length);
+				if (col != null) {
+					if (col.isValidAt(u)) {
+						double sc = simMetric(metric, q, qLen, col.embData[u], col.embData[u].length);
+						if (!Double.isNaN(sc)) {
+							out[i] = sc;
+							valid[i >>> 6] |= (1L << (i & 63));
+							any = true;
+						}
+					}
+				} else if (offCol.isValidAt(u)) {
+					offCol.readEmbRow(u, offDim, tmpRow);
+					double sc = simMetric(metric, q, qLen, tmpRow, offDim);
 					if (!Double.isNaN(sc)) {
 						out[i] = sc;
 						valid[i >>> 6] |= (1L << (i & 63));
@@ -1254,6 +1299,8 @@ public final class ImpulsePillar5Ops {
 			int n = va.length;
 			double[] out = ws.arena.allocDoubleZeroed(n);
 			long[] valid = ws.arena.allocLongZeroed(Math.max(1, (n + 63) >>> 6));
+			double[] tmpA = (offCol != null) ? ws.arena.allocDouble(offDim) : null;
+			double[] tmpB = (offCol != null) ? ws.arena.allocDouble(offDim) : null;
 			boolean any = false;
 			for (int i = 0; i < n; i++) {
 				if (mask != null && !mask.contains(i))
@@ -1264,13 +1311,24 @@ public final class ImpulsePillar5Ops {
 				long v64 = vb.i64Data[i];
 				int u = (int) u64;
 				int v = (int) v64;
-				if (u64 < 0L || v64 < 0L || u < 0 || u >= col.length || v < 0 || v >= col.length) {
+				if (u64 < 0L || v64 < 0L || u < 0 || u >= colLen || v < 0 || v >= colLen) {
 					ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 					return;
 				}
-				if (col.isValidAt(u) && col.isValidAt(v)) {
-					double sc = simMetric(metric, col.embData[u], col.embData[u].length, col.embData[v],
-							col.embData[v].length);
+				if (col != null) {
+					if (col.isValidAt(u) && col.isValidAt(v)) {
+						double sc = simMetric(metric, col.embData[u], col.embData[u].length, col.embData[v],
+								col.embData[v].length);
+						if (!Double.isNaN(sc)) {
+							out[i] = sc;
+							valid[i >>> 6] |= (1L << (i & 63));
+							any = true;
+						}
+					}
+				} else if (offCol.isValidAt(u) && offCol.isValidAt(v)) {
+					offCol.readEmbRow(u, offDim, tmpA);
+					offCol.readEmbRow(v, offDim, tmpB);
+					double sc = simMetric(metric, tmpA, offDim, tmpB, offDim);
 					if (!Double.isNaN(sc)) {
 						out[i] = sc;
 						valid[i >>> 6] |= (1L << (i & 63));
@@ -1377,20 +1435,18 @@ public final class ImpulsePillar5Ops {
 		boolean scalarWValid = scalarW && ImpulsePillar4MathOps.isScalarF64BitsValid(ws, s2);
 		double scalarWVal = scalarWValid ? ImpulsePillar4MathOps.readScalarF64Bits(ws, s2) : Double.NaN;
 		ImpulseVector weightCol = null;
+		ImpulseSnapshotView.OffHeapAttrColumn offWeightCol = null;
 		if (!scalarW && attrId != 0xFFFF) {
 			weightCol = rel.edgeAttrs.get(attrId);
 			if (weightCol == null) {
-				ImpulseSnapshotView.OffHeapAttrColumn off = rel.offHeapEdgeAttrs.get(attrId);
-				if (off != null) {
-					weightCol = ImpulsePillar4Ops.materializeOffHeapColumn(ws, off);
-				}
+				offWeightCol = rel.offHeapEdgeAttrs.get(attrId);
 			}
-			if (weightCol == null) {
+			if (weightCol == null && offWeightCol == null) {
 				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 				return;
 			}
-			if (weightCol.elemTag != ImpulseVector.TAG_F64 && weightCol.elemTag != ImpulseVector.TAG_I64
-					&& weightCol.elemTag != ImpulseVector.TAG_U64) {
+			int wTag = (weightCol != null) ? weightCol.elemTag : offWeightCol.elemTag();
+			if (wTag != ImpulseVector.TAG_F64 && wTag != ImpulseVector.TAG_I64 && wTag != ImpulseVector.TAG_U64) {
 				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
 				return;
 			}
@@ -1461,7 +1517,7 @@ public final class ImpulsePillar5Ops {
 				for (int e = s; e < eEnd; e++) {
 					int v = rel.csrColTarget(e);
 					hits += relaxLaneEdgeFlat(u, uBase, v, v * k, e, k, semi, mask, scalarW, scalarWValid, scalarWVal,
-							weightCol, snapIn, snapInValid, outVals, outValid, outWit, outWitValid);
+							weightCol, offWeightCol, snapIn, snapInValid, outVals, outValid, outWit, outWitValid);
 				}
 			}
 		} else {
@@ -1477,7 +1533,7 @@ public final class ImpulsePillar5Ops {
 					int u = rel.cscColSource(p);
 					int e = rel.cscEdgeId(p);
 					hits += relaxLaneEdgeFlat(v, vBase, u, u * k, e, k, semi, mask, scalarW, scalarWValid, scalarWVal,
-							weightCol, snapIn, snapInValid, outVals, outValid, outWit, outWitValid);
+							weightCol, offWeightCol, snapIn, snapInValid, outVals, outValid, outWit, outWitValid);
 				}
 			}
 		}
@@ -1490,7 +1546,8 @@ public final class ImpulsePillar5Ops {
 
 	private static int relaxLaneEdgeFlat(int u, int uBase, int v, int vBase, int e, int k, int semi,
 			ImpulseFrontier mask, boolean scalarW, boolean scalarWValid, double scalarWVal, ImpulseVector weightCol,
-			double[] snapIn, byte[] snapInValid, double[] outVals, byte[] outValid, long[] outWit, byte[] outWitValid) {
+			ImpulseSnapshotView.OffHeapAttrColumn offWeightCol, double[] snapIn, byte[] snapInValid, double[] outVals,
+			byte[] outValid, long[] outWit, byte[] outWitValid) {
 		if (mask != null && !mask.contains(v))
 			return 0;
 		double w;
@@ -1498,12 +1555,20 @@ public final class ImpulsePillar5Ops {
 			if (!scalarWValid)
 				return 0;
 			w = scalarWVal;
-		} else if (weightCol == null) {
-			w = 1.0;
-		} else {
+		} else if (weightCol != null) {
 			if (!weightCol.isValidAt(e))
 				return 0;
-			w = (weightCol.elemTag == ImpulseVector.TAG_F64) ? weightCol.f64Data[e] : (double) weightCol.i64Data[e];
+			w = (weightCol.elemTag == ImpulseVector.TAG_F64)
+					? weightCol.f64Data[e]
+					: (weightCol.elemTag == ImpulseVector.TAG_U64
+							? ImpulseMath.u64ToF64(weightCol.i64Data[e])
+							: (double) weightCol.i64Data[e]);
+		} else if (offWeightCol != null) {
+			if (e < 0 || e >= offWeightCol.count() || !offWeightCol.isValidAt(e))
+				return 0;
+			w = offWeightCol.readF64(e);
+		} else {
+			w = 1.0;
 		}
 		int hits = 0;
 		for (int l = 0; l < k; l++) {
@@ -1794,20 +1859,31 @@ public final class ImpulsePillar5Ops {
 			for (int i = 0; i < n; i++) {
 				if (!v.isValidAt(i))
 					continue;
-				double x = (v.elemTag == ImpulseVector.TAG_F64) ? v.f64Data[i] : (double) v.i64Data[i];
+				double x = (v.elemTag == ImpulseVector.TAG_F64)
+						? v.f64Data[i]
+						: (v.elemTag == ImpulseVector.TAG_U64
+								? ImpulseMath.u64ToF64(v.i64Data[i])
+								: (double) v.i64Data[i]);
 				normSq += x * x;
 			}
 			double norm = Math.sqrt(normSq);
 			double[] out = ws.arena.allocDoubleZeroed(n);
-			long[] valid;
+			long[] valid = ws.arena.allocLongZeroed(Math.max(1, (n + 63) >>> 6));
 			if (norm == 0.0) {
-				valid = ws.arena.allocValidAllTrue(n);
+				for (int i = 0; i < n; i++) {
+					if (v.isValidAt(i)) {
+						valid[i >>> 6] |= (1L << (i & 63));
+					}
+				}
 			} else {
-				valid = ws.arena.allocLongZeroed(Math.max(1, (n + 63) >>> 6));
 				for (int i = 0; i < n; i++) {
 					if (!v.isValidAt(i))
 						continue;
-					double x = (v.elemTag == ImpulseVector.TAG_F64) ? v.f64Data[i] : (double) v.i64Data[i];
+					double x = (v.elemTag == ImpulseVector.TAG_F64)
+							? v.f64Data[i]
+							: (v.elemTag == ImpulseVector.TAG_U64
+									? ImpulseMath.u64ToF64(v.i64Data[i])
+									: (double) v.i64Data[i]);
 					out[i] = x / norm;
 					valid[i >>> 6] |= (1L << (i & 63));
 				}
@@ -1826,29 +1902,41 @@ public final class ImpulsePillar5Ops {
 		if (view == null)
 			return;
 		ImpulseVector col = view.getNodeAttr(dom, aid);
-		if (col == null || col.elemTag != ImpulseVector.TAG_EMB) {
+		ImpulseSnapshotView.OffHeapAttrColumn offCol = (col == null) ? view.getOffHeapNodeAttr(dom, aid) : null;
+		int colLen;
+		int dim;
+		if (col != null && col.elemTag == ImpulseVector.TAG_EMB) {
+			colLen = col.length;
+			dim = col.embDim;
+		} else if (offCol != null && (dim = offCol.embDim()) > 0) {
+			colLen = offCol.count();
+		} else {
 			ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 			return;
 		}
-		int dim = col.embDim;
 		if (subop == 0) { // load_node
 			if (!ws.isRValid(s1)) {
 				ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
 				return;
 			}
 			long u64 = ws.rRegs[s1];
-			if (u64 < 0L || u64 >= col.length) {
+			if (u64 < 0L || u64 >= colLen) {
 				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 				return;
 			}
 			int u = (int) u64;
-			if (!col.isValidAt(u)) {
+			boolean validRow = (col != null) ? col.isValidAt(u) : offCol.isValidAt(u);
+			if (!validRow) {
 				ws.vVectors[dst] = ws.arena.allocF64(ws.arena.allocDoubleZeroed(dim), dim,
 						ws.arena.allocLongZeroed(Math.max(1, (dim + 63) >>> 6)));
 				ws.zf = true;
 			} else {
 				double[] copy = ws.arena.allocDouble(dim);
-				System.arraycopy(col.embData[u], 0, copy, 0, dim);
+				if (col != null) {
+					System.arraycopy(col.embData[u], 0, copy, 0, dim);
+				} else {
+					offCol.readEmbRow(u, dim, copy);
+				}
 				ws.vVectors[dst] = ws.arena.allocF64(copy, dim, ws.arena.allocValidAllTrue(dim));
 				ws.zf = false;
 			}
@@ -1864,17 +1952,27 @@ public final class ImpulsePillar5Ops {
 			return;
 		}
 		double[] acc = ws.arena.allocDoubleZeroed(dim);
+		double[] tmpRow = (offCol != null) ? ws.arena.allocDouble(dim) : null;
 		int cnt = 0;
 		int fCard = fa.cardinality();
 		int[] fIds = ws.arena.allocInt(Math.max(1, fCard));
 		int fn = fa.toSortedArrayInto(fIds);
 		for (int fi = 0; fi < fn; fi++) {
 			int u = fIds[fi];
-			if (u >= 0 && u < col.length && col.isValidAt(u)) {
-				cnt++;
-				double[] r = col.embData[u];
-				for (int i = 0; i < dim; i++)
-					acc[i] += r[i];
+			if (u >= 0 && u < colLen) {
+				if (col != null) {
+					if (col.isValidAt(u)) {
+						cnt++;
+						double[] r = col.embData[u];
+						for (int i = 0; i < dim; i++)
+							acc[i] += r[i];
+					}
+				} else if (offCol.isValidAt(u)) {
+					cnt++;
+					offCol.readEmbRow(u, dim, tmpRow);
+					for (int i = 0; i < dim; i++)
+						acc[i] += tmpRow[i];
+				}
 			}
 		}
 		if (cnt > 0 && subop == 1) {

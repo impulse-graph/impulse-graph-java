@@ -69,8 +69,20 @@ public final class ImpulseArena {
 		// thread.
 	}
 
-	/** O(1) zero-allocation rewind between queries. */
+	/** O(1) zero-allocation rewind between queries (clears object-pool refs). */
 	public void reset() {
+		for (int i = 0; i < stringPos; i++) {
+			if (stringPool[i] != null) {
+				Arrays.fill(stringPool[i], null);
+			}
+		}
+		for (int i = 0; i < vecPos; i++) {
+			ImpulseVector v = vecPool[i];
+			if (v != null) {
+				v.strData = null;
+				v.embData = null;
+			}
+		}
 		longPos = 0;
 		doublePos = 0;
 		intPos = 0;

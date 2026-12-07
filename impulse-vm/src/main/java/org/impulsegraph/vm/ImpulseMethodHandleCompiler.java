@@ -203,7 +203,7 @@ public final class ImpulseMethodHandleCompiler {
 				if (op == ImpulseIsaTables.OP_JMP || op == ImpulseIsaTables.OP_JCC
 						|| op == ImpulseIsaTables.OP_LOOP_DECR || op == ImpulseIsaTables.OP_CALL) {
 					int imm32 = (int) (w >>> 32);
-					int target = (op == ImpulseIsaTables.OP_CALL) ? (pc + (short) (imm32 & 0xFFFF)) : (pc + imm32);
+					int target = pc + imm32;
 					if (target >= 0 && target < n)
 						isLeader[target] = true;
 				} else if (op == ImpulseIsaTables.OP_WALK_MORSEL || op == ImpulseIsaTables.OP_FILTER_MORSEL) {

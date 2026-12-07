@@ -109,7 +109,8 @@ public final class ImpulseImpbContainer {
 		int reserved = Short.toUnsignedInt(buf.getShort());
 		long checksum = buf.getLong();
 
-		if (magic != MAGIC || ver != ISA_VERSION || (hdrFlags & 0xFE) != 0 || reserved != 0 || codeWordCount <= 0) {
+		if (magic != MAGIC || ver != ISA_VERSION || (hdrFlags & 0xFE) != 0 || reserved != 0 || codeWordCount <= 0
+				|| constPoolBytes < 0 || entryPc < 0 || entryPc >= codeWordCount) {
 			throw new IllegalArgumentException("Invalid .impb v0.11 header");
 		}
 		long codeBytesLen = (long) codeWordCount * 8L;
@@ -220,9 +221,13 @@ public final class ImpulseImpbContainer {
 		int reserved = buf.getInt();
 		if (reserved != 0)
 			throw new IllegalArgumentException("Non-zero const_pool reserved field");
+		if (count < 0 || (long) count * 16L > (long) (len - 8))
+			throw new IllegalArgumentException("Invalid const_pool entry count: " + count);
 		List<ConstPoolEntry> out = new ArrayList<>(count);
 		int off = 8;
 		for (int i = 0; i < count; i++) {
+			if (off < 0 || len - off < 16)
+				throw new IllegalArgumentException("Truncated const_pool entry header at index " + i);
 			buf.position(off);
 			int id = buf.getInt();
 			int kind = Byte.toUnsignedInt(buf.get());
@@ -231,11 +236,17 @@ public final class ImpulseImpbContainer {
 			int elemCount = buf.getInt();
 			int extra = buf.getInt();
 			off += 16;
+			if (elemCount < 0)
+				throw new IllegalArgumentException("Negative const_pool elemCount: " + elemCount);
 			if (kind == CP_KIND_STR) {
+				if (elemCount > len - off)
+					throw new IllegalArgumentException("Truncated const_pool string entry");
 				String s = new String(bytes, baseOff + off, elemCount, StandardCharsets.UTF_8);
 				out.add(ConstPoolEntry.ofStr(id, s));
 				off = (off + elemCount + 7) & ~7;
 			} else if (kind == CP_KIND_FRONTIER) {
+				if ((long) elemCount * 8L > (long) (len - off))
+					throw new IllegalArgumentException("Truncated const_pool frontier entry");
 				long[] ids = new long[elemCount];
 				buf.position(off);
 				for (int k = 0; k < elemCount; k++)
@@ -247,6 +258,8 @@ public final class ImpulseImpbContainer {
 				long[] validBits = null;
 				buf.position(off);
 				if ((flags & 1) != 0 && nWords > 0) {
+					if ((long) nWords * 8L > (long) (len - off))
+						throw new IllegalArgumentException("Truncated const_pool validBits");
 					validBits = new long[nWords];
 					for (int k = 0; k < nWords; k++)
 						validBits[k] = buf.getLong();
@@ -254,6 +267,8 @@ public final class ImpulseImpbContainer {
 				}
 				ImpulseVector vec;
 				if (elemTag == ImpulseVector.TAG_I64 || elemTag == ImpulseVector.TAG_U64) {
+					if ((long) elemCount * 8L > (long) (len - off))
+						throw new IllegalArgumentException("Truncated const_pool i64/u64 vector");
 					long[] d = new long[elemCount];
 					for (int k = 0; k < elemCount; k++)
 						d[k] = buf.getLong();
@@ -262,24 +277,34 @@ public final class ImpulseImpbContainer {
 							: ImpulseVector.ofI64(d, validBits);
 					off += elemCount * 8;
 				} else if (elemTag == ImpulseVector.TAG_F64) {
+					if ((long) elemCount * 8L > (long) (len - off))
+						throw new IllegalArgumentException("Truncated const_pool f64 vector");
 					double[] d = new double[elemCount];
 					for (int k = 0; k < elemCount; k++)
 						d[k] = buf.getDouble();
 					vec = ImpulseVector.ofF64(d, validBits);
 					off += elemCount * 8;
 				} else if (elemTag == ImpulseVector.TAG_BOOL_3VL) {
+					if ((long) nWords * 8L > (long) (len - off))
+						throw new IllegalArgumentException("Truncated const_pool bool3vl vector");
 					long[] d = new long[nWords];
 					for (int k = 0; k < nWords; k++)
 						d[k] = buf.getLong();
 					vec = ImpulseVector.ofBool3vl(elemCount, validBits, d);
 					off += nWords * 8;
 				} else if (elemTag == ImpulseVector.TAG_STR) {
+					if ((long) elemCount * 4L > (long) (len - off))
+						throw new IllegalArgumentException("Truncated const_pool string vector");
 					String[] d = new String[elemCount];
 					for (int k = 0; k < elemCount; k++) {
+						if (len - off < 4)
+							throw new IllegalArgumentException("Truncated const_pool string length");
 						int slen = buf.getInt();
 						off += 4;
 						if (slen == -1) {
 							d[k] = null;
+						} else if (slen < 0 || slen > len - off) {
+							throw new IllegalArgumentException("Invalid const_pool string length: " + slen);
 						} else {
 							d[k] = new String(bytes, baseOff + off, slen, StandardCharsets.UTF_8);
 							off += slen;

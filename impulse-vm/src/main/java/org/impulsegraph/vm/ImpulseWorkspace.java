@@ -94,7 +94,7 @@ public final class ImpulseWorkspace {
 	public long nextStrHandle = 1L;
 	public final ImpulseVector[] outputSlots = new ImpulseVector[16];
 	public int outputSlotMask;
-	private Map<Integer, ImpulseVector> overflowOutputs;
+	Map<Integer, ImpulseVector> overflowOutputs;
 	public final Map<Integer, ImpulseVector> outputs = new java.util.AbstractMap<>() {
 		@Override
 		public ImpulseVector get(Object key) {

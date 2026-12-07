@@ -89,6 +89,8 @@ public final class ImpulsePillar4MathOps {
 	private static double vecToF64(ImpulseVector v, int i) {
 		if (v.elemTag == ImpulseVector.TAG_F64)
 			return v.f64Data[i];
+		if (v.elemTag == ImpulseVector.TAG_U64)
+			return ImpulseMath.u64ToF64(v.i64Data[i]);
 		return (double) v.i64Data[i];
 	}
 

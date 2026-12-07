@@ -181,12 +181,12 @@ public final class GraphContextImpl implements GraphContext {
 				} catch (Exception ignored) {
 					// Best-effort close on retired snapshot
 				}
-			}
-			if (ownedArena != null) {
-				try {
-					ownedArena.close();
-				} catch (Exception ignored) {
-					// Arena may already be closed by snapshot.close()
+				if (ownedArena != null) {
+					try {
+						ownedArena.close();
+					} catch (Exception ignored) {
+						// Arena may already be closed by snapshot.close()
+					}
 				}
 			}
 		}
@@ -339,16 +339,20 @@ public final class GraphContextImpl implements GraphContext {
 		Objects.requireNonNull(language, "language must not be null");
 		Objects.requireNonNull(source, "source must not be null");
 		Map<String, String> normalized = normalizeAndFilterParamTypes(source, paramTypes);
-		ActiveEpoch ep = pinActiveEpoch();
+		PlanKey key = new PlanKey(language, source, normalized);
+		swapLock.lock();
 		try {
-			PlanKey key = new PlanKey(language, source, normalized);
+			if (closed.get()) {
+				throw new IllegalStateException("GraphContext is closed");
+			}
+			ActiveEpoch ep = activeEpoch.get();
 			ep.pinnedPlans.computeIfAbsent(key, k -> {
 				BoundPlan existing = ep.adHocPlans.remove(k);
 				return existing != null ? existing : compilePlan(ep, k);
 			});
 			ep.adHocPlans.remove(key);
 		} finally {
-			ep.unpin();
+			swapLock.unlock();
 		}
 	}
 
@@ -521,6 +525,7 @@ public final class GraphContextImpl implements GraphContext {
 		BoundPlan plan = resolveOrCompilePlan(ep, language, source, effectiveParams.paramTypeSignature());
 
 		ImpulseWorkspace ws;
+		QueryWorkspaceImpl acquiredCallerWs = null;
 		boolean borrowedFromPool = (callerWorkspace == null);
 		if (borrowedFromPool) {
 			ws = borrowWorkspace(ep.maxDomainCard);
@@ -529,7 +534,17 @@ public final class GraphContextImpl implements GraphContext {
 				throw new IllegalArgumentException(
 						"Unsupported QueryWorkspace implementation: " + callerWorkspace.getClass().getName());
 			}
-			ws = qwi.unwrapFor(ep.maxDomainCard);
+			if (!qwi.tryAcquireUse()) {
+				throw new IllegalStateException(
+						"QueryWorkspace is already in use by another concurrent query execution");
+			}
+			acquiredCallerWs = qwi;
+			try {
+				ws = qwi.unwrapFor(ep.maxDomainCard);
+			} catch (Throwable t) {
+				qwi.releaseUse();
+				throw t;
+			}
 		}
 
 		try {
@@ -557,6 +572,8 @@ public final class GraphContextImpl implements GraphContext {
 			ws.params.clear();
 			if (borrowedFromPool) {
 				releaseWorkspace(ws);
+			} else if (acquiredCallerWs != null) {
+				acquiredCallerWs.releaseUse();
 			}
 		}
 	}

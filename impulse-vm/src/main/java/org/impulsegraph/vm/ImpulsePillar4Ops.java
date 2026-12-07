@@ -325,7 +325,25 @@ public final class ImpulsePillar4Ops {
 	private static double vecElemAsF64(ImpulseVector v, int i) {
 		if (v.elemTag == ImpulseVector.TAG_F64)
 			return v.f64Data[i];
+		if (v.elemTag == ImpulseVector.TAG_U64)
+			return ImpulseMath.u64ToF64(v.i64Data[i]);
 		return (double) v.i64Data[i];
+	}
+
+	private static int compareUtf8(String a, String b) {
+		int lenA = a.length(), lenB = b.length();
+		int lim = Math.min(lenA, lenB);
+		for (int i = 0; i < lim; i++) {
+			char ca = a.charAt(i);
+			char cb = b.charAt(i);
+			if (ca != cb) {
+				if (ca < 0xD800 && cb < 0xD800) {
+					return ca - cb;
+				}
+				return Arrays.compareUnsigned(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
+			}
+		}
+		return lenA - lenB;
 	}
 
 	private static void writeVecElemToScalar(ImpulseWorkspace ws, int dst, ImpulseVector col, int idx) {
@@ -1348,10 +1366,10 @@ public final class ImpulsePillar4Ops {
 			boolean ok = switch (subop) {
 				case SUBOP_VEC_STR_PRED_EQ -> a.equals(b);
 				case SUBOP_VEC_STR_PRED_NE -> !a.equals(b);
-				case SUBOP_VEC_STR_PRED_LT -> a.compareTo(b) < 0;
-				case SUBOP_VEC_STR_PRED_LE -> a.compareTo(b) <= 0;
-				case SUBOP_VEC_STR_PRED_GT -> a.compareTo(b) > 0;
-				case SUBOP_VEC_STR_PRED_GE -> a.compareTo(b) >= 0;
+				case SUBOP_VEC_STR_PRED_LT -> compareUtf8(a, b) < 0;
+				case SUBOP_VEC_STR_PRED_LE -> compareUtf8(a, b) <= 0;
+				case SUBOP_VEC_STR_PRED_GT -> compareUtf8(a, b) > 0;
+				case SUBOP_VEC_STR_PRED_GE -> compareUtf8(a, b) >= 0;
 				case SUBOP_VEC_STR_PRED_STARTS_WITH -> a.startsWith(b);
 				case SUBOP_VEC_STR_PRED_ENDS_WITH -> a.endsWith(b);
 				case SUBOP_VEC_STR_PRED_CONTAINS -> a.contains(b);
@@ -1382,16 +1400,32 @@ public final class ImpulsePillar4Ops {
 		int words = Math.max(1, (n + 63) >>> 6);
 
 		ImpulseVector vt = tIsR ? null : ws.vVectors[s2];
-		if (!tIsR && vt != null && (vt.elemTag == ImpulseVector.TAG_I64 || vt.elemTag == ImpulseVector.TAG_U64)) {
-			if (vt.length != n) {
+		ImpulseVector vfPeek = fIsR ? null : ws.vVectors[s3];
+		boolean tIntVec = !tIsR && vt != null
+				&& (vt.elemTag == ImpulseVector.TAG_I64 || vt.elemTag == ImpulseVector.TAG_U64);
+		boolean fIntVec = !fIsR && vfPeek != null
+				&& (vfPeek.elemTag == ImpulseVector.TAG_I64 || vfPeek.elemTag == ImpulseVector.TAG_U64);
+		int r2Ty = tIsR ? ws.readRType(s2) : SCALAR_NULL_UNSET;
+		int r3Ty = fIsR ? ws.readRType(s3) : SCALAR_NULL_UNSET;
+		boolean bothScalarInt = tIsR && fIsR && r2Ty != SCALAR_F64 && r3Ty != SCALAR_F64
+				&& (r2Ty == SCALAR_I64 || r2Ty == SCALAR_U64 || r3Ty == SCALAR_I64 || r3Ty == SCALAR_U64);
+		if (tIntVec || (tIsR && fIntVec) || bothScalarInt) {
+			int intTag = tIntVec
+					? vt.elemTag
+					: (fIntVec
+							? vfPeek.elemTag
+							: ((r2Ty == SCALAR_U64 || r3Ty == SCALAR_U64)
+									? ImpulseVector.TAG_U64
+									: ImpulseVector.TAG_I64));
+			if (!tIsR && vt.length != n) {
 				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 				return;
 			}
-			boolean isU = (vt.elemTag == ImpulseVector.TAG_U64);
+			boolean isU = (intTag == ImpulseVector.TAG_U64);
 			ImpulseVector vf = null;
 			if (!fIsR) {
-				vf = ws.vVectors[s3];
-				if (vf == null || vf.elemTag != vt.elemTag) {
+				vf = vfPeek;
+				if (vf == null || vf.elemTag != intTag) {
 					ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
 					return;
 				}
@@ -1400,6 +1434,8 @@ public final class ImpulsePillar4Ops {
 					return;
 				}
 			}
+			boolean stValid = tIsR && ws.isRValid(s2);
+			long stVal = ws.rRegs[s2];
 			boolean sfValid = fIsR && ws.isRValid(s3);
 			long sfVal = ws.rRegs[s3];
 			long[] out = ws.arena.allocLongZeroed(n);
@@ -1410,7 +1446,12 @@ public final class ImpulsePillar4Ops {
 				if (!cv && !isCase)
 					continue;
 				if (cv && cd) {
-					if (vt.isValidAt(i)) {
+					if (tIsR) {
+						if (stValid) {
+							out[i] = stVal;
+							outValid[i >>> 6] |= (1L << (i & 63));
+						}
+					} else if (vt.isValidAt(i)) {
 						out[i] = vt.i64Data[i];
 						outValid[i >>> 6] |= (1L << (i & 63));
 					}
@@ -2849,13 +2890,13 @@ public final class ImpulsePillar4Ops {
 						keep = switch (subop) {
 							case SUBOP_INDEX_SCAN_EQ -> x.equals(loStr);
 							case SUBOP_INDEX_SCAN_BETWEEN_CC ->
-								hiStr != null && x.compareTo(loStr) >= 0 && x.compareTo(hiStr) <= 0;
+								hiStr != null && compareUtf8(x, loStr) >= 0 && compareUtf8(x, hiStr) <= 0;
 							case SUBOP_INDEX_SCAN_BETWEEN_CO ->
-								hiStr != null && x.compareTo(loStr) >= 0 && x.compareTo(hiStr) < 0;
-							case SUBOP_INDEX_SCAN_LT -> x.compareTo(loStr) < 0;
-							case SUBOP_INDEX_SCAN_LE -> x.compareTo(loStr) <= 0;
-							case SUBOP_INDEX_SCAN_GT -> x.compareTo(loStr) > 0;
-							case SUBOP_INDEX_SCAN_GE -> x.compareTo(loStr) >= 0;
+								hiStr != null && compareUtf8(x, loStr) >= 0 && compareUtf8(x, hiStr) < 0;
+							case SUBOP_INDEX_SCAN_LT -> compareUtf8(x, loStr) < 0;
+							case SUBOP_INDEX_SCAN_LE -> compareUtf8(x, loStr) <= 0;
+							case SUBOP_INDEX_SCAN_GT -> compareUtf8(x, loStr) > 0;
+							case SUBOP_INDEX_SCAN_GE -> compareUtf8(x, loStr) >= 0;
 							default -> false;
 						};
 					}
@@ -2870,14 +2911,32 @@ public final class ImpulsePillar4Ops {
 
 	// --- 0x55 OP_MAP_KEYS_TO_DENSE ---
 
-	private static int lookupKey(String[] catalog, String key) {
-		if (catalog == null || key == null)
+	private static int lookupKey(String[] catalog, ImpulseSnapshotView.KeyResolver resolver, String key) {
+		if (key == null)
 			return -1;
-		for (int i = 0; i < catalog.length; i++) {
-			if (key.equals(catalog[i]))
-				return i;
+		if (catalog != null) {
+			for (int i = 0; i < catalog.length; i++) {
+				if (key.equals(catalog[i]))
+					return i;
+			}
+			return -1;
 		}
-		return -1;
+		return resolver != null ? resolver.resolveDenseId(key) : -1;
+	}
+
+	private static String resolveKeyAt(String[] catalog, ImpulseSnapshotView.KeyResolver resolver, int denseId) {
+		if (catalog != null) {
+			return (denseId >= 0 && denseId < catalog.length) ? catalog[denseId] : null;
+		}
+		return (resolver != null && denseId >= 0 && denseId < resolver.nodeCount())
+				? resolver.resolveKey(denseId)
+				: null;
+	}
+
+	private static int keyCatalogLength(String[] catalog, ImpulseSnapshotView.KeyResolver resolver) {
+		if (catalog != null)
+			return catalog.length;
+		return resolver != null ? resolver.nodeCount() : -1;
 	}
 
 	private static void execMapKeysToDense(ImpulseWorkspace ws, ImpulseInterpreter.SnapshotBinding bind, int subop,
@@ -2890,7 +2949,8 @@ public final class ImpulsePillar4Ops {
 			return;
 		}
 		String[] catalog = view.getKeyCatalog(domId);
-		if (catalog == null) {
+		ImpulseSnapshotView.KeyResolver resolver = (catalog == null) ? view.offHeapKeyResolvers.get(domId) : null;
+		if (catalog == null && resolver == null) {
 			ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 			return;
 		}
@@ -2927,7 +2987,7 @@ public final class ImpulsePillar4Ops {
 				for (int i = 0; i < sv.length; i++) {
 					if (!sv.isValidAt(i))
 						continue;
-					int id = lookupKey(catalog, sv.strData[i]);
+					int id = lookupKey(catalog, resolver, sv.strData[i]);
 					if (id >= 0 && id < domCard)
 						out.add(id);
 				}
@@ -2949,7 +3009,7 @@ public final class ImpulsePillar4Ops {
 				for (int i = 0; i < n; i++) {
 					if (!sv.isValidAt(i))
 						continue;
-					int id = lookupKey(catalog, sv.strData[i]);
+					int id = lookupKey(catalog, resolver, sv.strData[i]);
 					if (id >= 0 && id < domCard) {
 						out[i] = id & 0xFFFFFFFFL;
 						outValid[i >>> 6] |= (1L << (i & 63));
@@ -2976,7 +3036,7 @@ public final class ImpulsePillar4Ops {
 					ws.pc++;
 					return;
 				}
-				int id = lookupKey(catalog, key);
+				int id = lookupKey(catalog, resolver, key);
 				if (id < 0 || id >= domCard) {
 					ws.writeRNull(dst);
 					ws.zf = true;
@@ -2995,10 +3055,14 @@ public final class ImpulsePillar4Ops {
 				}
 				ImpulseFrontier fSrc = ws.fRegs[s1];
 				String[] srcCatalog = view.getKeyCatalog(fSrc.domainId);
-				if (srcCatalog == null) {
+				ImpulseSnapshotView.KeyResolver srcResolver = (srcCatalog == null)
+						? view.offHeapKeyResolvers.get(fSrc.domainId)
+						: null;
+				if (srcCatalog == null && srcResolver == null) {
 					ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 					return;
 				}
+				int srcLen = keyCatalogLength(srcCatalog, srcResolver);
 				if (accum) {
 					if (!ws.isFInitialized(dst) || ws.fRegs[dst].multiLane) {
 						ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
@@ -3019,8 +3083,8 @@ public final class ImpulsePillar4Ops {
 				int fCnt = fSrc.toSortedArrayInto(fIds);
 				for (int i = 0; i < fCnt; i++) {
 					int u = fIds[i];
-					if (u >= 0 && u < srcCatalog.length) {
-						int tid = lookupKey(catalog, srcCatalog[u]);
+					if (u >= 0 && u < srcLen) {
+						int tid = lookupKey(catalog, resolver, resolveKeyAt(srcCatalog, srcResolver, u));
 						if (tid >= 0 && tid < domCard)
 							out.add(tid);
 					}
@@ -3046,10 +3110,12 @@ public final class ImpulsePillar4Ops {
 			return;
 		}
 		String[] catalog = view.getKeyCatalog(domId);
-		if (catalog == null) {
+		ImpulseSnapshotView.KeyResolver resolver = (catalog == null) ? view.offHeapKeyResolvers.get(domId) : null;
+		if (catalog == null && resolver == null) {
 			ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 			return;
 		}
+		int catLen = keyCatalogLength(catalog, resolver);
 		switch (subop) {
 			case SUBOP_MAP_DENSE_TO_KEYS_VEC -> {
 				ImpulseVector iv = ws.vVectors[s1];
@@ -3063,11 +3129,11 @@ public final class ImpulsePillar4Ops {
 					if (!iv.isValidAt(i))
 						continue;
 					long u = iv.i64Data[i];
-					if (u < 0L || u >= catalog.length) {
+					if (u < 0L || u >= catLen) {
 						ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 						return;
 					}
-					out[i] = catalog[(int) u];
+					out[i] = resolveKeyAt(catalog, resolver, (int) u);
 				}
 				ws.vVectors[dst] = ws.arena.allocStr(out, n);
 				ws.pc++;
@@ -3088,11 +3154,11 @@ public final class ImpulsePillar4Ops {
 				String[] out = ws.arena.allocStringZeroed(cnt);
 				for (int i = 0; i < cnt; i++) {
 					int u = ids[i];
-					if (u < 0 || u >= catalog.length) {
+					if (u < 0 || u >= catLen) {
 						ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 						return;
 					}
-					out[i] = catalog[u];
+					out[i] = resolveKeyAt(catalog, resolver, u);
 				}
 				ws.vVectors[dst] = ws.arena.allocStr(out, cnt);
 				ws.pc++;
@@ -3104,11 +3170,11 @@ public final class ImpulsePillar4Ops {
 					return;
 				}
 				long u = ws.rRegs[s1];
-				if (u < 0L || u >= catalog.length) {
+				if (u < 0L || u >= catLen) {
 					ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 					return;
 				}
-				String s = catalog[(int) u];
+				String s = resolveKeyAt(catalog, resolver, (int) u);
 				if (s == null) {
 					ws.writeRNull(dst);
 				} else {

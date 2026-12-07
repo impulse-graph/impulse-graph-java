@@ -82,23 +82,6 @@ public final class ImpulseSnapshotAdapter {
 							&& !offSeg.equals(MemorySegment.NULL);
 					if (hasData || hasVarOffsets) {
 						MemorySegment effData = hasData ? dataSeg : MemorySegment.NULL;
-						if (hasData && nodeCount > 0
-								&& (baseType == 12 || ("emb".equalsIgnoreCase(attr.name()) && baseType == 9
-										&& dataSeg.byteSize() >= nodeCount * 4L
-										&& (dataSeg.byteSize() % (nodeCount * 4L)) == 0))) {
-							int dim = (int) (dataSeg.byteSize() / (nodeCount * 4L));
-							if (dim > 0) {
-								double[][] rows = new double[(int) nodeCount][dim];
-								for (int u = 0; u < (int) nodeCount; u++) {
-									for (int d = 0; d < dim; d++) {
-										rows[u][d] = dataSeg.get(java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED,
-												((long) u * dim + d) * 4L);
-									}
-								}
-								nodeEmbAttrs.put(ImpulseSnapshotView.domAttrKey(did, a),
-										ImpulseVector.ofEmb(dim, rows));
-							}
-						}
 						validateAttrBounds(attr.typeCode(), (int) nodeCount, effData, offSeg,
 								domName + "." + attr.name());
 						offHeapNodeAttrs.put(ImpulseSnapshotView.domAttrKey(did, a),
@@ -117,6 +100,10 @@ public final class ImpulseSnapshotAdapter {
 						@Override
 						public String resolveKey(int denseId) {
 							return ld.resolveKey(denseId);
+						}
+						@Override
+						public int resolveDenseId(String key) {
+							return (int) ld.resolveDenseId(key);
 						}
 					});
 				}
@@ -254,23 +241,6 @@ public final class ImpulseSnapshotAdapter {
 					MemorySegment seg = attrSegs.get(a);
 					if (seg == null || seg.equals(MemorySegment.NULL) || seg.byteSize() == 0)
 						continue;
-					String aname = (rel instanceof org.impulsegraph.storage.csr.RelationSnapshot crs)
-							? crs.getAttributeName(a)
-							: null;
-					int nDom = rel.getNodeCount();
-					if ("emb".equalsIgnoreCase(aname) && nDom > 0 && seg.byteSize() >= (long) nDom * 4L
-							&& (seg.byteSize() % ((long) nDom * 4L)) == 0) {
-						int dim = (int) (seg.byteSize() / ((long) nDom * 4L));
-						double[][] rows = new double[nDom][dim];
-						for (int u = 0; u < nDom; u++) {
-							for (int d = 0; d < dim; d++) {
-								rows[u][d] = seg.get(java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED,
-										((long) u * dim + d) * 4L);
-							}
-						}
-						nodeEmbAttrs.putIfAbsent(ImpulseSnapshotView.domAttrKey(rel.getSrcDomainId(), 0),
-								ImpulseVector.ofEmb(dim, rows));
-					}
 					byte actualType = (rel instanceof org.impulsegraph.storage.csr.RelationSnapshot crs)
 							? crs.getAttributeTypeCode(a)
 							: (byte) 0;

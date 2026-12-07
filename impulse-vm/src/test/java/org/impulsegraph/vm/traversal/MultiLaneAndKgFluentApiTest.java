@@ -74,7 +74,12 @@ public class MultiLaneAndKgFluentApiTest {
 		meta.put("key.Entity.3", "gene_Y");
 		meta.put("key.Entity.4", "disease_Z");
 
-		return new GraphSnapshot(arena, relMap, meta);
+		org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedAttribute embAttr = new org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedAttribute(
+				"emb", (byte) 12, 2, 0L, 0L, 0L, embs.length * 4L, 0L, 0L);
+		org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain entityDom = new org.impulsegraph.storage.csr.BinarySnapshotLoader.LoadedDomain(
+				0, "Entity", (byte) 0, (byte) 4, 5L, 0xFFFF, List.of(embAttr), List.of(embSeg),
+				List.of(MemorySegment.NULL), List.of(MemorySegment.NULL));
+		return new GraphSnapshot(arena, relMap, meta, Map.of(), Map.of("Entity", entityDom));
 	}
 
 	@Test

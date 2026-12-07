@@ -10,7 +10,9 @@ import org.impulsegraph.vm.ImpulseWorkspace;
 final class QueryWorkspaceImpl implements QueryWorkspace {
 
 	private ImpulseWorkspace workspace;
-	private boolean closed = false;
+	private volatile boolean closed = false;
+	private final java.util.concurrent.atomic.AtomicBoolean inUse = new java.util.concurrent.atomic.AtomicBoolean(
+			false);
 
 	QueryWorkspaceImpl(int maxDomainCard) {
 		this.workspace = new ImpulseWorkspace(Math.max(64, maxDomainCard));
@@ -24,6 +26,14 @@ final class QueryWorkspaceImpl implements QueryWorkspace {
 			workspace = new ImpulseWorkspace(requiredMaxDomainCard);
 		}
 		return workspace;
+	}
+
+	boolean tryAcquireUse() {
+		return inUse.compareAndSet(false, true);
+	}
+
+	void releaseUse() {
+		inUse.set(false);
 	}
 
 	@Override
