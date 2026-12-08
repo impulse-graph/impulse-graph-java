@@ -41,9 +41,8 @@ public class RbacSnapshotQueryExample {
 
 			// 3. Define 3-tier User -> Group -> Role RBAC query via fluent AST builder
 			// (walkthrough Step 5)
-			ImpulseGraphQuery<Object> userToRolesQuery = ImpulseGraphQuery.builder()
-					.input("USER", ArgType.ROARING_BITSET).walkEdge("userToGroup").walkEdge("groupToRole")
-					.collect(ReturnType.ROARING_BITSET);
+			ImpulseGraphQuery<?> userToRolesQuery = ImpulseGraphQuery.builder().input("USER", ArgType.ROARING_BITSET)
+					.walkEdge("userToGroup").walkEdge("groupToRole").collect(ReturnType.ROARING_BITSET);
 
 			System.out.println("[+] Built AST Query Operation: " + userToRolesQuery.getOperationName());
 

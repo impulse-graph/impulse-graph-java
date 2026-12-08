@@ -182,10 +182,14 @@ class MetricsAndSpiRegistryTest {
 		assertThat(gsDefault.getAllAttributeStatistics()).isEmpty();
 
 		RelationStatistics relStats = new RelationStatistics(100, 500, 80, 20, 5.0, 2.0, 4, 10, 18, 0.05, null);
+		RelationStatistics rel2 = new RelationStatistics(50, 100, 40, 5, 2.0, 1.0, 2, 4, 5, 0.1, null);
 		AttributeStatistics attrStats = AttributeStatistics.empty("age");
+		AttributeStatistics attrPrice = AttributeStatistics.empty("user_price");
 
-		GraphStatistics gs = new GraphStatistics(Map.of("rel1", relStats), Map.of("node.age", attrStats));
+		GraphStatistics gs = new GraphStatistics(Map.of("rel1", relStats, "rel2", rel2),
+				Map.of("node.age", attrStats, "user_price", attrPrice));
 		assertThat(gs.getRelationStatistics("rel1")).isEqualTo(relStats);
+		assertThat(gs.getRelationStatistics("rel2")).isEqualTo(rel2);
 		assertThat(gs.getRelationStatistics(null)).isNull();
 		assertThat(gs.getRelationStatistics("rel_absent")).isNull();
 
@@ -193,17 +197,15 @@ class MetricsAndSpiRegistryTest {
 		assertThat(gs.getAttributeStatistics("node.age")).isEqualTo(attrStats);
 		assertThat(gs.getAttributeStatistics("NODE.AGE")).isEqualTo(attrStats); // Case-insensitive
 		assertThat(gs.getAttributeStatistics("age")).isEqualTo(attrStats); // Suffix with dot
+		assertThat(gs.getAttributeStatistics("price")).isEqualTo(attrPrice); // Suffix with underscore
 		assertThat(gs.getAttributeStatistics(null)).isNull();
 		assertThat(gs.getAttributeStatistics("non_existent")).isNull();
 
-		// Put methods
-		AttributeStatistics attrPrice = AttributeStatistics.empty("user_price");
-		gs.putAttributeStatistics("user_price", attrPrice);
-		assertThat(gs.getAttributeStatistics("price")).isEqualTo(attrPrice); // Suffix with underscore
-
-		RelationStatistics rel2 = new RelationStatistics(50, 100, 40, 5, 2.0, 1.0, 2, 4, 5, 0.1, null);
-		gs.putRelationStatistics("rel2", rel2);
-		assertThat(gs.getRelationStatistics("rel2")).isEqualTo(rel2);
+		// Unmodifiable views
+		assertThatThrownBy(() -> gs.getAllRelationStatistics().put("rel3", rel2))
+				.isInstanceOf(UnsupportedOperationException.class);
+		assertThatThrownBy(() -> gs.getAllAttributeStatistics().put("extra", attrPrice))
+				.isInstanceOf(UnsupportedOperationException.class);
 	}
 
 	@Test
@@ -281,10 +283,20 @@ class MetricsAndSpiRegistryTest {
 
 		assertThat(snap.getActiveQueryCount()).isEqualTo(0L);
 		assertThat(snap.isDrained()).isTrue();
-		assertThat(snap.awaitDrained(100, TimeUnit.MILLISECONDS)).isTrue();
+		assertThatThrownBy(() -> snap.awaitDrained(100, TimeUnit.MILLISECONDS))
+				.isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("awaitDrained");
+		assertThatThrownBy(() -> snap.drainAndClose(100, TimeUnit.MILLISECONDS))
+				.isInstanceOf(UnsupportedOperationException.class);
+		assertThat(snap.closed).isFalse();
 
-		snap.drainAndClose(100, TimeUnit.MILLISECONDS);
-		assertThat(snap.closed).isTrue();
+		TestSnapshot drainableSnap = new TestSnapshot() {
+			@Override
+			public boolean awaitDrained(long timeout, TimeUnit unit) {
+				return true;
+			}
+		};
+		drainableSnap.drainAndClose(100, TimeUnit.MILLISECONDS);
+		assertThat(drainableSnap.closed).isTrue();
 
 		assertThat(snap.domain("Users")).isNotNull();
 		assertThat(snap.traverse(42L)).isNotNull();

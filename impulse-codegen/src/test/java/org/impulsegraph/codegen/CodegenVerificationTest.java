@@ -1,12 +1,20 @@
 package org.impulsegraph.codegen;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.io.JsonEOFException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.util.TokenBuffer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -100,5 +108,154 @@ public class CodegenVerificationTest {
 		Path bareOut = tempDir.resolve("out-bare");
 		GeneratorMain.generate(emptyBlockYaml.toString(), bareOut.toString());
 		assertTrue(Files.exists(bareOut.resolve("org/impulsegraph/example/bare/BareNodeQueryBuilder.java")));
+	}
+
+	@Test
+	public void testMissingOrUndeclaredRelationDomainsRejected() throws IOException {
+		Path unknownSource = tempDir.resolve("unknown-source.yaml");
+		Files.writeString(unknownSource, """
+				graphName: BadSource
+				package: org.impulsegraph.example.bad
+				domains:
+				  User:
+				relations:
+				  follows:
+				    source: Ghost
+				    target: User
+				""");
+		IllegalArgumentException srcEx = assertThrows(IllegalArgumentException.class,
+				() -> GeneratorMain.generate(unknownSource.toString(), tempDir.resolve("out-src").toString()));
+		assertTrue(srcEx.getMessage().contains("Ghost"), srcEx.getMessage());
+
+		Path unknownTarget = tempDir.resolve("unknown-target.yaml");
+		Files.writeString(unknownTarget, """
+				graphName: BadTarget
+				package: org.impulsegraph.example.bad
+				domains:
+				  User:
+				relations:
+				  follows:
+				    source: User
+				    target: Phantom
+				""");
+		IllegalArgumentException tgtEx = assertThrows(IllegalArgumentException.class,
+				() -> GeneratorMain.generate(unknownTarget.toString(), tempDir.resolve("out-tgt").toString()));
+		assertTrue(tgtEx.getMessage().contains("Phantom"), tgtEx.getMessage());
+
+		Path missingTarget = tempDir.resolve("missing-target.yaml");
+		Files.writeString(missingTarget, """
+				graphName: MissingTarget
+				package: org.impulsegraph.example.bad
+				domains:
+				  User:
+				relations:
+				  follows:
+				    source: User
+				""");
+		assertThrows(IllegalArgumentException.class,
+				() -> GeneratorMain.generate(missingTarget.toString(), tempDir.resolve("out-missing").toString()));
+
+		Path nullRel = tempDir.resolve("null-rel.yaml");
+		Files.writeString(nullRel, """
+				graphName: NullRel
+				package: org.impulsegraph.example.bad
+				domains:
+				  User:
+				relations:
+				  emptyRel:
+				""");
+		assertThrows(IllegalArgumentException.class,
+				() -> GeneratorMain.generate(nullRel.toString(), tempDir.resolve("out-nullrel").toString()));
+	}
+
+	@Test
+	public void testInvalidIdentifiersRejected() throws IOException {
+		Path badPackage = tempDir.resolve("bad-pkg.yaml");
+		Files.writeString(badPackage, """
+				graphName: SafeGraph
+				package: org.impulsegraph.class.bad
+				domains:
+				  User:
+				""");
+		assertThrows(IllegalArgumentException.class,
+				() -> GeneratorMain.generate(badPackage.toString(), tempDir.resolve("out-pkg").toString()));
+
+		Path badGraph = tempDir.resolve("bad-graph.yaml");
+		Files.writeString(badGraph, """
+				graphName: ../EvilGraph
+				package: org.impulsegraph.example
+				domains:
+				  User:
+				""");
+		assertThrows(IllegalArgumentException.class,
+				() -> GeneratorMain.generate(badGraph.toString(), tempDir.resolve("out-graph").toString()));
+
+		Path badDomain = tempDir.resolve("bad-domain.yaml");
+		Files.writeString(badDomain, """
+				graphName: SafeGraph
+				package: org.impulsegraph.example
+				domains:
+				  "User; drop":
+				""");
+		assertThrows(IllegalArgumentException.class,
+				() -> GeneratorMain.generate(badDomain.toString(), tempDir.resolve("out-dom").toString()));
+
+		Path badRelation = tempDir.resolve("bad-rel.yaml");
+		Files.writeString(badRelation, """
+				graphName: SafeGraph
+				package: org.impulsegraph.example
+				domains:
+				  User:
+				relations:
+				  "bad-rel":
+				    source: User
+				    target: User
+				""");
+		assertThrows(IllegalArgumentException.class,
+				() -> GeneratorMain.generate(badRelation.toString(), tempDir.resolve("out-rel").toString()));
+	}
+
+	@Test
+	@Timeout(value = 5, unit = TimeUnit.SECONDS)
+	public void testAttributesDeserializerTruncatedJsonEofDoesNotLoop() throws IOException {
+		ObjectMapper jsonMapper = new ObjectMapper(new JsonFactory());
+		ManifestModel.AttributesDeserializer deserializer = new ManifestModel.AttributesDeserializer();
+
+		// 1. Truncated outer attributes JSON stream (EOF returns null before
+		// END_OBJECT)
+		String truncatedOuter = "{\"domains\":{\"User\":{\"attributes\":{\"age\":\"INT32\"";
+		assertThrows(IOException.class, () -> jsonMapper.readValue(truncatedOuter, ManifestModel.class));
+
+		// 2. Truncated nested attribute metadata object (EOF returns null inside inner
+		// loop)
+		String truncatedInner = "{\"domains\":{\"User\":{\"attributes\":{\"age\":{\"type\":\"INT32\"";
+		assertThrows(IOException.class, () -> jsonMapper.readValue(truncatedInner, ManifestModel.class));
+
+		// 3. Direct TokenBuffer EOF (returns null directly from nextToken() without
+		// throwing)
+		TokenBuffer outerBuf = new TokenBuffer(jsonMapper, false);
+		outerBuf.writeStartObject();
+		outerBuf.writeFieldName("age");
+		outerBuf.writeString("INT32");
+		// Deliberately omit writeEndObject() to trigger null token at EOF
+		try (JsonParser p = outerBuf.asParser()) {
+			assertTrue(p.nextToken() == JsonToken.START_OBJECT);
+			assertThrows(JsonEOFException.class,
+					() -> deserializer.deserialize(p, jsonMapper.getDeserializationContext()));
+		}
+
+		// 4. Direct TokenBuffer EOF inside nested attribute object
+		TokenBuffer innerBuf = new TokenBuffer(jsonMapper, false);
+		innerBuf.writeStartObject();
+		innerBuf.writeFieldName("age");
+		innerBuf.writeStartObject();
+		innerBuf.writeFieldName("type");
+		innerBuf.writeString("INT32");
+		// Deliberately omit both writeEndObject() calls
+		try (JsonParser p = innerBuf.asParser()) {
+			assertTrue(p.nextToken() == JsonToken.START_OBJECT);
+			assertThrows(JsonEOFException.class,
+					() -> deserializer.deserialize(p, jsonMapper.getDeserializationContext()));
+		}
 	}
 }

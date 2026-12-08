@@ -2,7 +2,9 @@ package org.impulsegraph.api.context;
 
 import org.impulsegraph.api.Decimal64;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
+import org.impulsegraph.api.bitset.OffHeapBitSet;
 
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -27,13 +29,159 @@ public final class QueryParams {
 	}
 
 	/**
-	 * Typed bound parameter entry.
+	 * Typed bound parameter entry. Mutable arrays and {@link ImpulseBitSet} values
+	 * are defensively copied on construction and retrieval.
 	 */
 	public record BoundValue(Kind kind, Object value, String canonicalType) {
 		public BoundValue {
 			Objects.requireNonNull(kind, "kind must not be null");
 			Objects.requireNonNull(value, "value must not be null");
 			Objects.requireNonNull(canonicalType, "canonicalType must not be null");
+			value = defensiveCopy(value);
+		}
+
+		@Override
+		public Object value() {
+			return defensiveCopy(value);
+		}
+
+		@Override
+		public boolean equals(Object o) {
+			if (this == o) {
+				return true;
+			}
+			if (!(o instanceof BoundValue other)) {
+				return false;
+			}
+			return kind == other.kind && canonicalType.equals(other.canonicalType)
+					&& valuesEqual(this.value, other.value);
+		}
+
+		@Override
+		public int hashCode() {
+			int result = Objects.hash(kind, canonicalType);
+			result = 31 * result + valueHashCode(this.value);
+			return result;
+		}
+
+		private static Object defensiveCopy(Object val) {
+			if (val instanceof boolean[] a) {
+				return a.clone();
+			}
+			if (val instanceof int[] a) {
+				return a.clone();
+			}
+			if (val instanceof long[] a) {
+				return a.clone();
+			}
+			if (val instanceof float[] a) {
+				return a.clone();
+			}
+			if (val instanceof double[] a) {
+				return a.clone();
+			}
+			if (val instanceof Decimal64[] a) {
+				return a.clone();
+			}
+			if (val instanceof String[] a) {
+				return a.clone();
+			}
+			if (val instanceof ImpulseBitSet bs) {
+				return OffHeapBitSet.heapCopy(bs);
+			}
+			if (val instanceof byte[] a) {
+				return a.clone();
+			}
+			if (val instanceof short[] a) {
+				return a.clone();
+			}
+			if (val instanceof char[] a) {
+				return a.clone();
+			}
+			if (val instanceof Object[] a) {
+				return a.clone();
+			}
+			return val;
+		}
+
+		private static boolean valuesEqual(Object a, Object b) {
+			if (a == b) {
+				return true;
+			}
+			if (a == null || b == null) {
+				return false;
+			}
+			if (a instanceof boolean[] x && b instanceof boolean[] y) {
+				return Arrays.equals(x, y);
+			}
+			if (a instanceof int[] x && b instanceof int[] y) {
+				return Arrays.equals(x, y);
+			}
+			if (a instanceof long[] x && b instanceof long[] y) {
+				return Arrays.equals(x, y);
+			}
+			if (a instanceof float[] x && b instanceof float[] y) {
+				return Arrays.equals(x, y);
+			}
+			if (a instanceof double[] x && b instanceof double[] y) {
+				return Arrays.equals(x, y);
+			}
+			if (a instanceof byte[] x && b instanceof byte[] y) {
+				return Arrays.equals(x, y);
+			}
+			if (a instanceof short[] x && b instanceof short[] y) {
+				return Arrays.equals(x, y);
+			}
+			if (a instanceof char[] x && b instanceof char[] y) {
+				return Arrays.equals(x, y);
+			}
+			if (a instanceof Object[] x && b instanceof Object[] y) {
+				return a.getClass() == b.getClass() && Arrays.equals(x, y);
+			}
+			if (a instanceof ImpulseBitSet x && b instanceof ImpulseBitSet y) {
+				return x.cardinality() == y.cardinality() && x.isSubsetOf(y);
+			}
+			return Objects.equals(a, b);
+		}
+
+		private static int valueHashCode(Object v) {
+			if (v instanceof boolean[] x) {
+				return Arrays.hashCode(x);
+			}
+			if (v instanceof int[] x) {
+				return Arrays.hashCode(x);
+			}
+			if (v instanceof long[] x) {
+				return Arrays.hashCode(x);
+			}
+			if (v instanceof float[] x) {
+				return Arrays.hashCode(x);
+			}
+			if (v instanceof double[] x) {
+				return Arrays.hashCode(x);
+			}
+			if (v instanceof byte[] x) {
+				return Arrays.hashCode(x);
+			}
+			if (v instanceof short[] x) {
+				return Arrays.hashCode(x);
+			}
+			if (v instanceof char[] x) {
+				return Arrays.hashCode(x);
+			}
+			if (v instanceof Object[] x) {
+				return Arrays.hashCode(x);
+			}
+			if (v instanceof ImpulseBitSet x) {
+				int h = 1;
+				for (int bit = x.nextSetBit(0); bit >= 0; bit = (bit == Integer.MAX_VALUE)
+						? -1
+						: x.nextSetBit(bit + 1)) {
+					h = 31 * h + bit;
+				}
+				return h;
+			}
+			return Objects.hashCode(v);
 		}
 	}
 
@@ -86,7 +234,29 @@ public final class QueryParams {
 		if (trimmed.isEmpty() || "$".equals(trimmed)) {
 			throw new IllegalArgumentException("param name must not be blank or bare '$'");
 		}
-		return trimmed.startsWith("$") ? trimmed : ("$" + trimmed);
+		String ident = trimmed.startsWith("$") ? trimmed.substring(1) : trimmed;
+		if (!isValidParamIdent(ident)) {
+			throw new IllegalArgumentException(
+					"Invalid parameter name '" + name + "': must match ^[A-Za-z_][A-Za-z0-9_]*$");
+		}
+		return "$" + ident;
+	}
+
+	private static boolean isValidParamIdent(String ident) {
+		if (ident == null || ident.isEmpty()) {
+			return false;
+		}
+		char c0 = ident.charAt(0);
+		if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) {
+			return false;
+		}
+		for (int i = 1; i < ident.length(); i++) {
+			char c = ident.charAt(i);
+			if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	public static final class Builder {
@@ -115,14 +285,14 @@ public final class QueryParams {
 
 		public Builder bindNodes(String name, long[] nodeIds) {
 			Objects.requireNonNull(nodeIds, "nodeIds must not be null");
-			return put(name, Kind.NODES, nodeIds.clone(), "FRONTIER");
+			return put(name, Kind.NODES, nodeIds, "FRONTIER");
 		}
 
 		public Builder bindNodes(String name, int[] nodeIds) {
 			Objects.requireNonNull(nodeIds, "nodeIds must not be null");
 			long[] copy = new long[nodeIds.length];
 			for (int i = 0; i < nodeIds.length; i++) {
-				copy[i] = nodeIds[i];
+				copy[i] = Integer.toUnsignedLong(nodeIds[i]);
 			}
 			return put(name, Kind.NODES, copy, "FRONTIER");
 		}
@@ -144,7 +314,7 @@ public final class QueryParams {
 
 		public Builder bindBitset(String name, ImpulseBitSet bitset) {
 			Objects.requireNonNull(bitset, "bitset must not be null");
-			return put(name, Kind.BITSET, org.impulsegraph.api.bitset.OffHeapBitSet.heapCopy(bitset), "FRONTIER");
+			return put(name, Kind.BITSET, bitset, "FRONTIER");
 		}
 
 		// --- Scalars ---
@@ -184,27 +354,27 @@ public final class QueryParams {
 
 		public Builder bindBoolVector(String name, boolean[] values) {
 			Objects.requireNonNull(values, "boolean[] values must not be null");
-			return put(name, Kind.BOOL_VECTOR, values.clone(), "VEC<BOOL>");
+			return put(name, Kind.BOOL_VECTOR, values, "VEC<BOOL>");
 		}
 
 		public Builder bindIntVector(String name, int[] values) {
 			Objects.requireNonNull(values, "int[] values must not be null");
-			return put(name, Kind.INT_VECTOR, values.clone(), "VEC<I64>");
+			return put(name, Kind.INT_VECTOR, values, "VEC<I64>");
 		}
 
 		public Builder bindLongVector(String name, long[] values) {
 			Objects.requireNonNull(values, "long[] values must not be null");
-			return put(name, Kind.LONG_VECTOR, values.clone(), "VEC<I64>");
+			return put(name, Kind.LONG_VECTOR, values, "VEC<I64>");
 		}
 
 		public Builder bindFloatVector(String name, float[] values) {
 			Objects.requireNonNull(values, "float[] values must not be null");
-			return put(name, Kind.FLOAT_VECTOR, values.clone(), "VEC<F64>");
+			return put(name, Kind.FLOAT_VECTOR, values, "VEC<F64>");
 		}
 
 		public Builder bindDoubleVector(String name, double[] values) {
 			Objects.requireNonNull(values, "double[] values must not be null");
-			return put(name, Kind.DOUBLE_VECTOR, values.clone(), "VEC<F64>");
+			return put(name, Kind.DOUBLE_VECTOR, values, "VEC<F64>");
 		}
 
 		public Builder bindDecimal64Vector(String name, Decimal64[] values) {
@@ -235,7 +405,7 @@ public final class QueryParams {
 
 		public Builder bindStringVector(String name, String[] values) {
 			Objects.requireNonNull(values, "String[] values must not be null");
-			return put(name, Kind.STRING_VECTOR, values.clone(), "VEC<STR>");
+			return put(name, Kind.STRING_VECTOR, values, "VEC<STR>");
 		}
 
 		public Builder bindStringVector(String name, Collection<String> values) {

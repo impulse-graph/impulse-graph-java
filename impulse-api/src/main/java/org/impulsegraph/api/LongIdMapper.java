@@ -65,7 +65,7 @@ public class LongIdMapper implements IdMapper<Long> {
 	}
 
 	@Override
-	public void clear() {
+	public synchronized void clear() {
 		rawToDenseMap.clear();
 		denseToRawMap.clear();
 		sequence.set(1);

@@ -236,9 +236,10 @@ class ImpulseQueryDsl[R](private val builder: ImpulseQueryBuilder[R] = new Impul
   def reduceArgMax(): ImpulseGraphQuery[Integer] = wrapSeed(builder.reduceArgMax())
   def reduceArgMin(): ImpulseGraphQuery[Integer] = wrapSeed(builder.reduceArgMin())
 
-  def collect(returnType: ReturnType): ImpulseGraphQuery[R] = wrapSeed(builder.collect[R](returnType))
+  def collect(returnType: ReturnType): ImpulseGraphQuery[?] = wrapSeed(builder.collect(returnType))
   def collectBitSet(): ImpulseGraphQuery[ImpulseBitSet] = wrapSeed(builder.collectBitSet())
   def collectCount(): ImpulseGraphQuery[java.lang.Long] = wrapSeed(builder.collectCount())
+  def collectExists(): ImpulseGraphQuery[java.lang.Boolean] = wrapSeed(builder.collectExists())
 
   def build(): ImpulseQueryBuilder[R] = builder
 

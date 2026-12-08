@@ -70,12 +70,13 @@ public class BytesIdMapper implements IdMapper<byte[]> {
 	public synchronized void registerMapping(byte[] key, long denseId) {
 		Objects.requireNonNull(key, "key must not be null");
 		ByteArrayWrapper wrapper = new ByteArrayWrapper(key);
+		byte[] keyCopy = wrapper.getData();
 		Long prevDense = bytesToIdMap.put(wrapper, denseId);
 		if (prevDense != null && prevDense != denseId) {
 			idToBytesMap.remove(prevDense);
 		}
-		byte[] prevKey = idToBytesMap.put(denseId, key);
-		if (prevKey != null && !Arrays.equals(prevKey, key)) {
+		byte[] prevKey = idToBytesMap.put(denseId, keyCopy);
+		if (prevKey != null && !Arrays.equals(prevKey, keyCopy)) {
 			bytesToIdMap.remove(new ByteArrayWrapper(prevKey), denseId);
 		}
 		sequence.updateAndGet(current -> Math.max(current, denseId + 1));
@@ -100,7 +101,7 @@ public class BytesIdMapper implements IdMapper<byte[]> {
 	}
 
 	@Override
-	public void clear() {
+	public synchronized void clear() {
 		bytesToIdMap.clear();
 		idToBytesMap.clear();
 		sequence.set(1);

@@ -50,7 +50,7 @@ public final class DecimalBoundaryFolder {
 		if (litScale < 0 || litScale > 18) {
 			throw new IllegalArgumentException("Literal scale must be in [0, 18], got " + litScale);
 		}
-		long colMax = Decimal64.POW10[colPrecision] - 1L;
+		long colMax = Decimal64.pow10(colPrecision) - 1L;
 		long colMin = -colMax;
 		return foldWithBounds(op, colScale, colMin, colMax, litUnscaled, litScale);
 	}
@@ -121,7 +121,7 @@ public final class DecimalBoundaryFolder {
 			int litScale) {
 		if (litScale <= colScale) {
 			int delta = colScale - litScale;
-			long mult = Decimal64.POW10[delta];
+			long mult = Decimal64.pow10(delta);
 			if (litUnscaled > colMax / mult) {
 				return foldAboveMax(op);
 			}
@@ -133,7 +133,7 @@ public final class DecimalBoundaryFolder {
 		}
 
 		int delta = litScale - colScale;
-		long d = Decimal64.POW10[delta];
+		long d = Decimal64.pow10(delta);
 		long q = Math.floorDiv(litUnscaled, d);
 		long r = Math.floorMod(litUnscaled, d);
 

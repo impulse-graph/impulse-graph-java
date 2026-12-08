@@ -41,9 +41,8 @@ class RbacQueryExecutionTest {
 			BinarySnapshotLoader.LoadedSnapshot loadedSnapshot = BinarySnapshotLoader.loadSnapshot(snapshotPath, arena);
 			assertNotNull(loadedSnapshot, "LoadedSnapshot MUST NOT be null");
 
-			ImpulseGraphQuery<Object> userToRolesQuery = ImpulseGraphQuery.builder()
-					.input("USER", ArgType.ROARING_BITSET).walkEdge("userToGroup").walkEdge("groupToRole")
-					.collect(ReturnType.ROARING_BITSET);
+			ImpulseGraphQuery<?> userToRolesQuery = ImpulseGraphQuery.builder().input("USER", ArgType.ROARING_BITSET)
+					.walkEdge("userToGroup").walkEdge("groupToRole").collect(ReturnType.ROARING_BITSET);
 
 			ImpulseBitSet inputUsers = new OffHeapBitSet(arena, 1000);
 			inputUsers.set(0);

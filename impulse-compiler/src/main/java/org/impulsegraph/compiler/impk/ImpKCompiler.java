@@ -1138,6 +1138,7 @@ public final class ImpKCompiler {
 						case 0 -> ":dot";
 						case 1 -> ":l2";
 						case 2 -> ":cosine";
+						case 4 -> ":neg-l2";
 						default -> throw new UnsupportedOperationException(
 								"Unsupported vector_rerank metric code " + s.intParam2() + " in ImpScm v0.11");
 					};
@@ -1494,9 +1495,10 @@ public final class ImpKCompiler {
 	private static int parseMetricName(String name) {
 		return switch (name.trim().toLowerCase()) {
 			case "dot" -> 0;
-			case "l2", "neg_l2", "euclid" -> 1;
+			case "l2", "euclid" -> 1;
 			case "cosine", "cos" -> 2;
 			case "hamming", "bq1" -> 3;
+			case "neg_l2" -> 4;
 			default -> throw new IllegalArgumentException("Unknown vector rerank metric: '" + name + "'");
 		};
 	}

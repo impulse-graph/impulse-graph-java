@@ -32,7 +32,7 @@ public class EnterpriseInstrumentationTest {
 		try (OffHeapArena arena = OffHeapArena.ofShared()) {
 			ImpulseGraphSnapshot graph = E2eTestHelper.snapshotWithDomain(arena, "USER", 4L, Map.of());
 			ImpulseGraphQuery<ImpulseBitSet> query = ImpulseGraphQuery.<ImpulseBitSet>builder()
-					.input("USER", ArgType.SINGLE_NODE).collect(ReturnType.ROARING_BITSET);
+					.input("USER", ArgType.SINGLE_NODE).collectBitSet();
 
 			ImpulseBitSet result = query.execute(graph, new long[0]);
 			assertNotNull(result);
@@ -52,7 +52,7 @@ public class EnterpriseInstrumentationTest {
 					Map.of("userToGroup", rel));
 
 			ImpulseGraphQuery<ImpulseBitSet> query = ImpulseGraphQuery.<ImpulseBitSet>builder()
-					.input("USER", ArgType.SINGLE_NODE).walkEdge("userToGroup").collect(ReturnType.ROARING_BITSET);
+					.input("USER", ArgType.SINGLE_NODE).walkEdge("userToGroup").collectBitSet();
 
 			query.execute(graph, 0);
 			ImpulseMetricsRegistry.getInstance().recordSnapshotSwap();

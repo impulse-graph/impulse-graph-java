@@ -161,15 +161,27 @@ public interface ImpulseGraphSnapshot extends AutoCloseable {
 	}
 
 	/**
-	 * Returns the maximum node count across all domains/relations in this snapshot.
+	 * Returns the maximum node count across all domains and relations in this
+	 * snapshot, or {@code 0} when the snapshot has no domains or relations.
 	 */
 	default int getMaxNodeCount() {
 		int max = 0;
+		List<DomainMeta> domains = getDomains();
+		if (domains != null) {
+			for (DomainMeta domain : domains) {
+				if (domain != null && domain.nodeCount() > 0L) {
+					max = Math.max(max, (int) Math.min(domain.nodeCount(), Integer.MAX_VALUE));
+				}
+			}
+		}
 		Map<String, RelationSnapshot> all = getAllRelationSnapshots();
 		if (all != null) {
 			for (RelationSnapshot rel : all.values()) {
 				if (rel != null) {
-					max = Math.max(max, rel.getNodeCount());
+					max = Math.max(max, Math.max(0, rel.getNodeCount()));
+					if (rel.hasCsc()) {
+						max = Math.max(max, Math.max(0, rel.getCscNodeCount()));
+					}
 				}
 			}
 		}
@@ -318,9 +330,11 @@ public interface ImpulseGraphSnapshot extends AutoCloseable {
 	 * the specified timeout.
 	 *
 	 * @return true if all queries drained; false if timeout expired
+	 * @throws UnsupportedOperationException
+	 *             if this snapshot implementation does not implement drain tracking
 	 */
 	default boolean awaitDrained(long timeout, java.util.concurrent.TimeUnit unit) throws InterruptedException {
-		return isDrained();
+		throw new UnsupportedOperationException("awaitDrained not implemented by " + getClass().getName());
 	}
 
 	/**

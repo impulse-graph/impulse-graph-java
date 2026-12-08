@@ -65,7 +65,7 @@ public class UuidIdMapper implements IdMapper<UUID> {
 	}
 
 	@Override
-	public void clear() {
+	public synchronized void clear() {
 		uuidToIdMap.clear();
 		idToUuidMap.clear();
 		sequence.set(1);

@@ -1,8 +1,13 @@
 # `impulse-scala` — Scala 3 Extensions & DSL
 
-Type-safe Scala 3 DSL for **Impulse Graph Engine** (`impulse-scala_3`, `0.11.0`), featuring `RelationName` / `NodeId` opaque types, receiver-less `using` query-builder forwarders (`ImpulseDsl`), `ImpulseSnapshots` / `ImpulseBitSet` extensions, and `Future`-based async execution.
+Type-safe Scala 3 bindings for **Impulse Graph Engine** (`impulse-scala_3`, `0.11.0`), depending only on `impulse-api` at compile time (`impulse-storage`, `impulse-vm`, and `impulse-compiler` are discovered at runtime via `ServiceLoader`).
 
-## Maven Dependency
+Provides:
+* **Scala 3 query DSL (`org.impulsegraph.scala.*`)**: `ImpulseQueryDsl`, `impulseQuery { ... }` receiver-less `using` context functions, `ExtendedOpsDsl`, and `RelationName` / `NodeId` opaque types (`DomainTypes`).
+* **Off-heap snapshot lifecycle & inspection**: `ImpulseSnapshots.withSnapshot` and `ImpulseSnapshots.load(path, OffHeapArena)`, metadata/domain/relation extensions, and `ImpulseGraphQuery.toImpScheme()`.
+* **BitSet, Decimal64 & async helpers**: `ImpulseBitSet` (`toScalaSeq`, `toScalaSet`, `containsNode`), `Decimal64` extensions, and `Future`-based `executeAsync`.
+
+## Maven Dependencies
 
 ```xml
 <dependency>
@@ -10,21 +15,48 @@ Type-safe Scala 3 DSL for **Impulse Graph Engine** (`impulse-scala_3`, `0.11.0`)
     <artifactId>impulse-scala_3</artifactId>
     <version>0.11.0</version>
 </dependency>
+<!-- Runtime SPI providers -->
+<dependency>
+    <groupId>org.impulsegraph</groupId>
+    <artifactId>impulse-vm</artifactId>
+    <version>0.11.0</version>
+    <scope>runtime</scope>
+</dependency>
+<dependency>
+    <groupId>org.impulsegraph</groupId>
+    <artifactId>impulse-compiler</artifactId>
+    <version>0.11.0</version>
+    <scope>runtime</scope>
+</dependency>
 ```
 
 ## Example
 
 ```scala
 import java.nio.file.Path
+import org.impulsegraph.api.memory.OffHeapArena
 import org.impulsegraph.scala.*
-import org.impulsegraph.scala.ImpulseSnapshots.withSnapshot
+import org.impulsegraph.scala.ImpulseSnapshots.{load, withSnapshot}
 
+val query = impulseQuery[java.lang.Long] {
+  input("User", NodeId(0L))
+  walkEdgeWithCel(RelationName("knows"), "edge.weight > 0.5")
+}.collectCount()
+
+// Inspect generated ImpScheme IR
+val ir: String = query.toImpScheme()
+
+// Scoped OffHeapArena lifecycle via withSnapshot
 withSnapshot(Path.of("datasets/social.imps")) { snap =>
-  val q = impulseQuery[java.lang.Long] {
-    input("User", NodeId(0L))
-    walkEdgeWithCel(RelationName("knows"), "edge.weight > 0.5")
-  }.collectCount()
-
-  val total: java.lang.Long = snap(q)
+  val total: java.lang.Long = snap(query)
 }
+
+// Or explicit OffHeapArena lifecycle
+val arena = OffHeapArena.ofShared()
+try
+  val snap = load(Path.of("datasets/social.imps"), arena)
+  try
+    val total: java.lang.Long = snap(query)
+  finally snap.close()
+finally arena.close()
 ```

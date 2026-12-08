@@ -115,6 +115,11 @@ public final class ExternalSortStaging {
 							throw new IllegalArgumentException("Direct target buffer byte length mismatch: expected="
 									+ expectedChunkBytes + ", actual=" + tgtBuf.remaining());
 						}
+						if (colBuf.position() > 0) {
+							colBuf.flip();
+							writeFully(colChannel, colBuf);
+							colBuf.clear();
+						}
 						writeFully(colChannel, tgtBuf);
 					} else {
 						for (int i = 0; i < count; i++) {

@@ -3,7 +3,6 @@ package org.impulsegraph.api.schema;
 import org.impulsegraph.api.ArgType;
 import org.impulsegraph.api.ImpulseGraphQuery;
 import org.impulsegraph.api.ImpulseQueryBuilder;
-import org.impulsegraph.api.ReturnType;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
 
 import java.util.Objects;

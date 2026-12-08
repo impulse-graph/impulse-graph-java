@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag or version to publish (e.g. v0.10.0). Required when running manually from main.'
+        description: 'Release tag or version to publish (e.g. v0.11.0). Required when running manually from main.'
         required: false
         default: ''
 
@@ -60,7 +60,7 @@ jobs:
         run: |
           RAW_TAG="${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}"
           if [[ ! "$RAW_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "❌ Invalid release version/tag '$RAW_TAG'. Pass release_tag (e.g. v0.10.0) when running manually."
+            echo "❌ Invalid release version/tag '$RAW_TAG'. Pass release_tag (e.g. v0.11.0) when running manually."
             exit 1
           fi
           CLEAN_VERSION="${RAW_TAG#v}"
@@ -73,15 +73,20 @@ jobs:
         run: |
           python3 scripts/build_mrjar.py --jdk21-home "${{ steps.java21.outputs.path }}" --jdk22-home "${{ steps.java25.outputs.path }}"
           python3 scripts/verify_mrjar.py
+          mvn package -P release,mrjar-staged,jdk22-plus -pl '!samples' -DskipTests=true -Dgpg.skip=true --batch-mode --errors
+          python3 scripts/verify_mrjar.py --require-release-jars
           python3 scripts/smoke_test_mrjar.py --jdk21-home "${{ steps.java21.outputs.path }}" --jdk22-home "${{ steps.java25.outputs.path }}"
 
       - name: Publish verified MRJAR artifacts (excluding samples)
-        run: mvn deploy -P release,jdk22-plus -pl '!samples' -DskipTests=true -Dmaven.compiler.skip=true -Dmaven.jar.skip=true --batch-mode --errors
+        run: mvn deploy -P release,mrjar-staged,jdk22-plus -pl '!samples' -DskipTests=true --batch-mode --errors
         env:
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
           # Intentional typo: matches the existing MAVEN_GPG_PHASSPHRASE GitHub secret from v0.9.0
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PHASSPHRASE }}
+
+      - name: Verify Published MRJAR, Sources & Javadoc Artifacts
+        run: python3 scripts/verify_mrjar.py --require-release-jars
 
       - name: Attest Build Provenance
         uses: actions/attest-build-provenance@v4

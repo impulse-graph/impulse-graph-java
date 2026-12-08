@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 0.10.0-preview.1)'
+        description: 'Release version (e.g. 0.11.0-preview.1)'
         required: false
         default: ''
       prerelease:
@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   build-and-release-java:
-    name: Build, Verify & Release Java 25 Engine
+    name: Build, Verify & Release Java Engine (JDK 21 LTS + JDK 22+/25)
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -74,9 +74,9 @@ jobs:
       - name: Build & Verify Two-Pass Multi-Release JARs (JDK 21 LTS + JDK 25 LTS)
         run: |
           python3 scripts/build_mrjar.py --jdk21-home "${{ steps.java21.outputs.path }}" --jdk22-home "${{ steps.java25.outputs.path }}"
-          python3 scripts/verify_mrjar.py
+          mvn package -P release,mrjar-staged,jdk22-plus -pl '!samples' -DskipTests=true -Dgpg.skip=true --batch-mode --errors
+          python3 scripts/verify_mrjar.py --require-release-jars
           python3 scripts/smoke_test_mrjar.py --jdk21-home "${{ steps.java21.outputs.path }}" --jdk22-home "${{ steps.java25.outputs.path }}"
-          mvn source:jar javadoc:jar -pl '!samples' -Pjdk22-plus -DskipTests=true --batch-mode --errors
 
       - name: Collect & Package Release Distributables
         shell: bash
@@ -87,7 +87,12 @@ jobs:
           mkdir -p release-assets
 
           # Copy all generated jars from publishable impulse-* submodules (excluding samples)
-          find . -maxdepth 3 -path "./impulse-*/target/*.jar" ! -path "*/target/*-sources.jar" ! -path "*/target/*-javadoc.jar" -exec cp {} "$DIST_DIR/" \;
+          find . -maxdepth 3 -path "./impulse-*/target/*.jar" \
+            ! -path "*/target/*-sources.jar" \
+            ! -path "*/target/*-javadoc.jar" \
+            ! -path "*/target/*-tests.jar" \
+            ! -path "*/target/*-original.jar" \
+            -exec cp {} "$DIST_DIR/" \;
           find . -maxdepth 3 -path "./impulse-*/target/*-sources.jar" -exec cp {} "$DIST_DIR/" \;
           find . -maxdepth 3 -path "./impulse-*/target/*-javadoc.jar" -exec cp {} "$DIST_DIR/" \;
 
@@ -132,9 +137,11 @@ jobs:
           TAG_NAME="${{ steps.version_step.outputs.tag_name }}"
           CLEAN_VERSION="${{ steps.version_step.outputs.clean_version }}"
           cat << EOF > release_description.md
-          ## Impulse Graph Java 25 Foreign Function & Memory (FFM) Engine
+          ## Impulse Graph Engine — Java (JDK 21 LTS + JDK 22+/25 Multi-Release JARs)
 
-          High-performance Java 25 off-heap snapshot graph analytics engine, 7-stage ImpScheme compiler, and multi-language JVM extensions.
+          Pure Java off-heap snapshot graph engine (C-ABI Binary Snapshot v0.11.0), unified v0.11 ImpScheme SSA compiler, and JVM language bindings (Kotlin, Scala 3, Clojure).
+
+          Distributed as dual-target JDK 21 LTS + JDK 22+/25 Multi-Release JARs isolating preview/standard FFM and Vector API transitions to **3 versioned classes across 2 MRJARs** (\`OffHeapSlice\` and \`OffHeapArena\` in \`impulse-api\`; \`VectorSimdBackend\` in \`impulse-vm\`), while all other 7 library modules ship as pure Java 21 (\`65.0\`) JARs.
 
           ---
 
@@ -146,17 +153,17 @@ jobs:
 
           ### Multi-Module JARs & Language Extensions
 
-          | Submodule | Module Artifact (\`.jar\`) | Sources | Javadoc |
-          | :--- | :--- | :--- | :--- |
-          | **\`impulse-spec\`** | [\`impulse-spec-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-spec-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-spec-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-spec-${CLEAN_VERSION}-javadoc.jar) |
-          | **\`impulse-api\`** | [\`impulse-api-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-api-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-api-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-api-${CLEAN_VERSION}-javadoc.jar) |
-          | **\`impulse-storage\`** | [\`impulse-storage-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-storage-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-storage-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-storage-${CLEAN_VERSION}-javadoc.jar) |
-          | **\`impulse-vm\`** | [\`impulse-vm-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-vm-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-vm-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-vm-${CLEAN_VERSION}-javadoc.jar) |
-          | **\`impulse-compiler\`** | [\`impulse-compiler-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-compiler-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-compiler-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-compiler-${CLEAN_VERSION}-javadoc.jar) |
-          | **\`impulse-builder\`** | [\`impulse-builder-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-builder-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-builder-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-builder-${CLEAN_VERSION}-javadoc.jar) |
-          | **\`impulse-kotlin\`** | [\`impulse-kotlin-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-kotlin-${CLEAN_VERSION}.jar) | — | — |
-          | **\`impulse-scala_3\`** | [\`impulse-scala_3-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-scala_3-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-scala_3-${CLEAN_VERSION}-sources.jar) | — |
-          | **\`impulse-clojure\`** | [\`impulse-clojure-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-clojure-${CLEAN_VERSION}.jar) | — | — |
+          | Submodule | Format | Module Artifact (\`.jar\`) | Sources | Javadoc |
+          | :--- | :--- | :--- | :--- | :--- |
+          | **\`impulse-spec\`** | Java 21 (\`65.0\`) | [\`impulse-spec-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-spec-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-spec-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-spec-${CLEAN_VERSION}-javadoc.jar) |
+          | **\`impulse-api\`** | MRJAR (21 + 22) | [\`impulse-api-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-api-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-api-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-api-${CLEAN_VERSION}-javadoc.jar) |
+          | **\`impulse-storage\`** | Java 21 (\`65.0\`) | [\`impulse-storage-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-storage-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-storage-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-storage-${CLEAN_VERSION}-javadoc.jar) |
+          | **\`impulse-vm\`** | MRJAR (21 + 22) | [\`impulse-vm-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-vm-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-vm-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-vm-${CLEAN_VERSION}-javadoc.jar) |
+          | **\`impulse-compiler\`** | Java 21 (\`65.0\`) | [\`impulse-compiler-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-compiler-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-compiler-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-compiler-${CLEAN_VERSION}-javadoc.jar) |
+          | **\`impulse-builder\`** | Java 21 (\`65.0\`) | [\`impulse-builder-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-builder-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-builder-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-builder-${CLEAN_VERSION}-javadoc.jar) |
+          | **\`impulse-kotlin\`** | Java 21 (\`65.0\`) | [\`impulse-kotlin-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-kotlin-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-kotlin-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-kotlin-${CLEAN_VERSION}-javadoc.jar) |
+          | **\`impulse-scala_3\`** | Java 21 (\`65.0\`) | [\`impulse-scala_3-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-scala_3-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-scala_3-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-scala_3-${CLEAN_VERSION}-javadoc.jar) |
+          | **\`impulse-clojure\`** | Java 21 (\`52.0\`) | [\`impulse-clojure-${CLEAN_VERSION}.jar\`](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-clojure-${CLEAN_VERSION}.jar) | [sources](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-clojure-${CLEAN_VERSION}-sources.jar) | [javadoc](https://github.com/impulse-graph/impulse-graph-java/releases/download/${TAG_NAME}/impulse-clojure-${CLEAN_VERSION}-javadoc.jar) |
 
           ---
 

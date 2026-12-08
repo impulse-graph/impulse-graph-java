@@ -26,7 +26,7 @@ extension (jbd: java.math.BigDecimal)
 extension (l: Long)
   def toDecimal64(precision: Int = 18, scale: Int = 0): Decimal64 =
     Decimal64.validatePrecisionScale(precision, scale)
-    val scaled = Math.multiplyExact(l, Decimal64.POW10(scale))
+    val scaled = Math.multiplyExact(l, Decimal64.pow10(scale))
     new Decimal64(scaled, precision, scale)
 
   def toDecimal64Unscaled(precision: Int, scale: Int): Decimal64 =

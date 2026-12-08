@@ -366,6 +366,7 @@ public final class CelCompiler {
 				case '\n' -> sb.append("\\n");
 				case '\r' -> sb.append("\\r");
 				case '\t' -> sb.append("\\t");
+				case '\0' -> sb.append("\\0");
 				default -> sb.append(c);
 			}
 		}

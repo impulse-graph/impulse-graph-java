@@ -79,7 +79,11 @@ public class OffHeapBitSet implements ImpulseBitSet {
 		for (int u = src.nextSetBit(0); u >= 0; u = (u == Integer.MAX_VALUE) ? -1 : src.nextSetBit(u + 1)) {
 			maxBit = u;
 		}
-		int cap = (maxBit == Integer.MAX_VALUE) ? Integer.MAX_VALUE : Math.max(1, maxBit + 1);
+		if (maxBit == Integer.MAX_VALUE) {
+			throw new IllegalArgumentException(
+					"Cannot heapCopy ImpulseBitSet with bit Integer.MAX_VALUE set (bitCount would overflow int)");
+		}
+		int cap = Math.max(1, maxBit + 1);
 		OffHeapBitSet copy = heapBacked(cap);
 		for (int u = src.nextSetBit(0); u >= 0; u = (u == Integer.MAX_VALUE) ? -1 : src.nextSetBit(u + 1)) {
 			copy.set(u);

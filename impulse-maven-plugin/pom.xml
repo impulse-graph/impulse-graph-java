@@ -14,6 +14,10 @@
     <packaging>maven-plugin</packaging>
     <name>Impulse Graph Engine - Maven Plugin</name>
 
+    <properties>
+        <impulse.automaticModuleName>org.impulsegraph.maven</impulse.automaticModuleName>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.impulsegraph</groupId>
@@ -37,6 +41,16 @@
             <artifactId>maven-core</artifactId>
             <version>3.9.6</version>
             <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-api</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-engine</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 </project>

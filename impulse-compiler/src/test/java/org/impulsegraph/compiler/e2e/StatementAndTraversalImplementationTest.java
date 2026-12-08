@@ -207,7 +207,7 @@ public class StatementAndTraversalImplementationTest {
 			ImpulseGraphSnapshot snap = createMockGraph(arena, Map.of("rel", new int[][]{{0, 1, 1}, {1}}), Map.of());
 
 			ImpulseGraphQuery<ImpulseBitSet> query = ImpulseGraphQuery.<ImpulseBitSet>builder()
-					.input("User", ArgType.SINGLE_NODE).walkEdge("rel").collect(ReturnType.ROARING_BITSET);
+					.input("User", ArgType.SINGLE_NODE).walkEdge("rel").collectBitSet();
 
 			ImpulseBitSet res = query.execute(snap, 0);
 			assertThat(res.get(1)).isTrue();

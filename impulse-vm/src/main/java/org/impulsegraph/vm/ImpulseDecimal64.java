@@ -18,17 +18,37 @@ import static org.impulsegraph.vm.ImpulseIsaTables.IMPULSE_VM_OK;
  */
 public final class ImpulseDecimal64 {
 
-	public static final long[] POW10 = {1L, 10L, 100L, 1_000L, 10_000L, 100_000L, 1_000_000L, 10_000_000L, 100_000_000L,
-			1_000_000_000L, 10_000_000_000L, 100_000_000_000L, 1_000_000_000_000L, 10_000_000_000_000L,
+	private static final long[] POW10 = {1L, 10L, 100L, 1_000L, 10_000L, 100_000L, 1_000_000L, 10_000_000L,
+			100_000_000L, 1_000_000_000L, 10_000_000_000L, 100_000_000_000L, 1_000_000_000_000L, 10_000_000_000_000L,
 			100_000_000_000_000L, 1_000_000_000_000_000L, 10_000_000_000_000_000L, 100_000_000_000_000_000L,
 			1_000_000_000_000_000_000L};
 
-	public static final double[] POW10_F64 = {1.0, 10.0, 100.0, 1_000.0, 10_000.0, 100_000.0, 1_000_000.0, 10_000_000.0,
-			100_000_000.0, 1_000_000_000.0, 10_000_000_000.0, 100_000_000_000.0, 1_000_000_000_000.0,
+	private static final double[] POW10_F64 = {1.0, 10.0, 100.0, 1_000.0, 10_000.0, 100_000.0, 1_000_000.0,
+			10_000_000.0, 100_000_000.0, 1_000_000_000.0, 10_000_000_000.0, 100_000_000_000.0, 1_000_000_000_000.0,
 			10_000_000_000_000.0, 100_000_000_000_000.0, 1_000_000_000_000_000.0, 10_000_000_000_000_000.0,
 			100_000_000_000_000_000.0, 1_000_000_000_000_000_000.0};
 
 	private ImpulseDecimal64() {
+	}
+
+	/**
+	 * Returns {@code 10^scale} for {@code 0 <= scale <= 18}.
+	 */
+	public static long pow10(int scale) {
+		if (scale < 0 || scale >= POW10.length) {
+			throw new IllegalArgumentException("Decimal64 scale out of range [0, 18]: " + scale);
+		}
+		return POW10[scale];
+	}
+
+	/**
+	 * Returns {@code (double) 10^scale} for {@code 0 <= scale <= 18}.
+	 */
+	public static double pow10F64(int scale) {
+		if (scale < 0 || scale >= POW10_F64.length) {
+			throw new IllegalArgumentException("Decimal64 scale out of range [0, 18]: " + scale);
+		}
+		return POW10_F64[scale];
 	}
 
 	private static long absU64(long x) {

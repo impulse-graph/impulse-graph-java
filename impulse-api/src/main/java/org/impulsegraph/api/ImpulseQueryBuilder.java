@@ -103,6 +103,7 @@ public class ImpulseQueryBuilder<R> {
 	public ImpulseQueryBuilder<R> bindParameter(String name, Object value) {
 		Objects.requireNonNull(name, "parameter name must not be null");
 		Objects.requireNonNull(value, "parameter value must not be null");
+		validateUserParamName(name);
 		this.parameters.put(name, value);
 		return this;
 	}
@@ -115,10 +116,21 @@ public class ImpulseQueryBuilder<R> {
 			params.forEach((k, v) -> {
 				Objects.requireNonNull(k, "parameter name must not be null");
 				Objects.requireNonNull(v, "parameter value must not be null");
+				validateUserParamName(k);
 				this.parameters.put(k, v);
 			});
 		}
 		return this;
+	}
+
+	private static String validateUserParamName(String rawKey) {
+		String trimmed = rawKey.trim();
+		String clean = (trimmed.startsWith("@") || trimmed.startsWith("$")) ? trimmed.substring(1) : trimmed;
+		QueryParams.normalizeName(clean);
+		if ("__seed".equals(clean) || clean.startsWith("__branch")) {
+			throw new IllegalArgumentException("Reserved internal parameter name: '" + rawKey + "'");
+		}
+		return clean;
 	}
 
 	/**
@@ -335,6 +347,9 @@ public class ImpulseQueryBuilder<R> {
 		Objects.requireNonNull(relationName, "relationName must not be null");
 		Objects.requireNonNull(attributeName, "attributeName must not be null");
 		Objects.requireNonNull(op, "op must not be null");
+		if (!Double.isFinite(value)) {
+			throw new IllegalArgumentException("Numeric threshold must be finite, got " + value);
+		}
 		steps.add(new Step(StepKind.WALK_FWD_ATTR, relationName, null, attributeName, normalizeCmpOp(op), value, null,
 				0, 0, 0, null, null, null));
 		return this;
@@ -347,6 +362,9 @@ public class ImpulseQueryBuilder<R> {
 	public ImpulseQueryBuilder<R> filterNodeAttribute(String attributeName, String op, double value) {
 		Objects.requireNonNull(attributeName, "attributeName must not be null");
 		Objects.requireNonNull(op, "op must not be null");
+		if (!Double.isFinite(value)) {
+			throw new IllegalArgumentException("Numeric threshold must be finite, got " + value);
+		}
 		steps.add(new Step(StepKind.FILTER_NODE_ATTR, null, null, attributeName, normalizeCmpOp(op), value, null, 0, 0,
 				0, null, null, null));
 		return this;
@@ -481,35 +499,41 @@ public class ImpulseQueryBuilder<R> {
 	 * Terminal collect step: materialize final result in the requested return type
 	 * format. Does not mutate this builder's step list.
 	 */
-	@SuppressWarnings("unchecked")
-	public <T> ImpulseGraphQuery<T> collect(ReturnType returnType) {
+	public ImpulseGraphQuery<?> collect(ReturnType returnType) {
 		Objects.requireNonNull(returnType, "returnType must not be null");
-		Class<?> resultCls = switch (returnType) {
-			case ROARING_BITSET, DENSE_BITSET -> ImpulseBitSet.class;
-			case NODE_ARRAY -> long[].class;
-			case COUNT, SINGLE_NODE -> Long.class;
-			case EXISTS -> Boolean.class;
+		return switch (returnType) {
+			case ROARING_BITSET, DENSE_BITSET -> collectTyped(returnType, ImpulseBitSet.class);
+			case NODE_ARRAY -> collectTyped(returnType, long[].class);
+			case COUNT, SINGLE_NODE -> collectTyped(returnType, Long.class);
+			case EXISTS -> collectTyped(returnType, Boolean.class);
 		};
+	}
+
+	private <T> ImpulseGraphQuery<T> collectTyped(ReturnType returnType, Class<T> resultCls) {
 		return new DefaultImpulseGraphQuery<>(entityType, inputArgType,
 				snapshotStepsWith(
 						new Step(StepKind.COLLECT, null, null, null, null, 0.0, null, 0, 0, 0, null, returnType, null)),
-				(Class<T>) resultCls, parameters);
+				resultCls, parameters);
 	}
 
 	public ImpulseGraphQuery<ImpulseBitSet> collectBitSet() {
-		return collect(ReturnType.ROARING_BITSET);
+		return collectTyped(ReturnType.ROARING_BITSET, ImpulseBitSet.class);
 	}
 
 	public ImpulseGraphQuery<ImpulseBitSet> collectRoaringBitset() {
-		return collect(ReturnType.ROARING_BITSET);
+		return collectTyped(ReturnType.ROARING_BITSET, ImpulseBitSet.class);
 	}
 
 	public ImpulseGraphQuery<long[]> collectArray() {
-		return collect(ReturnType.NODE_ARRAY);
+		return collectTyped(ReturnType.NODE_ARRAY, long[].class);
 	}
 
 	public ImpulseGraphQuery<Long> collectCount() {
-		return collect(ReturnType.COUNT);
+		return collectTyped(ReturnType.COUNT, Long.class);
+	}
+
+	public ImpulseGraphQuery<Boolean> collectExists() {
+		return collectTyped(ReturnType.EXISTS, Boolean.class);
 	}
 
 	public String getEntityType() {
@@ -705,6 +729,9 @@ public class ImpulseQueryBuilder<R> {
 				if (resultType == Long.class) {
 					return (R) Long.valueOf(qr.count());
 				}
+				if (resultType == Integer.class) {
+					return (R) (qr.isScalarNull() ? null : Integer.valueOf(Math.toIntExact(qr.count())));
+				}
 				if (resultType == Double.class) {
 					return (R) Double.valueOf(qr.toScalar());
 				}
@@ -754,8 +781,7 @@ public class ImpulseQueryBuilder<R> {
 
 			// Bind user-supplied parameters (@name or $name -> $name)
 			for (Map.Entry<String, Object> entry : parameters.entrySet()) {
-				String rawKey = entry.getKey();
-				String cleanName = (rawKey.startsWith("@") || rawKey.startsWith("$")) ? rawKey.substring(1) : rawKey;
+				String cleanName = validateUserParamName(entry.getKey());
 				Object val = entry.getValue();
 				String scmTy = bindTypedParam(pb, cleanName, val);
 				paramDecls.append(" (param $").append(cleanName).append(' ').append(scmTy).append(')');

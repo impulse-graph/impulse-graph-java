@@ -23,8 +23,7 @@ public class ImpulseQueryCompilerTest {
 	@Test
 	public void testAstTreeExportAndDisassemblyFormat() {
 		ImpulseGraphQuery<ImpulseBitSet> query = ImpulseGraphQuery.<ImpulseBitSet>builder()
-				.input("USER", ArgType.SINGLE_NODE).walkEdge("userToGroup").walkEdge("groupToRole")
-				.collect(ReturnType.ROARING_BITSET);
+				.input("USER", ArgType.SINGLE_NODE).walkEdge("userToGroup").walkEdge("groupToRole").collectBitSet();
 
 		String astExport = query.exportAst();
 		assertNotNull(astExport);
@@ -63,8 +62,7 @@ public class ImpulseQueryCompilerTest {
 			ImpulseGraphSnapshot snapshotA = E2eTestHelper.snapshotWithDomain(arena, "USER", 14L, mapA);
 
 			ImpulseGraphQuery<ImpulseBitSet> query = ImpulseGraphQuery.<ImpulseBitSet>builder()
-					.input("USER", ArgType.SINGLE_NODE).walkEdge("userToGroup").walkEdge("groupToRole")
-					.collect(ReturnType.ROARING_BITSET);
+					.input("USER", ArgType.SINGLE_NODE).walkEdge("userToGroup").walkEdge("groupToRole").collectBitSet();
 
 			ImpulseBitSet result = query.execute(snapshotA, 0);
 			assertNotNull(result, "Result MUST be a ImpulseBitSet");
@@ -152,8 +150,7 @@ public class ImpulseQueryCompilerTest {
 	@Test
 	public void testRepeatLoopCompilation() {
 		ImpulseGraphQuery<ImpulseBitSet> query = ImpulseGraphQuery.<ImpulseBitSet>builder()
-				.input("USER", ArgType.SINGLE_NODE).repeat(b -> b.walkEdge("friend"), 3)
-				.collect(ReturnType.ROARING_BITSET);
+				.input("USER", ArgType.SINGLE_NODE).repeat(b -> b.walkEdge("friend"), 3).collectBitSet();
 
 		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			RelationSnapshot rel = new RelationSnapshot(arena, 4, 3, new int[]{0, 1, 2, 3, 3}, new int[]{1, 2, 3});
@@ -169,8 +166,7 @@ public class ImpulseQueryCompilerTest {
 	@Test
 	public void testRepeatUntilStableCompilation() {
 		ImpulseGraphQuery<ImpulseBitSet> query = ImpulseGraphQuery.<ImpulseBitSet>builder()
-				.input("USER", ArgType.SINGLE_NODE).repeatUntilStable(b -> b.walkEdge("parent"))
-				.collect(ReturnType.ROARING_BITSET);
+				.input("USER", ArgType.SINGLE_NODE).repeatUntilStable(b -> b.walkEdge("parent")).collectBitSet();
 
 		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
 			RelationSnapshot rel = new RelationSnapshot(arena, 3, 2, new int[]{0, 1, 2, 2}, new int[]{1, 2});
@@ -192,15 +188,13 @@ public class ImpulseQueryCompilerTest {
 					Map.of("next", relNext));
 
 			ImpulseGraphQuery<ImpulseBitSet> query2Hop = ImpulseGraphQuery.<ImpulseBitSet>builder()
-					.input("NODE", ArgType.SINGLE_NODE).repeat(2, b -> b.walkEdge("next"))
-					.collect(ReturnType.ROARING_BITSET);
+					.input("NODE", ArgType.SINGLE_NODE).repeat(2, b -> b.walkEdge("next")).collectBitSet();
 			ImpulseBitSet res2 = query2Hop.execute(snapshot, 0);
 			assertEquals(1, res2.cardinality());
 			assertTrue(res2.get(2), "2-hop repeat must reach node 2");
 
 			ImpulseGraphQuery<ImpulseBitSet> query3Hop = ImpulseGraphQuery.<ImpulseBitSet>builder()
-					.input("NODE", ArgType.SINGLE_NODE).repeat(3, b -> b.walkEdge("next"))
-					.collect(ReturnType.ROARING_BITSET);
+					.input("NODE", ArgType.SINGLE_NODE).repeat(3, b -> b.walkEdge("next")).collectBitSet();
 			ImpulseBitSet res3 = query3Hop.execute(snapshot, 0);
 			assertEquals(1, res3.cardinality());
 			assertTrue(res3.get(3), "3-hop repeat must reach node 3");
@@ -217,8 +211,7 @@ public class ImpulseQueryCompilerTest {
 					Map.of("next", relNext));
 
 			ImpulseGraphQuery<ImpulseBitSet> query = ImpulseGraphQuery.<ImpulseBitSet>builder()
-					.input("NODE", ArgType.SINGLE_NODE).repeatUntilStable(b -> b.walkEdge("next"))
-					.collect(ReturnType.ROARING_BITSET);
+					.input("NODE", ArgType.SINGLE_NODE).repeatUntilStable(b -> b.walkEdge("next")).collectBitSet();
 
 			ImpulseBitSet res = query.execute(snapshot, 0);
 			assertEquals(4, res.cardinality(), "Transitive closure must reach all 4 nodes");
@@ -239,8 +232,7 @@ public class ImpulseQueryCompilerTest {
 					Map.of("next", relNext));
 
 			ImpulseGraphQuery<ImpulseBitSet> query = ImpulseGraphQuery.<ImpulseBitSet>builder()
-					.input("NODE", ArgType.SINGLE_NODE).repeatUntilStable(b -> b.walkEdge("next"))
-					.collect(ReturnType.ROARING_BITSET);
+					.input("NODE", ArgType.SINGLE_NODE).repeatUntilStable(b -> b.walkEdge("next")).collectBitSet();
 
 			ImpulseBitSet res = query.execute(snapshot, 0);
 			assertEquals(3, res.cardinality(), "Must collect all 3 nodes in cycle");

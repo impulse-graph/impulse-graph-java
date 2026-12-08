@@ -1,10 +1,10 @@
 # `impulse-kotlin` — Kotlin Extensions & DSL
 
-Idiomatic Kotlin 2.1 bindings for **Impulse Graph Engine** (`0.11.0-SNAPSHOT`), depending **only on `impulse-api`** at compile time (`impulse-storage`, `impulse-vm`, and `impulse-compiler` are discovered at runtime via `ServiceLoader`).
+Idiomatic Kotlin 2.1 bindings for **Impulse Graph Engine** (`0.11.0`), depending **only on `impulse-api`** at compile time (`impulse-storage`, `impulse-vm`, and `impulse-compiler` are discovered at runtime via `ServiceLoader`).
 
 Provides:
 * **`ImpulseContexts` & `GraphContext` DSL**: explicit per-language auto-cached queries (`impCypher`, `impK`, `impLog`, `impScheme`), `QueryParamsDsl` (scalars, frontiers, and typed vectors), epoch-pinned `withSession { ... }`, caller-owned `withWorkspace { ... }`, and Coroutines `Async` wrappers (`impCypherAsync`, `impKAsync`, `impLogAsync`, `impSchemeAsync`).
-* **Physical snapshot inspection**: `ImpulseSnapshots.withSnapshot`, `snapshotHeader`, `domainMetas`, `relations`, `indexMetas`, `metadata`, `toDecimal64(...)`.
+* **Physical snapshot inspection**: `ImpulseSnapshots.withSnapshot` / `ImpulseSnapshots.load(path, OffHeapArena)`, `snapshotHeader`, `domainMetas`, `relations`, `indexMetas`, `metadata`, `toDecimal64(...)`, and `ImpulseGraphQuery.toImpScheme()`.
 * **Fluent traversal & BitSet extensions**: `@JvmInline value class NodeId`, `RelationName`, `DomainView`, `ImpulseBitSet.asSequence()` / `toList()` / `toSet()` / `in`.
 
 ## Maven Dependencies
@@ -13,19 +13,19 @@ Provides:
 <dependency>
     <groupId>org.impulsegraph</groupId>
     <artifactId>impulse-kotlin</artifactId>
-    <version>0.11.0-SNAPSHOT</version>
+    <version>0.11.0</version>
 </dependency>
 <!-- Runtime SPI providers -->
 <dependency>
     <groupId>org.impulsegraph</groupId>
     <artifactId>impulse-vm</artifactId>
-    <version>0.11.0-SNAPSHOT</version>
+    <version>0.11.0</version>
     <scope>runtime</scope>
 </dependency>
 <dependency>
     <groupId>org.impulsegraph</groupId>
     <artifactId>impulse-compiler</artifactId>
-    <version>0.11.0-SNAPSHOT</version>
+    <version>0.11.0</version>
     <scope>runtime</scope>
 </dependency>
 ```
@@ -43,12 +43,12 @@ val cfg = GraphContextConfig.builder()
     .build()
 
 ImpulseContexts.withContext(Path.of("datasets/social.imps"), cfg) { ctx ->
-    val reachCypher = "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = 0 RETURN b"
+    val reachCypher = "MATCH (a:User)-[:KNOWS*]->(b:User) WHERE a.id = \$seed RETURN b"
 
-    // Pin critical production queries so EAGER_STRICT blue/green swaps fail fast if schema breaks
-    ctx.pinImpCypher(reachCypher)
+    // Pin critical production query with explicit parameter types matching bindNode("seed", ...)
+    ctx.pinImpCypher(reachCypher, mapOf("\$seed" to "NODE"))
 
-    // 1. Explicit openCypher execution (auto-cached in lock-free proc cache)
+    // 1. Explicit openCypher execution (hits pinned plan in lock-free proc cache)
     val reached: Set<Int> = ctx.impCypher(reachCypher) {
         bindNode("seed", 0L)
     }.toBitSet().toSet()
