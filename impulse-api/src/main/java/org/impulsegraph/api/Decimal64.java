@@ -16,10 +16,23 @@ import java.util.Objects;
  */
 public record Decimal64(long unscaled, int precision, int scale) {
 
-	public static final long[] POW10 = {1L, 10L, 100L, 1_000L, 10_000L, 100_000L, 1_000_000L, 10_000_000L, 100_000_000L,
-			1_000_000_000L, 10_000_000_000L, 100_000_000_000L, 1_000_000_000_000L, 10_000_000_000_000L,
+	private static final long[] POW10 = {1L, 10L, 100L, 1_000L, 10_000L, 100_000L, 1_000_000L, 10_000_000L,
+			100_000_000L, 1_000_000_000L, 10_000_000_000L, 100_000_000_000L, 1_000_000_000_000L, 10_000_000_000_000L,
 			100_000_000_000_000L, 1_000_000_000_000_000L, 10_000_000_000_000_000L, 100_000_000_000_000_000L,
 			1_000_000_000_000_000_000L};
+
+	/**
+	 * Returns exact {@code 10^scale} for {@code 0 <= scale <= 18}.
+	 *
+	 * @throws IllegalArgumentException
+	 *             if {@code scale} is outside {@code [0, 18]}
+	 */
+	public static long pow10(int scale) {
+		if (scale < 0 || scale > 18) {
+			throw new IllegalArgumentException("scale must be in [0, 18], got " + scale);
+		}
+		return POW10[scale];
+	}
 
 	public Decimal64 {
 		validatePrecisionScale(precision, scale);

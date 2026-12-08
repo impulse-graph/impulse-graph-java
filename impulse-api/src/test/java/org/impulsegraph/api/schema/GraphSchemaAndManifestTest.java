@@ -3,7 +3,6 @@ package org.impulsegraph.api.schema;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import java.lang.foreign.Arena;
 import java.util.*;
 import java.util.function.Function;
 import org.impulsegraph.api.ArgType;
@@ -11,7 +10,6 @@ import org.impulsegraph.api.ImpulseGraphQuery;
 import org.impulsegraph.api.ImpulseQueryBuilder;
 import org.impulsegraph.api.ReturnType;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
-import org.impulsegraph.api.bitset.OffHeapBitSet;
 import org.impulsegraph.api.traversal.DomainView;
 import org.impulsegraph.api.traversal.Reducer;
 import org.impulsegraph.api.traversal.Traversal;

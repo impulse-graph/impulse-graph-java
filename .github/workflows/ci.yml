@@ -42,11 +42,13 @@ jobs:
             name: 'Test Engine (JDK 21 LTS - Preview FFM)'
             distribution: 'temurin'
             profile: '-Pjdk21'
+            sample_jvm_args: '--enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED'
             check_format: false
           - java: '25'
             name: 'Test Engine (JDK 22+ / Java 25 LTS - Standard FFM)'
             distribution: 'temurin'
             profile: '-Pjdk22-plus'
+            sample_jvm_args: '--add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED'
             check_format: true
 
     steps:
@@ -74,6 +76,24 @@ jobs:
 
       - name: Build & Run Test Suites (${{ matrix.name }})
         run: mvn clean test ${{ matrix.profile }} --batch-mode --errors
+
+      - name: Compile & Execute Samples (${{ matrix.name }})
+        run: |
+          mvn compile -pl samples -am ${{ matrix.profile }} --batch-mode --errors
+          CP="samples/target/classes:impulse-spec/target/classes:impulse-api/target/classes:impulse-storage/target/classes:impulse-vm/target/classes:impulse-compiler/target/classes:impulse-builder/target/classes"
+          for sample in SnapshotBuilderSample CompiledStatementSample BasicTraversalSample SimdFilteredQuerySample; do
+            echo "=== Running org.impulsegraph.samples.${sample} ==="
+            java ${{ matrix.sample_jvm_args }} -cp "$CP" "org.impulsegraph.samples.${sample}"
+          done
+
+      - name: Build & Test Standalone Tooling Modules (${{ matrix.name }})
+        if: matrix.java == '25'
+        run: |
+          mvn install -DskipTests -pl impulse-spec,impulse-api,impulse-storage,impulse-vm,impulse-compiler,impulse-builder -am ${{ matrix.profile }} --batch-mode --errors
+          mvn test -f impulse-codegen/pom.xml --batch-mode --errors
+          mvn install -DskipTests -f impulse-codegen/pom.xml --batch-mode --errors
+          mvn test -f impulse-maven-plugin/pom.xml --batch-mode --errors
+          mvn test -f impulse-gradle-plugin/pom.xml --batch-mode --errors
 
       - name: Upload test reports on failure
         if: failure()
@@ -116,6 +136,11 @@ jobs:
 
       - name: Verify MRJAR Classfile Versions & JPMS
         run: python3 scripts/verify_mrjar.py
+
+      - name: Verify Staged Release Packaging (-P release,mrjar-staged,jdk22-plus)
+        run: |
+          mvn verify -P release,mrjar-staged,jdk22-plus -pl '!samples' -DskipTests=true -Dgpg.skip=true --batch-mode --errors
+          python3 scripts/verify_mrjar.py --require-release-jars
 
       - name: Dual-JDK Packaged-JAR Smoke Test (JDK 21 + JDK 25)
         run: python3 scripts/smoke_test_mrjar.py --jdk21-home "${{ steps.java21.outputs.path }}" --jdk22-home "${{ steps.java25.outputs.path }}"

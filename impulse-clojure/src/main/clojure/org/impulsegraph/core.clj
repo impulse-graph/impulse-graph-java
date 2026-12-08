@@ -498,7 +498,7 @@
        (instance? Decimal64 value) (Decimal64/fromBigDecimal (.toBigDecimal ^Decimal64 value) p s)
        (string? value) (Decimal64/parse ^String value p s)
        (instance? BigDecimal value) (Decimal64/fromBigDecimal ^BigDecimal value p s)
-       (integer? value) (Decimal64. (Math/multiplyExact (exact-long value) (aget Decimal64/POW10 s)) p s)
+       (integer? value) (Decimal64. (Math/multiplyExact (exact-long value) (Decimal64/pow10 s)) p s)
        :else (throw (IllegalArgumentException.
                       (str "Cannot convert to Decimal64: " (type value))))))))
 

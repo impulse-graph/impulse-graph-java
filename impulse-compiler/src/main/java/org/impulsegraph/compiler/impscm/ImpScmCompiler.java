@@ -658,6 +658,7 @@ public final class ImpScmCompiler {
 		int nextMorselF = 9; // F8=active-lane mask, F9..F15=morsel-private scratch
 		int nextMorselV = 12; // V8=rel.src, V9=rel.tgt, V10=edge, V11=pred, V12..V15=temps
 		final Map<SExpr, TypedVal> hoistedConsts = new IdentityHashMap<>();
+		final ProgramBuilder hoistedB = new ProgramBuilder();
 
 		MorselScope(RelInfo rel, boolean isRev, String srcVar, String tgtVar, String edgeVar) {
 			this.rel = rel;
@@ -748,6 +749,16 @@ public final class ImpScmCompiler {
 
 		boolean hasOpt(long flag) {
 			return (optFlags & flag) != 0L;
+		}
+
+		ProgramBuilder scalarB() {
+			return (morsel != null) ? morsel.hoistedB : b;
+		}
+
+		void pinHoistedR(int r) {
+			if (morsel != null && r >= 0 && r < 16) {
+				pinnedRMask |= (1 << r);
+			}
 		}
 
 		ImpulseWorkspace foldWs() {
@@ -1495,19 +1506,22 @@ public final class ImpScmCompiler {
 			}
 			int newP = Math.min(18, v.precision + delta);
 			if (v.bank.isScalar()) {
+				ProgramBuilder sb = scalarB();
 				if (v.isConst) {
 					ImpulseWorkspace fws = foldWs();
 					if (ImpulseDecimal64.rescale(v.constVal, delta, 0, fws) == ImpulseIsaTables.IMPULSE_VM_OK) {
 						long res = fws.decResult;
 						int dst = allocR();
-						b.emitLoadConstI64(dst, res);
+						sb.emitLoadConstI64(dst, res);
+						pinHoistedR(dst);
 						return TypedVal.constDecimal(dst, newP, targetScale, res);
 					}
 				}
 				int savedPin = pinR(v);
 				int dst = allocR();
 				pinnedRMask = savedPin;
-				b.emitScalarDecRescale(dst, v.reg, delta, false);
+				sb.emitScalarDecRescale(dst, v.reg, delta, false);
+				pinHoistedR(dst);
 				return TypedVal.decimal(dst, newP, targetScale);
 			}
 			int savedPinV = pinV(v);
@@ -1624,7 +1638,7 @@ public final class ImpScmCompiler {
 							int st = (divPow == 0)
 									? ImpulseDecimal64.mulChk(lhs.constVal, rhs.constVal, fws)
 									: ImpulseDecimal64.mulDivRound(lhs.constVal, rhs.constVal,
-											ImpulseDecimal64.POW10[divPow], fws);
+											ImpulseDecimal64.pow10(divPow), fws);
 							if (st == ImpulseIsaTables.IMPULSE_VM_OK) {
 								long res = fws.decResult;
 								int dst = allocR();
@@ -1637,7 +1651,7 @@ public final class ImpScmCompiler {
 							b.emitScalarDecMulChk(dst, lhs.reg, rhs.reg);
 						} else {
 							int rDiv = allocR();
-							b.emitLoadConstI64(rDiv, Decimal64.POW10[divPow]);
+							b.emitLoadConstI64(rDiv, Decimal64.pow10(divPow));
 							b.emitScalarDecMulDivRound(dst, lhs.reg, rhs.reg, rDiv);
 						}
 						return TypedVal.decimal(dst, p, s);
@@ -1652,7 +1666,8 @@ public final class ImpScmCompiler {
 						b.emitVecDecMulChk(dst, vOp.reg, other.reg, flags, 0);
 					} else {
 						int rDiv = allocR();
-						b.emitLoadConstI64(rDiv, Decimal64.POW10[divPow]);
+						scalarB().emitLoadConstI64(rDiv, Decimal64.pow10(divPow));
+						pinHoistedR(rDiv);
 						b.emitVecDecMulDivR(dst, vOp.reg, other.reg, rDiv, flags);
 					}
 					return TypedVal.vecDecimal(dst, outDom, p, s);
@@ -1665,6 +1680,7 @@ public final class ImpScmCompiler {
 				int rawK = s - lhs.scale + rhs.scale; // always >= 0
 
 				if (!lVec && !rVec) {
+					ProgramBuilder sb = scalarB();
 					if (lhs.isConst && rhs.isConst && rhs.constVal != 0L) {
 						ImpulseWorkspace fws = foldWs();
 						long numVal = lhs.constVal;
@@ -1678,12 +1694,13 @@ public final class ImpScmCompiler {
 							}
 						}
 						if (st == ImpulseIsaTables.IMPULSE_VM_OK) {
-							st = ImpulseDecimal64.mulDivRound(numVal, ImpulseDecimal64.POW10[k], rhs.constVal, fws);
+							st = ImpulseDecimal64.mulDivRound(numVal, ImpulseDecimal64.pow10(k), rhs.constVal, fws);
 						}
 						if (st == ImpulseIsaTables.IMPULSE_VM_OK) {
 							long res = fws.decResult;
 							int dst = allocR();
-							b.emitLoadConstI64(dst, res);
+							sb.emitLoadConstI64(dst, res);
+							pinHoistedR(dst);
 							return TypedVal.constDecimal(dst, p, s, res);
 						}
 					}
@@ -1697,10 +1714,10 @@ public final class ImpScmCompiler {
 							k = 18;
 						}
 						int rMul = allocR();
-						b.emitLoadConstI64(rMul, Decimal64.POW10[k]);
-						b.emitScalarDecMulDivRound(dst, num.reg, rMul, rhs.reg);
+						sb.emitLoadConstI64(rMul, Decimal64.pow10(k));
+						sb.emitScalarDecMulDivRound(dst, num.reg, rMul, rhs.reg);
 					} else if (rawK == 0) {
-						b.emitScalarDecDivSafe(dst, lhs.reg, rhs.reg);
+						sb.emitScalarDecDivSafe(dst, lhs.reg, rhs.reg);
 					} else {
 						// Safe-div with 128-bit scaling: pre-allocate all branch temporaries BEFORE
 						// OP_JCC
@@ -1709,27 +1726,28 @@ public final class ImpScmCompiler {
 						int rIsZero = allocPinnedR();
 						int rMul = allocPinnedR();
 						int rPreNum = (rawK > 18) ? allocPinnedR() : -1;
-						b.emitLoadConstI64(rZero, 0L);
-						b.emit(ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.SUBOP_SCALAR_3VL_CMP_EQ_I64, 0, rIsZero,
-								rhs.reg, rZero, 0, 0);
-						int jccPc = b.emit(ImpulseIsaTables.OP_JCC, 6, 0, 0, rIsZero, 0, 0, 0);
+						sb.emitLoadConstI64(rZero, 0L);
+						sb.emit(ImpulseIsaTables.OP_SCALAR_3VL, ImpulseIsaTables.SUBOP_SCALAR_3VL_CMP_EQ_I64, 0,
+								rIsZero, rhs.reg, rZero, 0, 0);
+						int jccPc = sb.emit(ImpulseIsaTables.OP_JCC, 6, 0, 0, rIsZero, 0, 0, 0);
 						int numReg = lhs.reg;
 						int k = rawK;
 						if (k > 18) {
-							b.emitScalarDecRescale(rPreNum, lhs.reg, k - 18, false);
+							sb.emitScalarDecRescale(rPreNum, lhs.reg, k - 18, false);
 							numReg = rPreNum;
 							k = 18;
 						}
-						b.emitLoadConstI64(rMul, Decimal64.POW10[k]);
-						b.emitScalarDecMulDivRound(dst, numReg, rMul, rhs.reg);
-						int jmpEndPc = b.emit(ImpulseIsaTables.OP_JMP, 0, 0, 0, 0, 0, 0, 0);
-						int nullPc = b.pc();
-						b.patchImm32(jccPc, nullPc - jccPc);
-						b.emit(ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.SUBOP_LOAD_CONST_NULL, 0, dst, 0, 0, 0,
+						sb.emitLoadConstI64(rMul, Decimal64.pow10(k));
+						sb.emitScalarDecMulDivRound(dst, numReg, rMul, rhs.reg);
+						int jmpEndPc = sb.emit(ImpulseIsaTables.OP_JMP, 0, 0, 0, 0, 0, 0, 0);
+						int nullPc = sb.pc();
+						sb.patchImm32(jccPc, nullPc - jccPc);
+						sb.emit(ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.SUBOP_LOAD_CONST_NULL, 0, dst, 0, 0, 0,
 								0);
-						int endPc = b.pc();
-						b.patchImm32(jmpEndPc, endPc - jmpEndPc);
+						int endPc = sb.pc();
+						sb.patchImm32(jmpEndPc, endPc - jmpEndPc);
 					}
+					pinHoistedR(dst);
 					return TypedVal.decimal(dst, p, s);
 				}
 
@@ -1775,7 +1793,7 @@ public final class ImpScmCompiler {
 								rhs.reg, rZero, 0, 0);
 						int jccPc = b.emit(ImpulseIsaTables.OP_JCC, 6, 0, 0, rIsZero, 0, 0, 0);
 						b.emitVecDecRescale(vPreNum, num.reg, k - 18, false, 0, 0);
-						b.emitLoadConstI64(rMul, Decimal64.POW10[18]);
+						b.emitLoadConstI64(rMul, Decimal64.pow10(18));
 						b.emitVecDecMulDivSafeR(dst, vPreNum, rMul, rhs.reg, ImpulseIsaTables.FLAG_SCALAR_RHS);
 						int jmpEndPc = b.emit(ImpulseIsaTables.OP_JMP, 0, 0, 0, 0, 0, 0, 0);
 						int nullPc = b.pc();
@@ -1795,7 +1813,8 @@ public final class ImpScmCompiler {
 					}
 					int dst = allocDstV(num, null, savedPinV);
 					int rMul = allocR();
-					b.emitLoadConstI64(rMul, Decimal64.POW10[k]);
+					scalarB().emitLoadConstI64(rMul, Decimal64.pow10(k));
+					pinHoistedR(rMul);
 					if (isSafe) {
 						b.emitVecDecMulDivSafeR(dst, num.reg, rMul, rhs.reg, ImpulseIsaTables.FLAG_SCALAR_RHS);
 					} else {
@@ -1814,9 +1833,11 @@ public final class ImpScmCompiler {
 					// 4) emit 128-bit OP_VEC_DECIMAL_ALU.mul_div_v(num, 10^k, vSafeRhs)
 					int rZero = allocPinnedR();
 					int rNull = allocPinnedR();
-					b.emitLoadConstI64(rZero, 0L);
-					b.emit(ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.SUBOP_LOAD_CONST_NULL, 0, rNull, 0, 0, 0,
-							0);
+					scalarB().emitLoadConstI64(rZero, 0L);
+					scalarB().emit(ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.SUBOP_LOAD_CONST_NULL, 0, rNull, 0,
+							0, 0, 0);
+					pinHoistedR(rZero);
+					pinHoistedR(rNull);
 					int vNonZero = allocPinnedV();
 					b.emit(ImpulseIsaTables.OP_VEC_CMP, ImpulseIsaTables.SUBOP_VEC_CMP_NE,
 							ImpulseIsaTables.FLAG_SCALAR_RHS, vNonZero, rhs.reg, rZero, 0, 0);
@@ -1834,7 +1855,8 @@ public final class ImpScmCompiler {
 						k = 18;
 					}
 					int rMul = allocR();
-					b.emitLoadConstI64(rMul, Decimal64.POW10[k]);
+					scalarB().emitLoadConstI64(rMul, Decimal64.pow10(k));
+					pinHoistedR(rMul);
 					int dst = allocDstV(num, TypedVal.vecDecimal(vSafeRhs, outDom, rhs.precision, rhs.scale),
 							savedPinV);
 					b.emitVecDecMulDivV(dst, num.reg, rMul, vSafeRhs, ImpulseIsaTables.FLAG_SCALAR_RHS);
@@ -1848,7 +1870,8 @@ public final class ImpScmCompiler {
 				}
 				int dst = allocDstV(num, rhs, savedPinV);
 				int rMul = allocR();
-				b.emitLoadConstI64(rMul, Decimal64.POW10[k]);
+				scalarB().emitLoadConstI64(rMul, Decimal64.pow10(k));
+				pinHoistedR(rMul);
 				b.emitVecDecMulDivV(dst, num.reg, rMul, rhs.reg, ImpulseIsaTables.FLAG_SCALAR_RHS);
 				return TypedVal.vecDecimal(dst, outDom, p, s);
 			} finally {
@@ -2153,10 +2176,11 @@ public final class ImpScmCompiler {
 				} else {
 					rThresh = allocR();
 					if (isU64) {
-						b.emitLoadConstU64(rThresh, fc.thresholdUnscaled());
+						scalarB().emitLoadConstU64(rThresh, fc.thresholdUnscaled());
 					} else {
-						b.emitLoadConstI64(rThresh, fc.thresholdUnscaled());
+						scalarB().emitLoadConstI64(rThresh, fc.thresholdUnscaled());
 					}
+					pinHoistedR(rThresh);
 				}
 				int dst = allocV();
 				b.emit(ImpulseIsaTables.OP_VEC_CMP, cmpOpToVecCmpSubop(fc.op()), ImpulseIsaTables.FLAG_SCALAR_RHS, dst,
@@ -2290,6 +2314,10 @@ public final class ImpScmCompiler {
 							TypedVal.constDecimal(lhs.reg, 18, 0, lhs.constVal), rhs.domId);
 				}
 				if (!lhs.bank.isVec() && !rhs.bank.isVec()) {
+					if (lhs.bank.isStr() || rhs.bank.isStr()) {
+						throw new IllegalArgumentException(
+								"TYPE_MISMATCH: scalar-scalar string comparison is not supported in ImpulseVM v0.11");
+					}
 					if (lhs.isConst && rhs.isConst) {
 						boolean res;
 						if (lhs.bank.isFloat() && rhs.bank.isFloat()) {
@@ -2579,7 +2607,8 @@ public final class ImpScmCompiler {
 						throw new IllegalArgumentException(
 								"TYPE_MISMATCH: implicit int/float node-filter comparison forbidden; use (cast ...)");
 					}
-					bankCompatible = (colBank.isInt() && rhsVal.bank.isInt())
+					bankCompatible = (colBank == ValBank.VEC_I64 && rhsVal.bank == ValBank.SCALAR_I64)
+							|| (colBank == ValBank.VEC_U64 && rhsVal.bank == ValBank.SCALAR_U64)
 							|| (colBank.isFloat() && rhsVal.bank.isFloat());
 				}
 
@@ -3291,7 +3320,7 @@ public final class ImpScmCompiler {
 						return TypedVal.emptyFrontier(dstF, domId);
 					}
 					long loThresh = (fcLo.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE)
-							? (ai.isDecimal() ? -(Decimal64.POW10[colPrec] - 1L) : (isU64Col ? 0L : Long.MIN_VALUE))
+							? (ai.isDecimal() ? -(Decimal64.pow10(colPrec) - 1L) : (isU64Col ? 0L : Long.MIN_VALUE))
 							: fcLo.thresholdUnscaled();
 					if (decLo.reg >= 0 && loThresh == decLo.constVal
 							&& (!isU64Col || (decLo.scale == 0 && decLo.constVal >= 0L))) {
@@ -3339,7 +3368,7 @@ public final class ImpScmCompiler {
 						long hiThresh;
 						if (fcHi.kind() == DecimalBoundaryFolder.FoldKind.ALWAYS_TRUE) {
 							hiThresh = ai.isDecimal()
-									? (Decimal64.POW10[colPrec] - 1L)
+									? (Decimal64.pow10(colPrec) - 1L)
 									: (isU64Col ? -1L : Long.MAX_VALUE);
 							subop = ImpulseIsaTables.SUBOP_INDEX_SCAN_BETWEEN_CC;
 						} else {
@@ -3658,10 +3687,16 @@ public final class ImpScmCompiler {
 												outVec.scale);
 									}
 									b.emitMorselCommitScatterAddChk(outVec.reg, idxReg, decVal.reg, flags, predR);
-								} else {
+								} else if (outVec.bank == ValBank.VEC_I64 && valExpr.bank == ValBank.VEC_I64) {
+									b.emitMorselCommitScatterAddChk(outVec.reg, idxReg, valExpr.reg, flags, predR);
+								} else if (outVec.bank == ValBank.VEC_F64 && valExpr.bank == ValBank.VEC_F64) {
 									b.emit(ImpulseIsaTables.OP_MORSEL_COMMIT,
 											ImpulseIsaTables.SUBOP_MORSEL_COMMIT_SCATTER_ADD, flags, outVec.reg, idxReg,
 											valExpr.reg, predR, 0);
+								} else {
+									throw new IllegalArgumentException(
+											"TYPE_MISMATCH: scatter-add requires matching VEC_F64, VEC_I64, or VEC_DECIMAL accumulator and value vectors (got "
+													+ outVec.bank + " and " + valExpr.bank + ")");
 								}
 								result = outVec;
 							} finally {
@@ -3709,6 +3744,7 @@ public final class ImpScmCompiler {
 				int bodyLen = endPc - startPc;
 				b.patchImm16Hi(startPc, bodyLen);
 				b.emitU16(ImpulseIsaTables.OP_MORSEL_END, 0, 0, 0, 0, 0, 0, rel.relId, bodyLen);
+				b.insertWordsBefore(startPc, nextMorsel.hoistedB);
 				for (int v = 8; v < 16; v++) {
 					if (vSpillSlots[v - 8] >= 0) {
 						b.emitU16(ImpulseIsaTables.OP_RELOAD, ImpulseIsaTables.SUBOP_RELOAD_V, 0, v, 0, 0, 0,
@@ -6312,7 +6348,9 @@ public final class ImpScmCompiler {
 			if (rawKey == null || rawKey.isBlank()) {
 				throw new IllegalArgumentException("PARSE_ERROR: explicit parameter name must not be blank");
 			}
-			String key = (rawKey.startsWith("$") || rawKey.startsWith("@")) ? rawKey : "$" + rawKey;
+			String key = rawKey.startsWith("$")
+					? rawKey
+					: (rawKey.startsWith("@") ? "$" + rawKey.substring(1) : "$" + rawKey);
 			ExprLowerer.validateParamName(key);
 			if (rawType == null || rawType.isBlank()) {
 				throw new IllegalArgumentException(

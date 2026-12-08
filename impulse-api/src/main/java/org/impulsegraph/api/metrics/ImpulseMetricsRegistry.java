@@ -1,7 +1,5 @@
 package org.impulsegraph.api.metrics;
 
-import java.util.concurrent.atomic.AtomicReference;
-
 /**
  * Opt-in observability and metrics registry for Impulse VM query engine. Pure
  * JDK 25 standard library with 0 third-party transitive dependencies. Defaults

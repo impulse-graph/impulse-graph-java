@@ -26,4 +26,4 @@ def buildRebacQuery(
     extended {
       rebacCheck(permission)
     }
-  }.collect(ReturnType.EXISTS)
+  }.collectExists()

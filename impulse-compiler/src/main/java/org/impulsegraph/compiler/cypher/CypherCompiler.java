@@ -835,10 +835,12 @@ public final class CypherCompiler {
 				String tDom = nodeDoms[refEdgeStep + 1];
 				AccTypeSpec accSpec = inferEdgeAccumulatorSpec(item.expr(), eVar, relName, nodeVarToIdx, nodeDoms,
 						paramDecls, snapshot);
+				boolean castU64ToF64 = "u64".equals(accSpec.scmType());
+				AccTypeSpec effectiveAccSpec = castU64ToF64 ? new AccTypeSpec("f64", "0.0") : accSpec;
 				String accName = "__acc_" + colIdx;
 				String rolledName = "__rolled_" + colIdx;
-				letBindings.add("[" + accName + " (vec-fill " + q(tDom) + " " + accSpec.scmType() + " "
-						+ accSpec.zeroLit() + ")]");
+				letBindings.add("[" + accName + " (vec-fill " + q(tDom) + " " + effectiveAccSpec.scmType() + " "
+						+ effectiveAccSpec.zeroLit() + ")]");
 				StringBuilder lam = new StringBuilder("(lambda (").append(sVar).append(' ').append(tVar).append(' ')
 						.append(eVar).append(") ");
 				List<CypherParser.WherePredicate> stepEdgePreds = edgePreds.get(refEdgeStep);
@@ -849,6 +851,9 @@ public final class CypherCompiler {
 				}
 				String loweredEdgeVal = lowerMorselExprWithHoisting(ExprLowerer.parseExpr(item.expr()), eVar, relName,
 						snapshot, letBindings, hoistCounter, hoistedMorselConsts);
+				if (castU64ToF64) {
+					loweredEdgeVal = "(cast " + loweredEdgeVal + " f64)";
+				}
 				lam.append("(scatter-add ").append(accName).append(' ').append(tVar).append(' ').append(loweredEdgeVal)
 						.append("))");
 				letBindings.add("[" + rolledName + " (edge-stream " + dir + " " + q(relName) + " "
@@ -1063,6 +1068,7 @@ public final class CypherCompiler {
 			case 0 -> ":dot";
 			case 1 -> ":l2";
 			case 2 -> ":cosine";
+			case 4 -> ":neg-l2";
 			default -> throw new UnsupportedOperationException("Unsupported vector rerank metric code: " + metric);
 		};
 	}
@@ -1099,8 +1105,10 @@ public final class CypherCompiler {
 		int metric;
 		if (fn.equals("vector_dot") || fn.equals("vector_rerank") || fn.equals("vector_rerank_dot")) {
 			metric = 0;
-		} else if (fn.equals("vector_l2") || fn.equals("vector_neg_l2")) {
+		} else if (fn.equals("vector_l2")) {
 			metric = 1;
+		} else if (fn.equals("vector_neg_l2")) {
+			metric = 4;
 		} else if (fn.equals("vector_cosine") || fn.equals("vector_cos")) {
 			metric = 2;
 		} else {
@@ -2174,8 +2182,10 @@ public final class CypherCompiler {
 					};
 					yield new AccTypeSpec("(decimal 18 " + s + ")", "(dec \"0\" 18 " + s + ")", true, s);
 				}
-				// Non-decimal vector arithmetic in ImpScmCompiler (OP_VEC_MATH_ARITH) yields
-				// VEC_F64
+				if ((l != null && "i64".equals(l.scmType()) && (r == null || "i64".equals(r.scmType())))
+						|| (r != null && "i64".equals(r.scmType()) && l == null)) {
+					yield new AccTypeSpec("i64", "0");
+				}
 				yield new AccTypeSpec("f64", "0.0");
 			}
 			default -> null;

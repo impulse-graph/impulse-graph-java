@@ -105,7 +105,8 @@ public class DefaultTraversal<T> implements Traversal<T> {
 		}
 		return !candidate.contains(" ") && !candidate.contains(">") && !candidate.contains("<")
 				&& !candidate.contains("=") && !candidate.contains("!") && !candidate.contains("&")
-				&& !candidate.contains("|") && !candidate.contains("(");
+				&& !candidate.contains("|") && !candidate.contains("(") && !candidate.contains(".")
+				&& !candidate.contains("[");
 	}
 
 	@Override
@@ -413,8 +414,19 @@ public class DefaultTraversal<T> implements Traversal<T> {
 	public Traversal<T> withParam(String key, Object value) {
 		Objects.requireNonNull(key, "parameter key must not be null");
 		Objects.requireNonNull(value, "parameter value must not be null");
+		validateUserParamName(key);
 		this.parameters.put(key, value);
 		return this;
+	}
+
+	private static String validateUserParamName(String rawKey) {
+		String trimmed = rawKey.trim();
+		String clean = (trimmed.startsWith("@") || trimmed.startsWith("$")) ? trimmed.substring(1) : trimmed;
+		QueryParams.normalizeName(clean);
+		if ("__seed".equals(clean) || clean.startsWith("__branch")) {
+			throw new IllegalArgumentException("Reserved internal parameter name: '" + rawKey + "'");
+		}
+		return clean;
 	}
 
 	@Override
@@ -549,8 +561,7 @@ public class DefaultTraversal<T> implements Traversal<T> {
 		int[] branchSeq = {0};
 
 		for (Map.Entry<String, Object> entry : parameters.entrySet()) {
-			String rawKey = entry.getKey();
-			String cleanName = (rawKey.startsWith("@") || rawKey.startsWith("$")) ? rawKey.substring(1) : rawKey;
+			String cleanName = validateUserParamName(entry.getKey());
 			String scmTy = bindTypedParam(pb, cleanName, entry.getValue(), curDom);
 			paramDecls.append(" (param $").append(cleanName).append(' ').append(scmTy).append(')');
 		}

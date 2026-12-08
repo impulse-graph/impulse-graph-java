@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.io.JsonEOFException;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
@@ -55,19 +56,34 @@ public class ManifestModel {
 			if (p.currentToken() != JsonToken.START_OBJECT) {
 				return result;
 			}
-			while (p.nextToken() != JsonToken.END_OBJECT) {
+			JsonToken token;
+			while ((token = p.nextToken()) != null && token != JsonToken.END_OBJECT) {
 				String attrName = p.currentName();
 				JsonToken valToken = p.nextToken();
+				if (valToken == null) {
+					throw new JsonEOFException(p, JsonToken.END_OBJECT,
+							"Unexpected end-of-input while reading value for attribute '" + attrName + "'");
+				}
 				if (valToken == JsonToken.START_OBJECT) {
 					String typeText = "OBJECT";
-					while (p.nextToken() != JsonToken.END_OBJECT) {
+					JsonToken inner;
+					while ((inner = p.nextToken()) != null && inner != JsonToken.END_OBJECT) {
 						String field = p.currentName();
 						JsonToken fieldVal = p.nextToken();
-						if ("type".equals(field) && fieldVal != JsonToken.VALUE_NULL) {
+						if (fieldVal == null) {
+							throw new JsonEOFException(p, JsonToken.END_OBJECT,
+									"Unexpected end-of-input while reading metadata for attribute '" + attrName + "'");
+						}
+						if ("type".equals(field) && fieldVal != JsonToken.VALUE_NULL && fieldVal.isScalarValue()) {
 							typeText = p.getText();
 						} else if (fieldVal == JsonToken.START_OBJECT || fieldVal == JsonToken.START_ARRAY) {
 							p.skipChildren();
 						}
+					}
+					if (inner == null) {
+						throw new JsonEOFException(p, JsonToken.END_OBJECT,
+								"Unexpected end-of-input before closing metadata object for attribute '" + attrName
+										+ "'");
 					}
 					result.put(attrName, typeText);
 				} else if (valToken == JsonToken.START_ARRAY) {
@@ -78,6 +94,10 @@ public class ManifestModel {
 				} else {
 					result.put(attrName, p.getText());
 				}
+			}
+			if (token == null) {
+				throw new JsonEOFException(p, JsonToken.END_OBJECT,
+						"Unexpected end-of-input before closing attributes object");
 			}
 			return result;
 		}

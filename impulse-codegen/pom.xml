@@ -12,6 +12,11 @@
 
     <artifactId>impulse-codegen</artifactId>
     <name>Impulse Graph Engine - Code Generator Core</name>
+
+    <properties>
+        <impulse.automaticModuleName>org.impulsegraph.codegen</impulse.automaticModuleName>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.impulsegraph</groupId>

@@ -33,6 +33,21 @@ public final class ProgramBuilder {
 		return words.size();
 	}
 
+	/**
+	 * Splices instruction words from {@code prefix} immediately before word index
+	 * {@code index}. Used to hoist morsel-invariant scalar setup before
+	 * {@code OP_WALK_MORSEL}.
+	 */
+	public void insertWordsBefore(int index, ProgramBuilder prefix) {
+		if (prefix == null || prefix.words.isEmpty()) {
+			return;
+		}
+		if (!prefix.constPool.isEmpty()) {
+			throw new IllegalStateException("Cannot splice ProgramBuilder with non-empty constPool");
+		}
+		words.addAll(index, prefix.words);
+	}
+
 	public int emit(int opcode, int subop, int flags, int dst, int s1, int s2, int s3, int imm32) {
 		int pos = words.size();
 		words.add(encodeWord(opcode, subop, flags, dst, s1, s2, s3, imm32));

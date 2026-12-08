@@ -1,37 +1,29 @@
 package org.impulsegraph.api.stats;
 
-import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Aggregator holding statistics across all relations and attributes in a graph
- * snapshot.
+ * Immutable aggregator holding statistics across all relations and attributes
+ * in a graph snapshot.
  */
-public class GraphStatistics {
+public final class GraphStatistics {
 	private final Map<String, RelationStatistics> relationStatsMap;
 	private final Map<String, AttributeStatistics> attributeStatsMap;
 
 	public GraphStatistics() {
-		this.relationStatsMap = new ConcurrentHashMap<>();
-		this.attributeStatsMap = new ConcurrentHashMap<>();
+		this.relationStatsMap = Map.of();
+		this.attributeStatsMap = Map.of();
 	}
 
 	public GraphStatistics(Map<String, RelationStatistics> statsMap) {
-		this.relationStatsMap = new ConcurrentHashMap<>(Objects.requireNonNull(statsMap, "statsMap must not be null"));
-		this.attributeStatsMap = new ConcurrentHashMap<>();
+		this.relationStatsMap = Map.copyOf(Objects.requireNonNull(statsMap, "statsMap must not be null"));
+		this.attributeStatsMap = Map.of();
 	}
 
 	public GraphStatistics(Map<String, RelationStatistics> statsMap, Map<String, AttributeStatistics> attrMap) {
-		this.relationStatsMap = new ConcurrentHashMap<>(Objects.requireNonNull(statsMap, "statsMap must not be null"));
-		this.attributeStatsMap = new ConcurrentHashMap<>(Objects.requireNonNull(attrMap, "attrMap must not be null"));
-	}
-
-	public void putRelationStatistics(String relationName, RelationStatistics stats) {
-		if (relationName != null && stats != null) {
-			relationStatsMap.put(relationName, stats);
-		}
+		this.relationStatsMap = Map.copyOf(Objects.requireNonNull(statsMap, "statsMap must not be null"));
+		this.attributeStatsMap = Map.copyOf(Objects.requireNonNull(attrMap, "attrMap must not be null"));
 	}
 
 	public RelationStatistics getRelationStatistics(String relationName) {
@@ -41,13 +33,7 @@ public class GraphStatistics {
 	}
 
 	public Map<String, RelationStatistics> getAllRelationStatistics() {
-		return Collections.unmodifiableMap(relationStatsMap);
-	}
-
-	public void putAttributeStatistics(String attributeKey, AttributeStatistics stats) {
-		if (attributeKey != null && stats != null) {
-			attributeStatsMap.put(attributeKey, stats);
-		}
+		return relationStatsMap;
 	}
 
 	public AttributeStatistics getAttributeStatistics(String attributeKey) {
@@ -68,6 +54,6 @@ public class GraphStatistics {
 	}
 
 	public Map<String, AttributeStatistics> getAllAttributeStatistics() {
-		return Collections.unmodifiableMap(attributeStatsMap);
+		return attributeStatsMap;
 	}
 }

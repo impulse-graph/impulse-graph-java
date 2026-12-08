@@ -386,11 +386,13 @@ class ImpulseQueryDsl<R>(
     /**
      * Terminal collect step: materialize final result in the requested return type format.
      */
-    fun collect(returnType: ReturnType): ImpulseGraphQuery<R> = wrapSeed(builder.collect(returnType))
+    fun collect(returnType: ReturnType): ImpulseGraphQuery<*> = wrapSeed(builder.collect(returnType))
 
     fun collectBitSet(): ImpulseGraphQuery<ImpulseBitSet> = wrapSeed(builder.collectBitSet())
 
     fun collectCount(): ImpulseGraphQuery<Long> = wrapSeed(builder.collectCount())
+
+    fun collectExists(): ImpulseGraphQuery<Boolean> = wrapSeed(builder.collectExists())
 
     /**
      * Underlying Java query builder.

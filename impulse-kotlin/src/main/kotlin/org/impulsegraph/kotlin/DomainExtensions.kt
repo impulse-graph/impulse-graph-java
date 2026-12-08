@@ -2,7 +2,6 @@ package org.impulsegraph.kotlin
 
 import org.impulsegraph.api.ArgType
 import org.impulsegraph.api.ImpulseGraphQuery
-import org.impulsegraph.api.ReturnType
 import org.impulsegraph.api.bitset.ImpulseBitSet
 
 /**
@@ -29,7 +28,7 @@ fun buildRebacQuery(
         input(entityType, ArgType.SINGLE_NODE)
         walkEdge(relationName)
         extended { rebacCheck(permission) }
-    }.collect(ReturnType.EXISTS)
+    }.collectExists()
 }
 
 /**

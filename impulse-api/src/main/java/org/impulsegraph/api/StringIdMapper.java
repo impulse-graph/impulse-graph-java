@@ -65,7 +65,7 @@ public class StringIdMapper implements IdMapper<String> {
 	}
 
 	@Override
-	public void clear() {
+	public synchronized void clear() {
 		stringToIdMap.clear();
 		idToStringMap.clear();
 		sequence.set(1);

@@ -37,7 +37,7 @@ fun Long.toDecimal64(
     scale: Int = 0,
 ): Decimal64 {
     Decimal64.validatePrecisionScale(precision, scale)
-    val scaled = Math.multiplyExact(this, Decimal64.POW10[scale])
+    val scaled = Math.multiplyExact(this, Decimal64.pow10(scale))
     return Decimal64(scaled, precision, scale)
 }
 

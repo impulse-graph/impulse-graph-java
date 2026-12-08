@@ -172,9 +172,18 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 						+ "use toQuorumTraversal(...) followed by Traversal.filter(...) or ImpScheme directly");
 	}
 
+	private void rejectPendingMinQuorumBeforeWalk() {
+		if (minQuorumFilter > 1) {
+			throw new UnsupportedOperationException(
+					"MultiLaneTraversal cannot continue multi-lane walks after whereQuorum(minLanes > 1); "
+							+ "call toQuorumTraversal(minLanes) to collapse to a 1-bit Traversal or apply whereQuorum as the final step");
+		}
+	}
+
 	@Override
 	public MultiLaneTraversal out(String relation) {
 		Objects.requireNonNull(relation, "relation must not be null");
+		rejectPendingMinQuorumBeforeWalk();
 		steps.add(new Step(StepKind.WALK_FWD, relation, null, 0, 0L, 0L));
 		updateDomainAfterWalk(relation, false);
 		return this;
@@ -189,6 +198,7 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 		if (relations.length == 1) {
 			return out(relations[0]);
 		}
+		rejectPendingMinQuorumBeforeWalk();
 		List<String> list = new ArrayList<>(relations.length);
 		for (String r : relations) {
 			list.add(Objects.requireNonNull(r, "relation must not be null"));
@@ -207,6 +217,7 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 	@Override
 	public MultiLaneTraversal in(String relation) {
 		Objects.requireNonNull(relation, "relation must not be null");
+		rejectPendingMinQuorumBeforeWalk();
 		steps.add(new Step(StepKind.WALK_REV, relation, null, 0, 0L, 0L));
 		updateDomainAfterWalk(relation, true);
 		return this;
@@ -221,6 +232,7 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 		if (relations.length == 1) {
 			return in(relations[0]);
 		}
+		rejectPendingMinQuorumBeforeWalk();
 		List<String> list = new ArrayList<>(relations.length);
 		for (String r : relations) {
 			list.add(Objects.requireNonNull(r, "relation must not be null"));
@@ -329,7 +341,7 @@ public final class DefaultMultiLaneTraversal implements MultiLaneTraversal {
 		QueryParams.Builder pb = QueryParams.builder();
 		LoweredLanePipeline lowered = lowerPipeline(pb);
 		lowered.paramDecls.append(" (param $__q i64)");
-		pb.bindLong("__q", Math.max(1, minLanes));
+		pb.bindLong("__q", Math.max(Math.max(1, minLanes), this.minQuorumFilter));
 		String body = "(collect :frontier-bitset \"result\" (lane-filter-quorum " + lowered.curVar + " $__q))";
 		String scm = wrapQuery(lowered.paramDecls, lowered.lets, body);
 		try (GraphContext ctx = GraphContext.of(snapshot)) {

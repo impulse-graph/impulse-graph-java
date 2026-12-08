@@ -63,7 +63,7 @@
         <pitest.junit5.version>1.2.3</pitest.junit5.version>
         <jazzer.version>0.30.0</jazzer.version>
         <impulse.automaticModuleName>org.impulsegraph</impulse.automaticModuleName>
-        <impulse.multiRelease>false</impulse.multiRelease>
+        <impulse.verify.releaseJars>false</impulse.verify.releaseJars>
     </properties>
 
     <dependencyManagement>
@@ -126,9 +126,9 @@
                 <artifactId>maven-jar-plugin</artifactId>
                 <version>3.5.1</version>
                 <configuration>
+                    <detectMultiReleaseJar>true</detectMultiReleaseJar>
                     <archive>
                         <manifestEntries>
-                            <Multi-Release>${impulse.multiRelease}</Multi-Release>
                             <Automatic-Module-Name>${impulse.automaticModuleName}</Automatic-Module-Name>
                         </manifestEntries>
                     </archive>
@@ -349,7 +349,98 @@
             </build>
         </profile>
         <profile>
+            <id>mrjar-staged</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-jar-plugin</artifactId>
+                        <configuration>
+                            <forceCreation>true</forceCreation>
+                        </configuration>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-clean-plugin</artifactId>
+                        <version>3.5.0</version>
+                        <executions>
+                            <execution>
+                                <id>wipe-classes-for-mrjar-stage</id>
+                                <phase>prepare-package</phase>
+                                <goals>
+                                    <goal>clean</goal>
+                                </goals>
+                                <configuration>
+                                    <excludeDefaultDirectories>true</excludeDefaultDirectories>
+                                    <filesets>
+                                        <fileset>
+                                            <directory>${project.build.outputDirectory}</directory>
+                                            <followSymlinks>false</followSymlinks>
+                                        </fileset>
+                                    </filesets>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-resources-plugin</artifactId>
+                        <version>3.4.0</version>
+                        <executions>
+                            <execution>
+                                <id>restore-staged-mrjar-classes</id>
+                                <phase>prepare-package</phase>
+                                <goals>
+                                    <goal>copy-resources</goal>
+                                </goals>
+                                <configuration>
+                                    <outputDirectory>${project.build.outputDirectory}</outputDirectory>
+                                    <overwrite>true</overwrite>
+                                    <addDefaultExcludes>false</addDefaultExcludes>
+                                    <resources>
+                                        <resource>
+                                            <directory>${project.build.directory}/mrjar-classes</directory>
+                                            <filtering>false</filtering>
+                                        </resource>
+                                    </resources>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <version>3.6.4</version>
+                        <executions>
+                            <execution>
+                                <id>verify-mrjar-per-module</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>exec</goal>
+                                </goals>
+                                <configuration>
+                                    <executable>python3</executable>
+                                    <arguments>
+                                        <argument>${maven.multiModuleProjectDirectory}/scripts/verify_mrjar.py</argument>
+                                        <argument>--module</argument>
+                                        <argument>${project.artifactId}</argument>
+                                        <argument>--packaging</argument>
+                                        <argument>${project.packaging}</argument>
+                                        <argument>--check-release-jars</argument>
+                                        <argument>${impulse.verify.releaseJars}</argument>
+                                    </arguments>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <profile>
             <id>release</id>
+            <properties>
+                <impulse.verify.releaseJars>true</impulse.verify.releaseJars>
+            </properties>
             <build>
                 <plugins>
                     <plugin>
@@ -371,6 +462,7 @@
                         <executions>
                             <execution>
                                 <id>attach-javadocs</id>
+                                <phase>process-classes</phase>
                                 <goals>
                                     <goal>jar</goal>
                                 </goals>

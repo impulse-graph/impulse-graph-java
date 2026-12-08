@@ -24,7 +24,8 @@ public class GraphSnapshot
 	private final Map<String, org.impulsegraph.api.RelationSnapshot> unmodifiableRelationMap;
 	private final RelationSnapshot[] relationsById;
 	private final int maxNodeCount;
-	private final org.impulsegraph.api.stats.GraphStatistics graphStats = new org.impulsegraph.api.stats.GraphStatistics();
+	private final Object graphStatsLock = new Object();
+	private volatile org.impulsegraph.api.stats.GraphStatistics cachedGraphStats;
 	private final Map<String, String> metadata = new ConcurrentHashMap<>();
 	private final Map<String, BinarySnapshotLoader.LoadedDomain> domainMap;
 	private final Map<Integer, BinarySnapshotLoader.LoadedDomain> domainIdMap;
@@ -394,13 +395,32 @@ public class GraphSnapshot
 		return total;
 	}
 
+	@Override
 	public org.impulsegraph.api.stats.GraphStatistics getGraphStatistics() {
-		for (Map.Entry<String, RelationSnapshot> entry : relationMap.entrySet()) {
-			if (entry.getValue() != null && graphStats.getRelationStatistics(entry.getKey()) == null) {
-				graphStats.putRelationStatistics(entry.getKey(), entry.getValue().getStatistics());
-			}
+		org.impulsegraph.api.stats.GraphStatistics stats = this.cachedGraphStats;
+		if (stats != null) {
+			return stats;
 		}
-		return graphStats;
+		synchronized (graphStatsLock) {
+			stats = this.cachedGraphStats;
+			if (stats != null) {
+				return stats;
+			}
+			Map<String, org.impulsegraph.api.stats.RelationStatistics> relStats = new java.util.LinkedHashMap<>();
+			for (Map.Entry<String, RelationSnapshot> entry : relationMap.entrySet()) {
+				String key = entry.getKey();
+				RelationSnapshot rel = entry.getValue();
+				if (key != null && rel != null) {
+					org.impulsegraph.api.stats.RelationStatistics rs = rel.getStatistics();
+					if (rs != null) {
+						relStats.put(key, rs);
+					}
+				}
+			}
+			stats = new org.impulsegraph.api.stats.GraphStatistics(relStats);
+			this.cachedGraphStats = stats;
+			return stats;
+		}
 	}
 
 	@Override

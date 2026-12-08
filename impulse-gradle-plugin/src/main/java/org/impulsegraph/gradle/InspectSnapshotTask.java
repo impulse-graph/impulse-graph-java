@@ -1,42 +1,24 @@
 package org.impulsegraph.gradle;
 
-import org.impulsegraph.api.ImpulseGraphSnapshot;
-import org.impulsegraph.storage.csr.BinarySnapshotLoader;
-
 import java.io.File;
-import java.lang.foreign.Arena;
 
 /**
- * Task inspecting binary .imps snapshot files (`impulseInspect`).
+ * Quarantined Gradle task placeholder for binary {@code .imps} snapshot
+ * inspection ({@code impulseInspect}).
+ *
+ * <p>
+ * Deferred to v0.13.0; use {@code impulse-cli} ({@code impulse-graph inspect})
+ * for snapshot inspection.
  */
 public class InspectSnapshotTask {
 
-    private File snapshotFile;
+	private File snapshotFile;
 
-    public void setSnapshotFile(File snapshotFile) {
-        this.snapshotFile = snapshotFile;
-    }
+	public void setSnapshotFile(File snapshotFile) {
+		this.snapshotFile = snapshotFile;
+	}
 
-    public void inspect() throws Exception {
-        if (snapshotFile == null || !snapshotFile.exists()) {
-            System.out.println("[ImpulseInspect] Snapshot file not specified or does not exist.");
-            return;
-        }
-
-        try (Arena arena = Arena.ofShared()) {
-            BinarySnapshotLoader.LoadedSnapshot loaded = BinarySnapshotLoader.loadSnapshot(snapshotFile.toPath(), arena);
-            ImpulseGraphSnapshot snapshot = loaded.graph();
-
-            System.out.println("=========================================================================");
-            System.out.println("                   IMPULSE GRAPH SNAPSHOT INSPECTOR                      ");
-            System.out.println("=========================================================================");
-            System.out.println(" File Path:              " + snapshotFile.getAbsolutePath());
-            System.out.println(" File Size:              " + snapshotFile.length() + " bytes");
-            System.out.println(" Off-Heap Footprint:     " + snapshot.getOffHeapMemorySizeBytes() + " bytes");
-            System.out.println(" Total Relations:        " + snapshot.getRelationCount());
-            System.out.println(" Relation Names:         " + snapshot.getRelationNames());
-            System.out.println(" SHA-256 Checksum:       " + snapshot.getSha256Checksum());
-            System.out.println("=========================================================================");
-        }
-    }
+	public void inspect() throws Exception {
+		throw new UnsupportedOperationException(ImpulseGradlePlugin.DEFERRED_MESSAGE);
+	}
 }

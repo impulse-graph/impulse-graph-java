@@ -45,11 +45,17 @@ public interface RelationSnapshot {
 	int getNodeCount();
 	default int getCscNodeCount() {
 		OffHeapSlice cscOff = getCscRowOffsetsSegment();
-		if (cscOff != null && !cscOff.isNull() && cscOff.byteSize() >= 4) {
-			int width = getEdgeIndexWidth() > 0 ? getEdgeIndexWidth() : 4;
-			return (int) (cscOff.byteSize() / width - 1);
+		if (cscOff == null || cscOff.isNull()) {
+			return 0;
 		}
-		return 0;
+		int width = getEdgeIndexWidth();
+		if (width != 4 && width != 8) {
+			throw new IllegalStateException("Invalid edgeIndexWidth (must be 4 or 8): " + width);
+		}
+		if (cscOff.byteSize() < width) {
+			return 0;
+		}
+		return Math.toIntExact(cscOff.byteSize() / width - 1);
 	}
 	int getDegree(int nodeId);
 	int getInDegree(int nodeId);
