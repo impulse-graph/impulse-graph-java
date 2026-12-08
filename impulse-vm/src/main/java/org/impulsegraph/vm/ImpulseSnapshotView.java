@@ -119,7 +119,8 @@ public final class ImpulseSnapshotView {
 				return 0;
 			int base = typeCode & 0x7F;
 			long strideUnit = (long) count * 4L;
-			if (base == 12 || (base == 9 && isLegacyEmb)) {
+			boolean hasOffsets = offsetsSeg != null && !offsetsSeg.isNull();
+			if ((base == 12 && !hasOffsets) || (base == 9 && isLegacyEmb)) {
 				if (dataSeg.byteSize() >= strideUnit && (dataSeg.byteSize() % strideUnit) == 0L) {
 					return Math.toIntExact(dataSeg.byteSize() / strideUnit);
 				}
@@ -145,7 +146,7 @@ public final class ImpulseSnapshotView {
 			if (base == 11)
 				return ImpulseVector.TAG_STR;
 			if (base == 12)
-				return ImpulseVector.TAG_EMB;
+				return (offsetsSeg != null && !offsetsSeg.isNull()) ? ImpulseVector.TAG_STR : ImpulseVector.TAG_EMB;
 			return ImpulseVector.TAG_I64;
 		}
 	}

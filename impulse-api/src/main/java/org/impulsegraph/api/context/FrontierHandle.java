@@ -29,4 +29,27 @@ public record FrontierHandle(long epochGeneration, int domainId, ImpulseBitSet b
 	public long cardinality() {
 		return bitset.cardinality();
 	}
+
+	@Override
+	public boolean equals(Object o) {
+		if (this == o) {
+			return true;
+		}
+		if (!(o instanceof FrontierHandle other)) {
+			return false;
+		}
+		return epochGeneration == other.epochGeneration && domainId == other.domainId
+				&& bitset.cardinality() == other.bitset.cardinality() && bitset.isSubsetOf(other.bitset);
+	}
+
+	@Override
+	public int hashCode() {
+		int h = Long.hashCode(epochGeneration);
+		h = 31 * h + Integer.hashCode(domainId);
+		int bh = 1;
+		for (int u = bitset.nextSetBit(0); u >= 0; u = (u == Integer.MAX_VALUE) ? -1 : bitset.nextSetBit(u + 1)) {
+			bh = 31 * bh + u;
+		}
+		return 31 * h + bh;
+	}
 }

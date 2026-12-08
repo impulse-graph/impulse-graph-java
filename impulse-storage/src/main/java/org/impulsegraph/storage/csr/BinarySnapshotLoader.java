@@ -2608,7 +2608,7 @@ public final class BinarySnapshotLoader {
 			}
 			return;
 		}
-		boolean fixedDim0x0C = (baseCode == 0x0C && dimension > 0 && offsOff == 0 && offsBytes == 0);
+		boolean fixedDim0x0C = (baseCode == 0x0C && dimension >= 2 && offsOff == 0 && offsBytes == 0);
 		boolean isVarLength = !fixedDim0x0C
 				&& (baseCode == 0x0B || baseCode == 0x0C || (baseCode == 0x09 && (offsOff > 0 || offsBytes > 0)));
 
@@ -2660,7 +2660,7 @@ public final class BinarySnapshotLoader {
 			case 0x03, 0x13, 0x06 -> 4;
 			case 0x07 -> isV010 ? 8 : 4;
 			case 0x04, 0x14, 0x08, 0x09, 0x0D, 0x15 -> 8;
-			case 0x0C -> 1; // fixedUuid128 (dimension == 16)
+			case 0x0C -> (dimension == 16) ? 1 : 4; // UUID128 (16B) vs fixed f32[D] embedding (4B * D)
 			case 0x0E -> 16;
 			default -> -1;
 		};

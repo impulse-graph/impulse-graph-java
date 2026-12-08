@@ -316,6 +316,12 @@ public final class ImpulseSnapshotAdapter {
 			return;
 		int baseType = attrType & 0x7F;
 		if (baseType == 12) {
+			if (offSeg != null && !offSeg.isNull()) {
+				if (offSeg.byteSize() < ((long) count + 1L) * 4L) {
+					throw new IllegalArgumentException("Truncated VAR_BYTES offsets segment for " + label);
+				}
+				return;
+			}
 			long strideUnit = (long) count * 4L;
 			if (dataSeg == null || dataSeg.isNull() || dataSeg.byteSize() < strideUnit
 					|| (dataSeg.byteSize() % strideUnit) != 0L) {
