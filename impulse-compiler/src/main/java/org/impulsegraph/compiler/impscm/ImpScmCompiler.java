@@ -5490,56 +5490,268 @@ public final class ImpScmCompiler {
 				}
 			}
 			if ("spmv".equals(head)) {
-				// (spmv :fwd|:rev "REL" frontier vec ["edge-attr"])
-				requireArityRange(e, 5, 6, "spmv");
+				// Canonical: (spmv :fwd|:rev semiring "REL" f [rhs] [:edge-attr "w"] [:mask m]
+				// [:accum init] [:fixpoint|:dag])
+				// Legacy ImpK shorthand: (spmv :fwd|:rev "REL" f rhs ["edge-attr"])
+				if (e.elems.size() < 5) {
+					throw new IllegalArgumentException(
+							"PARSE_ERROR: spmv expects (spmv :fwd|:rev [semiring] \"REL\" f [rhs] [options...])");
+				}
 				String dir = requireKeyword(e.elems.get(1), "spmv direction");
 				boolean isRev = ":rev".equals(dir);
 				if (!isRev && !":fwd".equals(dir)) {
 					throw new IllegalArgumentException("PARSE_ERROR: spmv expects :fwd or :rev");
 				}
-				String relName = requireString(e.elems.get(2), "spmv relation");
-				RelInfo rel = resolveRel(relName);
-				validateWalkTopology(rel, dir);
-				requireU16(rel.relId, "spmv relId");
-				int expectedSrcDom = isRev ? rel.tgtDom : rel.srcDom;
-				TypedVal srcF = eval(e.elems.get(3));
-				if (srcF.bank != ValBank.FRONTIER) {
-					throw new IllegalArgumentException("TYPE_MISMATCH: spmv expects 1-bit FRONTIER, got " + srcF.bank);
-				}
-				if (srcF.domId != expectedSrcDom) {
-					throw new IllegalArgumentException(
-							"DOMAIN_MISMATCH: spmv source frontier domain mismatch on '" + relName + "'");
-				}
-				int savedPinF = pinF(srcF);
-				try {
-					TypedVal srcV = eval(e.elems.get(4));
-					if (!srcV.bank.isVec() || (!srcV.bank.isFloat() && !srcV.bank.isInt())) {
-						throw new IllegalArgumentException(
-								"TYPE_MISMATCH: spmv expects numeric vector, got " + srcV.bank);
+				String semiring;
+				String relName;
+				SExpr srcFExpr;
+				SExpr rhsExpr = null;
+				String edgeAttrName = null;
+				SExpr maskExpr = null;
+				SExpr accumExpr = null;
+				boolean isFixpoint = false;
+				boolean isDag = false;
+
+				SExpr arg2 = e.elems.get(2);
+				if (arg2.kind == Kind.KEYWORD) {
+					semiring = arg2.text;
+					if (e.elems.size() < 5) {
+						throw new IllegalArgumentException("PARSE_ERROR: spmv missing relation/frontier arguments");
 					}
-					if (srcV.domId != 0xFFFF && srcV.domId != expectedSrcDom) {
-						throw new IllegalArgumentException(
-								"DOMAIN_MISMATCH: spmv vector domain mismatch on '" + relName + "'");
-					}
-					int savedPinV = pinV(srcV);
-					try {
-						int attrId = 0xFFFF;
-						if (e.elems.size() == 6) {
-							AttrInfo ai = resolveEdgeAttr(relName, requireString(e.elems.get(5), "spmv edge attr"));
-							attrId = requireU16(ai.attrId, "spmv attrId");
+					relName = requireString(e.elems.get(3), "spmv relation");
+					srcFExpr = e.elems.get(4);
+					int optIdx;
+					if (":first-src".equals(semiring)) {
+						optIdx = 5;
+					} else {
+						if (e.elems.size() < 6) {
+							throw new IllegalArgumentException(
+									"PARSE_ERROR: spmv '" + semiring + "' requires rhs argument");
 						}
-						int sub = isRev
-								? ImpulseIsaTables.SUBOP_SPMV_REV_PLUS_TIMES
-								: ImpulseIsaTables.SUBOP_SPMV_FWD_PLUS_TIMES;
-						int outDom = isRev ? rel.srcDom : rel.tgtDom;
-						int dstV = allocV();
-						b.emitU16(ImpulseIsaTables.OP_SPMV, sub, 0, dstV, srcF.reg, srcV.reg, 0, rel.relId, attrId);
-						return TypedVal.vec(ValBank.VEC_F64, dstV, outDom);
-					} finally {
-						pinnedVMask = savedPinV;
+						rhsExpr = e.elems.get(5);
+						optIdx = 6;
 					}
+					for (int i = optIdx; i < e.elems.size(); i++) {
+						String kw = requireKeyword(e.elems.get(i), "spmv option");
+						switch (kw) {
+							case ":edge-attr" -> {
+								if (i + 1 >= e.elems.size()) {
+									throw new IllegalArgumentException(
+											"PARSE_ERROR: spmv :edge-attr requires attribute name");
+								}
+								if (edgeAttrName != null) {
+									throw new IllegalArgumentException("PARSE_ERROR: duplicate spmv :edge-attr");
+								}
+								edgeAttrName = requireString(e.elems.get(++i), "spmv edge attr");
+							}
+							case ":mask" -> {
+								if (i + 1 >= e.elems.size()) {
+									throw new IllegalArgumentException(
+											"PARSE_ERROR: spmv :mask requires frontier argument");
+								}
+								if (maskExpr != null) {
+									throw new IllegalArgumentException("PARSE_ERROR: duplicate spmv :mask");
+								}
+								maskExpr = e.elems.get(++i);
+							}
+							case ":accum" -> {
+								if (i + 1 >= e.elems.size()) {
+									throw new IllegalArgumentException(
+											"PARSE_ERROR: spmv :accum requires vector argument");
+								}
+								if (accumExpr != null) {
+									throw new IllegalArgumentException("PARSE_ERROR: duplicate spmv :accum");
+								}
+								accumExpr = e.elems.get(++i);
+							}
+							case ":fixpoint" -> isFixpoint = true;
+							case ":dag" -> isDag = true;
+							default ->
+								throw new IllegalArgumentException("PARSE_ERROR: unknown spmv option '" + kw + "'");
+						}
+					}
+				} else if (arg2.kind == Kind.STRING) {
+					// Backward-compatible ImpK shorthand: (spmv :fwd|:rev "REL" f rhs
+					// ["edge-attr"])
+					requireArityRange(e, 5, 6, "spmv");
+					semiring = ":plus-times";
+					relName = arg2.text;
+					srcFExpr = e.elems.get(3);
+					rhsExpr = e.elems.get(4);
+					if (e.elems.size() == 6) {
+						edgeAttrName = requireString(e.elems.get(5), "spmv edge attr");
+					}
+				} else {
+					throw new IllegalArgumentException(
+							"PARSE_ERROR: spmv expects semiring keyword or relation string as 2nd argument");
+				}
+
+				if (isFixpoint && isDag) {
+					throw new IllegalArgumentException("PARSE_ERROR: spmv :fixpoint and :dag are mutually exclusive");
+				}
+
+				int sub;
+				if (isDag) {
+					if (!isRev && ":min-plus".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_FWD_MIN_PLUS_DAG;
+					} else if (isRev && ":min-plus".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_REV_MIN_PLUS_DAG;
+					} else if (!isRev && ":max-plus".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_FWD_MAX_PLUS_DAG;
+					} else {
+						throw new IllegalArgumentException(
+								"PARSE_ERROR: unsupported spmv :dag combination (" + dir + " " + semiring + ")");
+					}
+				} else if (isFixpoint) {
+					if (!isRev && ":min-plus".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_FWD_MIN_PLUS_FIXPOINT;
+					} else if (isRev && ":min-plus".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_REV_MIN_PLUS_FIXPOINT;
+					} else if (!isRev && ":max-plus".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_FWD_MAX_PLUS_FIXPOINT;
+					} else if (isRev && ":max-plus".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_REV_MAX_PLUS_FIXPOINT;
+					} else {
+						throw new IllegalArgumentException(
+								"PARSE_ERROR: unsupported spmv :fixpoint combination (" + dir + " " + semiring + ")");
+					}
+				} else {
+					if (!isRev && ":plus-times".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_FWD_PLUS_TIMES;
+					} else if (isRev && ":plus-times".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_REV_PLUS_TIMES;
+					} else if (!isRev && ":min-plus".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_FWD_MIN_PLUS;
+					} else if (isRev && ":min-plus".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_REV_MIN_PLUS;
+					} else if (!isRev && ":max-plus".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_FWD_MAX_PLUS;
+					} else if (!isRev && ":max-times".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_FWD_MAX_TIMES;
+					} else if (!isRev && ":min-max".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_FWD_MIN_MAX;
+					} else if (!isRev && ":first-src".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_FWD_FIRST_SRC;
+					} else if (!isRev && ":argmin-plus".equals(semiring)) {
+						sub = ImpulseIsaTables.SUBOP_SPMV_FWD_ARGMIN_PLUS;
+					} else {
+						throw new IllegalArgumentException(
+								"PARSE_ERROR: unsupported spmv combination (" + dir + " " + semiring + ")");
+					}
+				}
+
+				if (accumExpr != null && sub >= ImpulseIsaTables.SUBOP_SPMV_FWD_FIRST_SRC) {
+					throw new IllegalArgumentException(
+							"PARSE_ERROR: spmv :accum is forbidden on :first-src, :argmin-plus, :fixpoint, and :dag");
+				}
+				if (edgeAttrName != null && sub == ImpulseIsaTables.SUBOP_SPMV_FWD_FIRST_SRC) {
+					throw new IllegalArgumentException("PARSE_ERROR: spmv :first-src forbids :edge-attr");
+				}
+
+				RelInfo rel = resolveRel(relName);
+				if ((isFixpoint || isDag) && rel.srcDom != rel.tgtDom) {
+					throw new IllegalArgumentException("DOMAIN_MISMATCH: spmv " + (isDag ? ":dag" : ":fixpoint")
+							+ " requires endo-relation (src_dom == tgt_dom) on '" + relName + "'");
+				}
+				// Note: rev_min_plus_dag (subop 14) executes via CSR pull (zero CSC required).
+				boolean usesCsc = isRev && sub != ImpulseIsaTables.SUBOP_SPMV_REV_MIN_PLUS_DAG;
+				validateWalkTopology(rel, usesCsc ? ":rev" : ":fwd");
+				requireU16(rel.relId, "spmv relId");
+
+				int expectedSrcDom = isRev ? rel.tgtDom : rel.srcDom;
+				int outDom = isRev ? rel.srcDom : rel.tgtDom;
+
+				int attrId = 0xFFFF;
+				if (edgeAttrName != null) {
+					AttrInfo ai = resolveEdgeAttr(relName, edgeAttrName);
+					attrId = requireU16(ai.attrId, "spmv attrId");
+				}
+
+				int savedPinR = pinnedRMask;
+				int savedPinF = pinnedFMask;
+				int savedPinV = pinnedVMask;
+				try {
+					TypedVal srcF = eval(srcFExpr);
+					if (srcF.bank != ValBank.FRONTIER) {
+						throw new IllegalArgumentException(
+								"TYPE_MISMATCH: spmv expects 1-bit FRONTIER, got " + srcF.bank);
+					}
+					if (srcF.domId != expectedSrcDom) {
+						throw new IllegalArgumentException(
+								"DOMAIN_MISMATCH: spmv source frontier domain mismatch on '" + relName + "'");
+					}
+					pinF(srcF);
+
+					int flags = 0;
+					int s2 = 0;
+					if (rhsExpr != null) {
+						TypedVal rhs = eval(rhsExpr);
+						if (rhs.bank.isVec()) {
+							if (rhs.bank == ValBank.VEC_DECIMAL || (!rhs.bank.isFloat() && !rhs.bank.isInt())) {
+								throw new IllegalArgumentException(
+										"TYPE_MISMATCH: spmv expects numeric non-decimal vector, got " + rhs.bank);
+							}
+							if (rhs.domId != 0xFFFF && rhs.domId != expectedSrcDom) {
+								throw new IllegalArgumentException(
+										"DOMAIN_MISMATCH: spmv vector domain mismatch on '" + relName + "'");
+							}
+							pinV(rhs);
+							s2 = rhs.reg;
+						} else if (rhs.bank == ValBank.SCALAR_F64) {
+							pinR(rhs);
+							s2 = rhs.reg;
+							flags |= ImpulseIsaTables.FLAG_SCALAR_RHS;
+						} else {
+							throw new IllegalArgumentException(
+									"TYPE_MISMATCH: spmv expects numeric vector or f64 scalar rhs, got " + rhs.bank);
+						}
+					}
+
+					int s3 = 0;
+					if (maskExpr != null) {
+						TypedVal maskF = eval(maskExpr);
+						if (maskF.bank != ValBank.FRONTIER) {
+							throw new IllegalArgumentException(
+									"TYPE_MISMATCH: spmv :mask expects 1-bit FRONTIER, got " + maskF.bank);
+						}
+						if (maskF.domId != outDom) {
+							throw new IllegalArgumentException(
+									"DOMAIN_MISMATCH: spmv :mask domain mismatch on '" + relName + "'");
+						}
+						pinF(maskF);
+						s3 = maskF.reg;
+						flags |= ImpulseIsaTables.FLAG_MASKED_S3;
+					}
+
+					TypedVal accumV = null;
+					if (accumExpr != null) {
+						accumV = eval(accumExpr);
+						if (!accumV.bank.isVec() || accumV.bank == ValBank.VEC_DECIMAL
+								|| (!accumV.bank.isFloat() && !accumV.bank.isInt())) {
+							throw new IllegalArgumentException(
+									"TYPE_MISMATCH: spmv :accum expects numeric non-decimal vector, got "
+											+ accumV.bank);
+						}
+						if (accumV.domId != 0xFFFF && accumV.domId != outDom) {
+							throw new IllegalArgumentException(
+									"DOMAIN_MISMATCH: spmv :accum domain mismatch on '" + relName + "'");
+						}
+						pinV(accumV);
+						flags |= ImpulseIsaTables.FLAG_ACCUM;
+					}
+
+					int dstV = allocV();
+					if (accumV != null) {
+						b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_V, 0, dstV, accumV.reg, 0, 0, 0);
+					}
+					b.emitU16(ImpulseIsaTables.OP_SPMV, sub, flags, dstV, srcF.reg, s2, s3, rel.relId, attrId);
+					ValBank outBank = (sub == ImpulseIsaTables.SUBOP_SPMV_FWD_FIRST_SRC
+							|| sub == ImpulseIsaTables.SUBOP_SPMV_FWD_ARGMIN_PLUS) ? ValBank.VEC_U64 : ValBank.VEC_F64;
+					return TypedVal.vec(outBank, dstV, outDom);
 				} finally {
+					pinnedRMask = savedPinR;
 					pinnedFMask = savedPinF;
+					pinnedVMask = savedPinV;
 				}
 			}
 			if ("degree".equals(head)) {
