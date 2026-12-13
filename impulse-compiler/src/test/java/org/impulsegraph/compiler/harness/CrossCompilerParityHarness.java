@@ -84,12 +84,27 @@ public class CrossCompilerParityHarness {
 				}
 				ImpulseVector v = ws.outputs.get(s);
 				outJson.append("[");
-				if (v != null && v.i64Data != null) {
+				if (v != null && v.elemTag == ImpulseVector.TAG_F64 && v.f64Data != null) {
 					for (int k = 0; k < v.length; k++) {
 						if (k > 0) {
 							outJson.append(",");
 						}
-						outJson.append(v.i64Data[k]);
+						if (!v.isValidAt(k) || Double.isNaN(v.f64Data[k])) {
+							outJson.append("null");
+						} else {
+							outJson.append(v.f64Data[k]);
+						}
+					}
+				} else if (v != null && v.i64Data != null) {
+					for (int k = 0; k < v.length; k++) {
+						if (k > 0) {
+							outJson.append(",");
+						}
+						if (!v.isValidAt(k)) {
+							outJson.append("null");
+						} else {
+							outJson.append(v.i64Data[k]);
+						}
 					}
 				}
 				outJson.append("]");
