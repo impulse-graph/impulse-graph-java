@@ -197,6 +197,13 @@ public final class ImpulseInterpreter {
 				}
 				continue;
 			}
+			if ((int) (w & 0xFFL) == ImpulseIsaTables.OP_VEC_LUT2D) {
+				ImpulsePillar4Ops.execVecLut2d(ws, program, w);
+				if (ImpulseWorkspace.OPCODE_PROFILE && profOp >= 0x20 && profOp < 128) {
+					ws.recordOpcode(profOp, System.nanoTime() - profT0);
+				}
+				continue;
+			}
 			int p4 = ImpulsePillar4Ops.step(ws, bind, w);
 			if (p4 == ImpulsePillar4Ops.RESULT_STEPPED) {
 				if (ImpulseWorkspace.OPCODE_PROFILE && profOp >= 0x20 && profOp < 128) {

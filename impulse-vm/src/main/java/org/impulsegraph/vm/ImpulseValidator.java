@@ -98,6 +98,7 @@ public final class ImpulseValidator {
 					yield mask || s3 == 0;
 				}
 			}
+			case OP_VEC_LUT2D -> ext && (mask || s3 == 0) && (imm16Hi == 0) && (subop < 2 || imm16Lo == 0);
 			case OP_VEC_INIT -> s1 == 0;
 			case OP_LANE_WALK -> (subop != 8 || s2 == 0) && (mask || s3 == 0);
 			case OP_LANE_STATE_WALK -> {
@@ -172,6 +173,15 @@ public final class ImpulseValidator {
 					ws.status = IMPULSE_VM_ERR_VALIDATION_FAILED;
 					ws.pc = pc + 1;
 					return false;
+				}
+				if (op == OP_VEC_LUT2D) {
+					int ehi = (int) (w2 >>> 32);
+					int sub = (int) ((w >>> 8) & 0xFL);
+					if ((ehi >>> 8) != 0 || (sub < 2 && ((ehi >>> 4) & 0xF) != 0)) {
+						ws.status = IMPULSE_VM_ERR_VALIDATION_FAILED;
+						ws.pc = pc + 1;
+						return false;
+					}
 				}
 				pc += 2;
 			} else {
@@ -517,6 +527,7 @@ public final class ImpulseValidator {
 			case OP_VEC_DECIMAL_ALU ->
 				checkUninitMask(s1, wm) || ((subop <= 6 || subop == 15) && !scalar && checkUninitMask(s2, wm))
 						|| (subop == 4 && checkUninitMask(s3, wm));
+			case OP_VEC_LUT2D -> checkUninitMask(s1, wm) || (!scalar && checkUninitMask(s2, wm));
 			case OP_VEC_BLEND -> checkUninitMask(s1, wm) || (!scalar && checkUninitMask(s2, wm))
 					|| ((subop == 0 || subop == 2) && checkUninitMask(s3, wm));
 			case OP_VECTOR_RERANK -> subop >= 4 && (checkUninitMask(s1, wm) || checkUninitMask(s2, wm));
@@ -596,7 +607,7 @@ public final class ImpulseValidator {
 			case OP_VEC_3VL_OP -> (subop == 11) ? WRITE_NONE : WRITE_V;
 			case OP_GATHER_VEC, OP_VEC_CMP, OP_VEC_STR_PRED, OP_VEC_MATH_ARITH, OP_VEC_MATH_EXP_LOG,
 					OP_VEC_MATH_TRIG_HYP, OP_VEC_MATH_ACT, OP_VEC_INT_BITWISE, OP_VEC_TERNARY, OP_VEC_BLEND,
-					OP_COALESCE, OP_VEC_POINT, OP_VECTOR_RERANK, OP_VEC_DECIMAL_ALU ->
+					OP_COALESCE, OP_VEC_POINT, OP_VECTOR_RERANK, OP_VEC_DECIMAL_ALU, OP_VEC_LUT2D ->
 				WRITE_V;
 			default -> WRITE_NONE;
 		};
