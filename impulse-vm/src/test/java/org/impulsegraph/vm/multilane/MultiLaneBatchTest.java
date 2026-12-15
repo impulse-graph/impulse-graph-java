@@ -99,4 +99,83 @@ final class MultiLaneBatchTest {
             assertTrue(res.isReachedInLane(1L, 128));
         }
     }
+
+    @Test
+    void testSubop9FixpointIslandingAndHeterogeneousSeedsAndBoundariesAndErrors() {
+        try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+            int[] csrRo = { 0, 1, 2, 3, 3 };
+            int[] csrCt = { 1, 2, 3 };
+            int[] cscRo = { 0, 0, 1, 2, 3 };
+            int[] cscCs = { 0, 1, 2 };
+            int[] cscEid = { 0, 1, 2 };
+
+            OffHeapSlice roS = arena.allocate((long) csrRo.length * 4L, 8);
+            for (int i = 0; i < csrRo.length; i++) roS.setIntLE((long) i * 4L, csrRo[i]);
+            OffHeapSlice ctS = arena.allocate((long) csrCt.length * 4L, 8);
+            for (int i = 0; i < csrCt.length; i++) ctS.setIntLE((long) i * 4L, csrCt[i]);
+            OffHeapSlice croS = arena.allocate((long) cscRo.length * 4L, 8);
+            for (int i = 0; i < cscRo.length; i++) croS.setIntLE((long) i * 4L, cscRo[i]);
+            OffHeapSlice ccsS = arena.allocate((long) cscCs.length * 4L, 8);
+            for (int i = 0; i < cscCs.length; i++) ccsS.setIntLE((long) i * 4L, cscCs[i]);
+            OffHeapSlice ceidS = arena.allocate((long) cscEid.length * 4L, 8);
+            for (int i = 0; i < cscEid.length; i++) ceidS.setIntLE((long) i * 4L, cscEid[i]);
+
+            ImpulseSnapshotView.RelView rel = new ImpulseSnapshotView.RelView(
+                    0, 0, 0, roS, ctS, croS, ccsS, ceidS, (byte) 4, (byte) 4,
+                    4, 4, 3, java.util.Map.of(), java.util.Map.of(), true, true, false, false);
+            ImpulseSnapshotView snap = new ImpulseSnapshotView(
+                    new long[] { 4 }, new ImpulseSnapshotView.RelView[] { rel },
+                    java.util.Map.of(), java.util.Map.of(), java.util.Map.of());
+
+            // 1. Subop 9 (both_fixpoint_star_masked) across 70 lanes (50 pos + 20 neg)
+            List<CounterfactualLaneSpec> lanes = new ArrayList<>(70);
+            for (int i = 0; i < 50; i++) {
+                lanes.add(CounterfactualLaneSpec.positive(i < 40 ? new long[] { 2L } : new long[0], "p" + i));
+            }
+            for (int i = 0; i < 20; i++) {
+                lanes.add(CounterfactualLaneSpec.negative(new long[] { 1L }, "n" + i));
+            }
+            MultiLaneBatchResult res = MultiLaneBatchExecutor.execute(snap, 0, 9, new long[] { 0L }, lanes);
+            assertEquals(70, res.laneCount());
+            assertEquals(2, res.wordCount());
+            assertEquals(50, res.positiveCountFor(0L));
+            assertEquals(20, res.negativeCountFor(0L));
+            assertEquals(50, res.positiveCountFor(2L));
+            assertEquals(0, res.negativeCountFor(2L));
+            assertEquals(40, res.positiveCountFor(3L));
+            assertEquals(0, res.negativeCountFor(3L));
+
+            // 2. Heterogeneous per-lane seeds across N = 65 lanes
+            List<CounterfactualLaneSpec> het = new ArrayList<>(65);
+            for (int i = 0; i < 65; i++) {
+                het.add(new CounterfactualLaneSpec(
+                        org.impulsegraph.api.multilane.CounterfactualPolarity.BASELINE,
+                        new long[] { (i & 1) == 0 ? 0L : 2L }, new long[0], "h" + i));
+            }
+            MultiLaneBatchResult hres = MultiLaneBatchExecutor.execute(snap, 0, 7, new long[0], het);
+            assertEquals(33, hres.totalCountFor(1L));
+            assertEquals(32, hres.totalCountFor(3L));
+            assertTrue(hres.isReachedInLane(1L, 64));
+
+            // 3. Boundary counts: N = 0, 1, 64, 128
+            for (int nb : new int[] { 0, 1, 64, 128 }) {
+                List<CounterfactualLaneSpec> bl = new ArrayList<>(nb);
+                for (int i = 0; i < nb; i++) bl.add(CounterfactualLaneSpec.baseline("b" + i));
+                MultiLaneBatchResult bres = MultiLaneBatchExecutor.execute(snap, 0, 7, new long[] { 0L }, bl);
+                assertEquals(nb, bres.laneCount());
+                assertEquals(nb == 0 ? 0 : (nb + 63) / 64, bres.wordCount());
+                assertEquals(nb, bres.totalCountFor(1L));
+            }
+
+            // 4. Negative error paths
+            assertThrows(IllegalArgumentException.class, () -> MultiLaneBatchExecutor.execute(
+                    snap, 0, 7, new long[] { 0L }, List.of(CounterfactualLaneSpec.negative(new long[] { 99L }, "bad"))));
+            assertThrows(IllegalArgumentException.class, () -> MultiLaneBatchExecutor.execute(
+                    snap, 0, 7, new long[] { 99L }, List.of(CounterfactualLaneSpec.baseline("bad"))));
+            assertThrows(IllegalArgumentException.class, () -> MultiLaneBatchExecutor.execute(
+                    snap, 0, 5, new long[] { 0L }, List.of(CounterfactualLaneSpec.baseline("bad"))));
+            assertThrows(IllegalArgumentException.class, () -> MultiLaneBatchExecutor.execute(
+                    snap, 9, 7, new long[] { 0L }, List.of(CounterfactualLaneSpec.baseline("bad"))));
+        }
+    }
 }
