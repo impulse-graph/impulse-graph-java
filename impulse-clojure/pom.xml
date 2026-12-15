@@ -46,7 +46,7 @@
         <dependency>
             <groupId>org.clojure</groupId>
             <artifactId>clojure</artifactId>
-            <version>1.12.7</version>
+            <version>1.12.8</version>
         </dependency>
     </dependencies>
 
@@ -55,7 +55,7 @@
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>build-helper-maven-plugin</artifactId>
-                <version>3.8.0</version>
+                <version>3.9.0</version>
                 <executions>
                     <execution>
                         <id>add-clojure-source</id>
@@ -74,7 +74,7 @@
             <plugin>
                 <groupId>com.theoryinpractise</groupId>
                 <artifactId>clojure-maven-plugin</artifactId>
-                <version>1.9.2</version>
+                <version>1.9.4</version>
                 <extensions>true</extensions>
                 <configuration>
                     <sourceDirectories>

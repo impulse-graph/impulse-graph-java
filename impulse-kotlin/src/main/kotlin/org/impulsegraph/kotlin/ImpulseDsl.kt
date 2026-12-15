@@ -404,7 +404,9 @@ class ImpulseQueryDsl<R>(
  * Extended domain opcodes DSL wrapper.
  */
 @ImpulseQueryDslMarker
-class ExtendedOpsDsl<R>(private val extOps: ImpulseQueryBuilder.ExtendedOps<R>) {
+class ExtendedOpsDsl<R>(
+    private val extOps: ImpulseQueryBuilder.ExtendedOps<R>,
+) {
     fun islandDetect(
         src1Reg: Int,
         src2Reg: Int,

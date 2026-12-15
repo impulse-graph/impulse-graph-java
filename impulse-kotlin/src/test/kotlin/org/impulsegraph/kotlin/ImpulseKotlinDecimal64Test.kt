@@ -142,8 +142,7 @@ class ImpulseKotlinDecimal64Test {
                             notBuf.array(),
                             null,
                             notValidity,
-                        )
-                        .withDomainAttribute(0, "tier", TYPE_INT64, 1, 0, 0, tierBuf.array(), null, null)
+                        ).withDomainAttribute(0, "tier", TYPE_INT64, 1, 0, 0, tierBuf.array(), null, null)
 
                 val bytes =
                     builder.build(
