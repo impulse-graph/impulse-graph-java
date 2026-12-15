@@ -3,8 +3,12 @@ package org.impulsegraph.api.context;
 import org.impulsegraph.api.Decimal64;
 import org.impulsegraph.api.OutputColumnMeta;
 import org.impulsegraph.api.bitset.ImpulseBitSet;
+import org.impulsegraph.api.sidecar.DomainSidecar;
+import org.impulsegraph.api.sidecar.SidecarExporter;
 import org.impulsegraph.api.statement.RowReader;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 
 /**
@@ -96,4 +100,49 @@ public interface QueryResult {
 	 * Returns a cursor-style {@link RowReader} over the result rows.
 	 */
 	RowReader rows();
+
+	/**
+	 * Exports a numeric vector output directly to a raw flat little-endian binary
+	 * sidecar file (atomic temp-file rename).
+	 */
+	default void exportVectorRaw(Path path, DomainSidecar.Dtype targetDtype) throws IOException {
+		if (targetDtype == DomainSidecar.Dtype.F32 || targetDtype == DomainSidecar.Dtype.F64) {
+			SidecarExporter.writeDoubles(path, toDoubleArray(), null, targetDtype, false, true);
+		} else {
+			SidecarExporter.writeLongs(path, toLongArray(), null, targetDtype, false, true, 0L);
+		}
+	}
+
+	/**
+	 * Exports a numeric vector output directly to a 64-byte aligned NumPy
+	 * {@code .npy} v1.0 file (atomic temp-file rename).
+	 */
+	default void exportVectorNpy(Path path, DomainSidecar.Dtype targetDtype) throws IOException {
+		if (targetDtype == DomainSidecar.Dtype.F32 || targetDtype == DomainSidecar.Dtype.F64) {
+			SidecarExporter.writeDoubles(path, toDoubleArray(), null, targetDtype, true, true);
+		} else {
+			SidecarExporter.writeLongs(path, toLongArray(), null, targetDtype, true, true, 0L);
+		}
+	}
+
+	/**
+	 * Exports the result frontier as a raw bit-packed {@code .bits} sidecar.
+	 */
+	default void exportFrontierBitset(Path path, long domainCard) throws IOException {
+		ImpulseBitSet bs = toBitSet();
+		int nw = (domainCard > 0L) ? (int) ((domainCard + 63L) >>> 6) : 0;
+		long[] words = new long[nw];
+		for (int u = bs.nextSetBit(0); u >= 0 && u < domainCard; u = bs.nextSetBit(u + 1)) {
+			words[u >>> 6] |= (1L << (u & 63));
+		}
+		SidecarExporter.writeBitset(path, words, domainCard, true);
+	}
+
+	/**
+	 * Exports the result frontier node IDs as a 64-byte aligned NumPy {@code .npy}
+	 * ({@code <u8}) file.
+	 */
+	default void exportFrontierIdsNpy(Path path) throws IOException {
+		SidecarExporter.writeLongs(path, toNodeVector(), null, DomainSidecar.Dtype.FRONTIER_U64, true, true, 0L);
+	}
 }

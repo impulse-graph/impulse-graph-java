@@ -156,7 +156,7 @@ public final class ImpulsePillar4Ops {
 						continue;
 					int idx = indices[i];
 					if (idx >= 0 && idx < col.length && col.isValidAt(idx)) {
-						out[i] = col.f64Data[idx];
+						out[i] = col.readF64(idx);
 						valid[i >>> 6] |= (1L << (i & 63));
 					}
 				}
@@ -344,7 +344,7 @@ public final class ImpulsePillar4Ops {
 
 	private static double vecElemAsF64(ImpulseVector v, int i) {
 		if (v.elemTag == ImpulseVector.TAG_F64)
-			return v.f64Data[i];
+			return v.readF64(i);
 		if (v.elemTag == ImpulseVector.TAG_U64)
 			return ImpulseMath.u64ToF64(v.i64Data[i]);
 		return (double) v.i64Data[i];
@@ -393,7 +393,7 @@ public final class ImpulsePillar4Ops {
 				ws.nf = false;
 			}
 			case ImpulseVector.TAG_F64 -> {
-				double f = col.f64Data[idx];
+				double f = col.readF64(idx);
 				if (Double.isNaN(f)) {
 					ws.writeRNull(dst);
 					ws.zf = true;
@@ -902,7 +902,7 @@ public final class ImpulsePillar4Ops {
 				keep = colValid;
 			} else if (colValid) {
 				if (colTag == ImpulseVector.TAG_F64) {
-					double x = (col != null) ? col.f64Data[u] : off.readF64(u);
+					double x = (col != null) ? col.readF64(u) : off.readF64(u);
 					boolean rhsOk = scalarRhs
 							? ImpulsePillar4MathOps.isScalarF64BitsValid(ws, s2)
 							: (vS2 != null
@@ -1053,15 +1053,15 @@ public final class ImpulsePillar4Ops {
 					&& ImpulsePillar4MathOps.isScalarF64BitsValid(ws, s3);
 			double scVal = scValid ? ImpulsePillar4MathOps.readScalarF64Bits(ws, s3) : Double.NaN;
 
-			if (mask == null && subop <= 5 && n > 0
-					&& (scalarRhs || (vb != null && vb.elemTag == ImpulseVector.TAG_F64))) {
+			if (mask == null && subop <= 5 && n > 0 && va.f64Data != null
+					&& (scalarRhs || (vb != null && vb.elemTag == ImpulseVector.TAG_F64 && vb.f64Data != null))) {
 				ImpulseSimdKernels.f64CmpWords(subop, va.f64Data, vb != null ? vb.f64Data : null, scalarRhs, sbVal,
 						sbValid, va.validBits, vb != null ? vb.validBits : null, outValid, outData, n);
 			} else
 				for (int i = 0; i < n; i++) {
 					if (!ImpulsePillar4MathOps.laneActive(mask, i) || !va.isValidAt(i))
 						continue;
-					double x = va.f64Data[i];
+					double x = va.readF64(i);
 					if (Double.isNaN(x))
 						continue;
 					if (scalarRhs ? !sbValid : !vb.isValidAt(i))
@@ -1172,7 +1172,7 @@ public final class ImpulsePillar4Ops {
 				for (int i = 0; i < n; i++) {
 					if (!ImpulsePillar4MathOps.laneActive(mask, i))
 						continue;
-					if (va.isValidAt(i) && !Double.isFinite(va.f64Data[i])) {
+					if (va.isValidAt(i) && !Double.isFinite(va.readF64(i))) {
 						ws.status = IMPULSE_VM_ERR_ASSERTION_FAILED;
 						return;
 					}
@@ -1188,7 +1188,7 @@ public final class ImpulsePillar4Ops {
 					continue;
 				boolean res = false;
 				if (va.isValidAt(i)) {
-					double x = va.f64Data[i];
+					double x = va.readF64(i);
 					res = switch (subop) {
 						case SUBOP_VEC_3VL_OP_IS_NAN -> Double.isNaN(x);
 						case SUBOP_VEC_3VL_OP_IS_INF -> Double.isInfinite(x);
@@ -1571,7 +1571,7 @@ public final class ImpulsePillar4Ops {
 						outValid[i >>> 6] |= (1L << (i & 63));
 					}
 				} else if (vt.isValidAt(i)) {
-					double val = vt.f64Data[i];
+					double val = vt.readF64(i);
 					if (!Double.isNaN(val)) {
 						out[i] = val;
 						outValid[i >>> 6] |= (1L << (i & 63));
@@ -1584,7 +1584,7 @@ public final class ImpulsePillar4Ops {
 						outValid[i >>> 6] |= (1L << (i & 63));
 					}
 				} else if (vf.isValidAt(i)) {
-					double val = vf.f64Data[i];
+					double val = vf.readF64(i);
 					if (!Double.isNaN(val)) {
 						out[i] = val;
 						outValid[i >>> 6] |= (1L << (i & 63));
@@ -1670,7 +1670,7 @@ public final class ImpulsePillar4Ops {
 					if (!ImpulsePillar4MathOps.laneActive(mask, i))
 						continue;
 					if (va.isValidAt(i)) {
-						out[i] = va.f64Data[i];
+						out[i] = va.readF64(i);
 						outValid[i >>> 6] |= (1L << (i & 63));
 					} else if (scalarRhs) {
 						if (sv) {
@@ -1871,7 +1871,13 @@ public final class ImpulsePillar4Ops {
 					}
 					case ImpulseVector.TAG_F64 -> {
 						double[] arr = ws.arena.allocDouble(vd.length);
-						System.arraycopy(vd.f64Data, 0, arr, 0, vd.length);
+						if (vd.f64Data != null) {
+							System.arraycopy(vd.f64Data, 0, arr, 0, vd.length);
+						} else {
+							for (int i = 0; i < vd.length; i++) {
+								arr[i] = vd.readF64(i);
+							}
+						}
 						long[] valid = ws.arena.allocLong(words);
 						if (vd.validBits != null)
 							System.arraycopy(vd.validBits, 0, valid, 0, words);
@@ -1941,7 +1947,7 @@ public final class ImpulsePillar4Ops {
 								continue;
 							long val;
 							if (v.elemTag == ImpulseVector.TAG_F64) {
-								double f = v.f64Data[i];
+								double f = v.readF64(i);
 								if (Double.isNaN(f))
 									continue;
 								if (f >= 9223372036854775808.0)
@@ -1970,7 +1976,7 @@ public final class ImpulsePillar4Ops {
 								continue;
 							long val;
 							if (v.elemTag == ImpulseVector.TAG_F64) {
-								double f = v.f64Data[i];
+								double f = v.readF64(i);
 								if (Double.isNaN(f))
 									continue;
 								if (f <= 0.0)
@@ -2000,7 +2006,7 @@ public final class ImpulsePillar4Ops {
 							if (!v.isValidAt(i))
 								continue;
 							double f = (v.elemTag == ImpulseVector.TAG_F64)
-									? v.f64Data[i]
+									? v.readF64(i)
 									: (v.elemTag == ImpulseVector.TAG_U64
 											? ImpulseMath.u64ToF64(v.i64Data[i])
 											: (double) v.i64Data[i]);
@@ -3055,7 +3061,7 @@ public final class ImpulsePillar4Ops {
 					};
 				}
 				case ImpulseVector.TAG_F64 -> {
-					double x = col.f64Data[u];
+					double x = col.readF64(u);
 					if (!Double.isNaN(loF)) {
 						keep = switch (subop) {
 							case SUBOP_INDEX_SCAN_EQ -> x == loF;

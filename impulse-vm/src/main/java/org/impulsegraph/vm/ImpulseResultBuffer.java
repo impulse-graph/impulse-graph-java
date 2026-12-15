@@ -94,6 +94,10 @@ public final class ImpulseResultBuffer {
 				double[] d = resultArena.allocDouble(len);
 				if (len > 0 && v.f64Data != null) {
 					System.arraycopy(v.f64Data, 0, d, 0, len);
+				} else if (len > 0 && v.hasF64Backing()) {
+					for (int i = 0; i < len; i++) {
+						d[i] = v.readF64(i);
+					}
 				}
 				yield resultArena.allocF64(d, len, vb);
 			}

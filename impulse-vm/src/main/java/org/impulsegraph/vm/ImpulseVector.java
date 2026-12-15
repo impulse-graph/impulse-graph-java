@@ -1,5 +1,7 @@
 package org.impulsegraph.vm;
 
+import org.impulsegraph.api.memory.OffHeapSlice;
+
 import java.util.Arrays;
 
 /**
@@ -26,6 +28,11 @@ public final class ImpulseVector {
 	// Primitive value storage (interpreted per elemTag)
 	public long[] i64Data; // TAG_I64, TAG_U64
 	public double[] f64Data; // TAG_F64
+	public OffHeapSlice f32RoSlice; // TAG_F64 Option B: read-only mmap float32 LE slice (widened on read)
+	public OffHeapSlice f64RoSlice; // TAG_F64: read-only mmap float64 LE slice (zero heap copy)
+	public OffHeapSlice i64RoSlice; // TAG_I64 / TAG_U64: read-only mmap int64/uint64 LE slice
+	public OffHeapSlice validBitsSlice; // Optional read-only off-heap validity bitmap
+	public boolean f32NanAsNull; // Treat NaN in f32RoSlice/f64RoSlice as Kleene NULL
 	public long[] validBits; // 1 bit per element (null => all valid)
 	public long[] boolDataBits; // TAG_BOOL_3VL (invariant: data & ~valid == 0)
 	public String[] strData; // TAG_STR (null element => Kleene NULL)
@@ -53,6 +60,11 @@ public final class ImpulseVector {
 		length = 0;
 		i64Data = null;
 		f64Data = null;
+		f32RoSlice = null;
+		f64RoSlice = null;
+		i64RoSlice = null;
+		validBitsSlice = null;
+		f32NanAsNull = false;
 		validBits = null;
 		boolDataBits = null;
 		strData = null;
@@ -75,6 +87,11 @@ public final class ImpulseVector {
 		this.length = src.length;
 		this.i64Data = src.i64Data;
 		this.f64Data = src.f64Data;
+		this.f32RoSlice = src.f32RoSlice;
+		this.f64RoSlice = src.f64RoSlice;
+		this.i64RoSlice = src.i64RoSlice;
+		this.validBitsSlice = src.validBitsSlice;
+		this.f32NanAsNull = src.f32NanAsNull;
 		this.validBits = src.validBits;
 		this.boolDataBits = src.boolDataBits;
 		this.strData = src.strData;
@@ -180,10 +197,45 @@ public final class ImpulseVector {
 		if (elemTag == TAG_EMB) {
 			return embData != null && embData[idx] != null;
 		}
-		if (validBits == null) {
-			return true;
+		if (validBits != null && (((validBits[idx >>> 6] >>> (idx & 63)) & 1L) == 0L)) {
+			return false;
 		}
-		return ((validBits[idx >>> 6] >>> (idx & 63)) & 1L) != 0L;
+		if (validBitsSlice != null
+				&& (((validBitsSlice.getLongLE((long) (idx >>> 6) << 3) >>> (idx & 63)) & 1L) == 0L)) {
+			return false;
+		}
+		if (f32NanAsNull) {
+			if (f32RoSlice != null) {
+				return !Float.isNaN(f32RoSlice.getFloatLE((long) idx << 2));
+			}
+			if (f64RoSlice != null) {
+				return !Double.isNaN(f64RoSlice.getDoubleLE((long) idx << 3));
+			}
+		}
+		return true;
+	}
+
+	public boolean hasF64Backing() {
+		return f64Data != null || f32RoSlice != null || f64RoSlice != null;
+	}
+
+	public double readF64(int idx) {
+		if (f64Data != null) {
+			return f64Data[idx];
+		}
+		if (f32RoSlice != null) {
+			double d = f32RoSlice.getFloatLE((long) idx << 2);
+			return (f32NanAsNull && Double.isNaN(d)) ? 0.0 : d;
+		}
+		double d = f64RoSlice.getDoubleLE((long) idx << 3);
+		return (f32NanAsNull && Double.isNaN(d)) ? 0.0 : d;
+	}
+
+	public long readI64(int idx) {
+		if (i64Data != null) {
+			return i64Data[idx];
+		}
+		return i64RoSlice.getLongLE((long) idx << 3);
 	}
 
 	public boolean boolDataAt(int idx) {

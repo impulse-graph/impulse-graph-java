@@ -294,10 +294,10 @@ final class DefaultQueryResult implements QueryResult {
 				return new MaterializedColumn(name, out.elemTag, 1, new long[]{0L}, true, SCALAR_NULL, 0, 0);
 			}
 			if (out.elemTag == ImpulseVector.TAG_F64) {
-				double val = (out.f64Data != null && out.f64Data.length > 0) ? out.f64Data[0] : 0.0;
+				double val = (out.hasF64Backing() && len > 0) ? out.readF64(0) : 0.0;
 				return new MaterializedColumn(name, out.elemTag, 1, null, true, Double.valueOf(val), 0, 0);
 			}
-			long val = (out.i64Data != null && out.i64Data.length > 0) ? out.i64Data[0] : 0L;
+			long val = ((out.i64Data != null || out.i64RoSlice != null) && len > 0) ? out.readI64(0) : 0L;
 			return new MaterializedColumn(name, out.elemTag, 1, null, true, Long.valueOf(val), 0, 0);
 		}
 
@@ -328,6 +328,12 @@ final class DefaultQueryResult implements QueryResult {
 							}
 						}
 					}
+				} else if (out.i64RoSlice != null && len > 0) {
+					for (int i = 0; i < len; i++) {
+						if (out.isValidAt(i)) {
+							arr[i] = out.readI64(i);
+						}
+					}
 				}
 				yield new MaterializedColumn(name, out.elemTag, len, validCopy, false, arr, 0, 0);
 			}
@@ -344,6 +350,10 @@ final class DefaultQueryResult implements QueryResult {
 						for (int i = copyLen; i < len; i++) {
 							arr[i] = Double.NaN;
 						}
+					}
+				} else if (out.hasF64Backing() && len > 0) {
+					for (int i = 0; i < len; i++) {
+						arr[i] = out.isValidAt(i) ? out.readF64(i) : Double.NaN;
 					}
 				} else if (validCopy != null) {
 					Arrays.fill(arr, Double.NaN);

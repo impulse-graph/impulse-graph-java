@@ -15,6 +15,8 @@ import org.impulsegraph.api.context.QueryWorkspace;
 import org.impulsegraph.api.context.StaleEpochException;
 import org.impulsegraph.api.context.WorkspaceAcquireTimeoutException;
 import org.impulsegraph.api.memory.OffHeapArena;
+import org.impulsegraph.api.memory.OffHeapSlice;
+import org.impulsegraph.api.sidecar.DomainSidecar;
 import org.impulsegraph.api.metrics.ImpulseMetricsRegistry;
 import org.impulsegraph.api.meta.DomainMeta;
 import org.impulsegraph.api.meta.SnapshotHeader;
@@ -1050,6 +1052,73 @@ public final class GraphContextImpl implements GraphContext {
 			case DOUBLE_VECTOR -> new ImpulseWorkspace.ParamVec(buildDoubleVec((double[]) bv.value()));
 			case DECIMAL64_VECTOR -> new ImpulseWorkspace.ParamVec(buildDecimalVec((Decimal64[]) bv.value()));
 			case STRING_VECTOR -> new ImpulseWorkspace.ParamVec(buildStringVec((String[]) bv.value()));
+			case SIDECAR -> buildSidecarParam((DomainSidecar) bv.value(), defaultDomainId);
+		};
+	}
+
+	private static ImpulseWorkspace.ParamEntry buildSidecarParam(DomainSidecar sc, int defaultDomainId) {
+		int len = (int) sc.count();
+		OffHeapSlice data = sc.dataSlice();
+		return switch (sc.dtype()) {
+			case F32 -> {
+				ImpulseVector v = new ImpulseVector();
+				v.elemTag = ImpulseVector.TAG_F64;
+				v.length = len;
+				v.f32RoSlice = (len > 0) ? data : null;
+				v.f32NanAsNull = (sc.nanPolicy() == DomainSidecar.NanPolicy.AS_NULL);
+				v.validBitsSlice = sc.validBitsSlice();
+				yield new ImpulseWorkspace.ParamVec(v);
+			}
+			case F64 -> {
+				ImpulseVector v = new ImpulseVector();
+				v.elemTag = ImpulseVector.TAG_F64;
+				v.length = len;
+				v.f64RoSlice = (len > 0) ? data : null;
+				v.f32NanAsNull = (sc.nanPolicy() == DomainSidecar.NanPolicy.AS_NULL);
+				v.validBitsSlice = sc.validBitsSlice();
+				yield new ImpulseWorkspace.ParamVec(v);
+			}
+			case I64, U64 -> {
+				ImpulseVector v = new ImpulseVector();
+				v.elemTag = (sc.dtype() == DomainSidecar.Dtype.U64) ? ImpulseVector.TAG_U64 : ImpulseVector.TAG_I64;
+				v.length = len;
+				v.i64RoSlice = (len > 0) ? data : null;
+				v.validBitsSlice = sc.validBitsSlice();
+				yield new ImpulseWorkspace.ParamVec(v);
+			}
+			case FRONTIER_BITSET -> {
+				int nw = (len > 0) ? ((len + 63) >>> 6) : 0;
+				int card = 0;
+				for (int wi = 0; wi < nw; wi++) {
+					card += Long.bitCount(data.getLongLE((long) wi << 3));
+				}
+				long[] ids = new long[card];
+				int k = 0;
+				for (int wi = 0; wi < nw; wi++) {
+					long w = data.getLongLE((long) wi << 3);
+					long base = (long) wi << 6;
+					while (w != 0L) {
+						int b = Long.numberOfTrailingZeros(w);
+						ids[k++] = base + b;
+						w &= (w - 1L);
+					}
+				}
+				yield new ImpulseWorkspace.ParamFrontier(defaultDomainId, ids);
+			}
+			case FRONTIER_U32 -> {
+				long[] ids = new long[len];
+				for (int i = 0; i < len; i++) {
+					ids[i] = Integer.toUnsignedLong(data.getIntLE((long) i << 2));
+				}
+				yield new ImpulseWorkspace.ParamFrontier(defaultDomainId, ids);
+			}
+			case FRONTIER_U64 -> {
+				long[] ids = new long[len];
+				for (int i = 0; i < len; i++) {
+					ids[i] = data.getLongLE((long) i << 3);
+				}
+				yield new ImpulseWorkspace.ParamFrontier(defaultDomainId, ids);
+			}
 		};
 	}
 

@@ -6429,10 +6429,20 @@ public final class ImpScmCompiler {
 					ctx.declaredParamTypes.put(pname, "lane-frontier");
 				} else if (ty.kind == Kind.LIST && (ty.elems.size() == 2 || ty.elems.size() == 3)
 						&& "vec".equals(ty.elems.get(0).text)) {
-					int dom = (ty.elems.size() == 3)
-							? ctx.resolveDomain(Ctx.requireString(ty.elems.get(1), "vec param domain"))
-							: 0xFFFF;
-					TypeSpec ts = ctx.parseScalarTypeSpec(ty.elems.get(ty.elems.size() - 1));
+					int dom = 0xFFFF;
+					SExpr elemTypeExpr;
+					if (ty.elems.size() == 2) {
+						elemTypeExpr = ty.elems.get(1);
+					} else if (ty.elems.get(1).kind == Kind.STRING) {
+						dom = ctx.resolveDomain(ty.elems.get(1).text);
+						elemTypeExpr = ty.elems.get(2);
+					} else if (ty.elems.get(2).kind == Kind.STRING) {
+						dom = ctx.resolveDomain(ty.elems.get(2).text);
+						elemTypeExpr = ty.elems.get(1);
+					} else {
+						throw new IllegalArgumentException("PARSE_ERROR: malformed (vec elem_type \"Domain\")");
+					}
+					TypeSpec ts = ctx.parseScalarTypeSpec(elemTypeExpr);
 					ValBank vb = switch (ts.scalarBank) {
 						case SCALAR_I64 -> ValBank.VEC_I64;
 						case SCALAR_U64 -> ValBank.VEC_U64;
