@@ -161,9 +161,27 @@ class ImpulseKotlinMcdcTest {
         assertTrue(makeDsl().collect(ReturnType.ROARING_BITSET).exportAst().contains("collect"))
         assertTrue(makeDsl().collectBitSet().exportAst().contains("collect"))
         assertTrue(makeDsl().collectCount().exportAst().contains("collect"))
-        assertTrue(makeDsl().apply { projectState("1.0") }.reduceSum().exportAst().contains("reduce"))
-        assertTrue(makeDsl().apply { projectState("1.0") }.reduceMin().exportAst().contains("reduce"))
-        assertTrue(makeDsl().apply { projectState("1.0") }.reduceMax().exportAst().contains("reduce"))
+        assertTrue(
+            makeDsl()
+                .apply { projectState("1.0") }
+                .reduceSum()
+                .exportAst()
+                .contains("reduce"),
+        )
+        assertTrue(
+            makeDsl()
+                .apply { projectState("1.0") }
+                .reduceMin()
+                .exportAst()
+                .contains("reduce"),
+        )
+        assertTrue(
+            makeDsl()
+                .apply { projectState("1.0") }
+                .reduceMax()
+                .exportAst()
+                .contains("reduce"),
+        )
         org.junit.jupiter.api.Assertions.assertThrows(UnsupportedOperationException::class.java) {
             makeDsl().apply { projectState("1.0") }.reduceAvg()
         }
@@ -216,7 +234,12 @@ class ImpulseKotlinMcdcTest {
 
         OffHeapArena.ofConfined().use { arena ->
             val snap = createSyntheticGraph(arena)
-            val emptyRes = snap.domainView("User").from(3L).out("follows").collect()
+            val emptyRes =
+                snap
+                    .domainView("User")
+                    .from(3L)
+                    .out("follows")
+                    .collect()
             assertTrue(emptyRes.toList().isEmpty())
             assertFalse(0 in emptyRes)
 

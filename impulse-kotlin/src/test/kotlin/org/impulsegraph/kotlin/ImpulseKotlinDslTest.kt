@@ -185,7 +185,12 @@ class ImpulseKotlinDslTest {
                 }.collectBitSet()
             assertEquals(setOf(1), snap.execute(reverseQuery, 2L).toSet())
 
-            val dvRes = snap.domainView("User").from(0L).out("follows").collect()
+            val dvRes =
+                snap
+                    .domainView("User")
+                    .from(0L)
+                    .out("follows")
+                    .collect()
             assertEquals(setOf(1), dvRes.toSet())
         }
     }

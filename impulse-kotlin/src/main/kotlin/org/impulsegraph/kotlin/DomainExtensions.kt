@@ -8,13 +8,17 @@ import org.impulsegraph.api.bitset.ImpulseBitSet
  * Value class representing a node entity identifier to enforce strong typing without allocation overhead.
  */
 @JvmInline
-value class NodeId(val value: Long)
+value class NodeId(
+    val value: Long,
+)
 
 /**
  * Value class representing a relation name.
  */
 @JvmInline
-value class RelationName(val value: String)
+value class RelationName(
+    val value: String,
+)
 
 /**
  * Helper to quickly build a Relationship-Based Access Control (ReBAC) permission traversal query.
@@ -23,13 +27,12 @@ fun buildRebacQuery(
     entityType: String,
     relationName: String,
     permission: String,
-): ImpulseGraphQuery<Boolean> {
-    return impulseQuery<Boolean> {
+): ImpulseGraphQuery<Boolean> =
+    impulseQuery<Boolean> {
         input(entityType, ArgType.SINGLE_NODE)
         walkEdge(relationName)
         extended { rebacCheck(permission) }
     }.collectExists()
-}
 
 /**
  * Helper to construct a fixed N-hop traversal pipeline.

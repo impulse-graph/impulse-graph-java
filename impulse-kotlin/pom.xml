@@ -15,7 +15,7 @@
 
     <properties>
         <impulse.automaticModuleName>org.impulsegraph.kotlin</impulse.automaticModuleName>
-        <kotlin.version>2.1.10</kotlin.version>
+        <kotlin.version>2.5.0</kotlin.version>
         <kotlinx.coroutines.version>1.11.0</kotlinx.coroutines.version>
     </properties>
 
@@ -86,7 +86,7 @@
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>build-helper-maven-plugin</artifactId>
-                <version>3.8.0</version>
+                <version>3.9.0</version>
                 <executions>
                     <execution>
                         <id>add-kotlin-source</id>
