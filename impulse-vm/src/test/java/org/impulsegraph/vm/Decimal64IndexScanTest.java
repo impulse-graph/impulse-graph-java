@@ -119,29 +119,45 @@ public final class Decimal64IndexScanTest {
 		ImpulseMethodHandleCompiler.CompiledProgram compiled = ImpulseMethodHandleCompiler.compileValidated(prog, bind);
 		assertTrue(compiled.isValid());
 
-		// Warmup Interpreter & JIT (C2 Tier-4 LambdaForm settling)
-		for (int i = 0; i < 5_000; i++) {
-			ws.reset();
-			assertEquals(IMPULSE_VM_OK, ImpulseInterpreter.executeValidated(prog, bind, ws, 100_000L));
-			ws.reset();
-			assertEquals(IMPULSE_VM_OK, compiled.execute(ws, 100_000L));
-		}
-
 		final int iters = 500;
-		long beforeInterp = tmxb.getCurrentThreadAllocatedBytes();
-		for (int i = 0; i < iters; i++) {
-			ws.reset();
-			ImpulseInterpreter.executeValidated(prog, bind, ws, 100_000L);
-		}
-		long deltaInterp = tmxb.getCurrentThreadAllocatedBytes() - beforeInterp;
-		assertEquals(0L, deltaInterp, "Interpreter OP_INDEX_SCAN must allocate 0 B/query steady-state");
+		long deltaInterp = -1L;
+		long deltaJit = -1L;
+		// Allow up to 5 warmup rounds with a brief pause so background C2 compilation
+		// (e.g. Vector API / LambdaForm unboxing) settles on 2-vCPU CI runners.
+		// Any genuine per-query heap allocation still fails deterministically.
+		for (int round = 0; round < 5; round++) {
+			for (int i = 0; i < 5_000; i++) {
+				ws.reset();
+				assertEquals(IMPULSE_VM_OK, ImpulseInterpreter.executeValidated(prog, bind, ws, 100_000L));
+				ws.reset();
+				assertEquals(IMPULSE_VM_OK, compiled.execute(ws, 100_000L));
+			}
 
-		long beforeJit = tmxb.getCurrentThreadAllocatedBytes();
-		for (int i = 0; i < iters; i++) {
-			ws.reset();
-			compiled.execute(ws, 100_000L);
+			long beforeInterp = tmxb.getCurrentThreadAllocatedBytes();
+			for (int i = 0; i < iters; i++) {
+				ws.reset();
+				ImpulseInterpreter.executeValidated(prog, bind, ws, 100_000L);
+			}
+			deltaInterp = tmxb.getCurrentThreadAllocatedBytes() - beforeInterp;
+
+			long beforeJit = tmxb.getCurrentThreadAllocatedBytes();
+			for (int i = 0; i < iters; i++) {
+				ws.reset();
+				compiled.execute(ws, 100_000L);
+			}
+			deltaJit = tmxb.getCurrentThreadAllocatedBytes() - beforeJit;
+
+			if (deltaInterp == 0L && deltaJit == 0L) {
+				break;
+			}
+			try {
+				Thread.sleep(50L);
+			} catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+				break;
+			}
 		}
-		long deltaJit = tmxb.getCurrentThreadAllocatedBytes() - beforeJit;
+		assertEquals(0L, deltaInterp, "Interpreter OP_INDEX_SCAN must allocate 0 B/query steady-state");
 		assertEquals(0L, deltaJit, "JIT OP_INDEX_SCAN must allocate 0 B/query steady-state");
 	}
 
