@@ -270,7 +270,8 @@ public final class ImpulseSnapshotAdapter {
 					hasCsc ? cscEdgeIdsSeg : null, hasCoo ? cooSrcSeg : null, hasCoo ? cooTgtSeg : null,
 					hasCoo ? cooEdgeIdsSeg : null, nodeIdWidth, edgeIdxWidth, srcNodeIdWidth, nodeIdWidth,
 					rel.getCooOrder(), hasCsr ? rel.getNodeCount() : 0, hasCsc ? rel.getCscNodeCount() : 0, nEdges,
-					hasCoo ? nEdges : 0, null, offHeapEdgeAttrs, hasCsr, hasCsc, hasCoo, false);
+					hasCoo ? nEdges : 0, null, offHeapEdgeAttrs, hasCsr, hasCsc, hasCoo, false,
+					rel.getSectionFeatures());
 		}
 
 		return new ImpulseSnapshotView(domainCards, relViews, nodeEmbAttrs, offHeapNodeAttrs, Map.of(),

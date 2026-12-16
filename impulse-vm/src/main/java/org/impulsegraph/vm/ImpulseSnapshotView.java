@@ -259,10 +259,21 @@ public final class ImpulseSnapshotView {
 
 		public final Map<Integer, ImpulseVector> edgeAttrs;
 		public final Map<Integer, OffHeapAttrColumn> offHeapEdgeAttrs;
+		public static final long SECTION_FEAT_CSR_SORTED = 0x0000000000000800L;
+		public static final long SECTION_FEAT_NO_SELF_LOOPS = 0x0000000000001000L;
+		public static final long SECTION_FEAT_SYMMETRIC = 0x0000000000002000L;
+		public static final long SECTION_FEAT_SIMPLE_UNDIRECTED =
+				SECTION_FEAT_CSR_SORTED | SECTION_FEAT_NO_SELF_LOOPS | SECTION_FEAT_SYMMETRIC;
+
 		public final boolean hasCsr;
 		public final boolean hasCsc;
 		public final boolean hasCoo;
 		public final boolean hasDense;
+		public final long sectionFeatures;
+
+		public boolean isSimpleUndirectedCsr() {
+			return hasCsr && ((sectionFeatures & SECTION_FEAT_SIMPLE_UNDIRECTED) == SECTION_FEAT_SIMPLE_UNDIRECTED);
+		}
 
 		public RelView(int relId, int srcDom, int tgtDom, OffHeapSlice csrRowOffsetsSeg, OffHeapSlice csrColTargetsSeg,
 				OffHeapSlice cscRowOffsetsSeg, OffHeapSlice cscColSourcesSeg, byte nodeIdWidth, byte edgeIdxWidth,
@@ -291,6 +302,19 @@ public final class ImpulseSnapshotView {
 				int cscNodeCount, int edgeCount, int cooEdgeCount, Map<Integer, ImpulseVector> edgeAttrs,
 				Map<Integer, OffHeapAttrColumn> offHeapEdgeAttrs, boolean hasCsr, boolean hasCsc, boolean hasCoo,
 				boolean hasDense) {
+			this(relId, srcDom, tgtDom, csrRowOffsetsSeg, csrColTargetsSeg, cscRowOffsetsSeg, cscColSourcesSeg,
+					cscEdgeIdsSeg, cooSrcSeg, cooTgtSeg, cooEdgeIdsSeg, nodeIdWidth, edgeIdxWidth, cooSrcWidth,
+					cooTgtWidth, cooOrder, csrNodeCount, cscNodeCount, edgeCount, cooEdgeCount, edgeAttrs,
+					offHeapEdgeAttrs, hasCsr, hasCsc, hasCoo, hasDense, 0L);
+		}
+
+		public RelView(int relId, int srcDom, int tgtDom, OffHeapSlice csrRowOffsetsSeg, OffHeapSlice csrColTargetsSeg,
+				OffHeapSlice cscRowOffsetsSeg, OffHeapSlice cscColSourcesSeg, OffHeapSlice cscEdgeIdsSeg,
+				OffHeapSlice cooSrcSeg, OffHeapSlice cooTgtSeg, OffHeapSlice cooEdgeIdsSeg, byte nodeIdWidth,
+				byte edgeIdxWidth, byte cooSrcWidth, byte cooTgtWidth, byte cooOrder, int csrNodeCount,
+				int cscNodeCount, int edgeCount, int cooEdgeCount, Map<Integer, ImpulseVector> edgeAttrs,
+				Map<Integer, OffHeapAttrColumn> offHeapEdgeAttrs, boolean hasCsr, boolean hasCsc, boolean hasCoo,
+				boolean hasDense, long sectionFeatures) {
 			if (relId < 0) {
 				throw new IllegalArgumentException("Invalid negative relationId: " + relId);
 			}
@@ -372,6 +396,7 @@ public final class ImpulseSnapshotView {
 			this.hasCsc = hasCsc;
 			this.hasCoo = hasCoo;
 			this.hasDense = hasDense;
+			this.sectionFeatures = sectionFeatures;
 		}
 
 		public boolean hasCooSegments() {

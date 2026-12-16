@@ -4568,15 +4568,77 @@ public final class ImpulsePillar3Ops {
 		}
 
 		int words = Math.max(1, (n + 63) >>> 6);
-		if (subop == 0) { // .cc_afforest — direct-CSR union-find (zero 2*E undirected copy/sort)
+		if (subop == 0) { // .cc_afforest — direct-CSR Afforest (zero 2*E undirected copy/sort)
 			int[] parent = ws.arena.allocInt(Math.max(1, n));
 			for (int i = 0; i < n; i++)
 				parent[i] = i;
+
+			final boolean isSym = (rel.sectionFeatures & ImpulseSnapshotView.RelView.SECTION_FEAT_SYMMETRIC) != 0L;
+			final int kRounds = 2;
+			// Phase 1: neighbor sampling (first k = 2 neighbors per vertex) + compression
+			for (int r = 0; r < kRounds; r++) {
+				for (int u = 0; u < n; u++) {
+					if (maskFrontier != null && !maskFrontier.contains(u))
+						continue;
+					int s = rel.csrRowOffset(u), end = rel.csrRowOffset(u + 1);
+					if (s + r < end) {
+						int v = rel.csrColTarget(s + r);
+						if (v != u && v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))) {
+							int ra = ufFind(parent, u);
+							int rb = ufFind(parent, v);
+							if (ra != rb) {
+								if (ra < rb) parent[rb] = ra;
+								else parent[ra] = rb;
+							}
+						}
+					}
+				}
+				for (int u = 0; u < n; u++) {
+					parent[u] = ufFind(parent, u);
+				}
+			}
+
+			// Phase 2: giant-component mode sampling & skip on symmetric CSR with large V
+			boolean skipModal = false;
+			int modalRoot = 0;
+			if (isSym && n >= 2048) {
+				final int kSamples = 1024;
+				int[] sampleRoots = ws.arena.allocInt(kSamples);
+				int sampleCnt = 0;
+				int step = n / kSamples;
+				for (int i = 0; i < kSamples; i++) {
+					int u = i * step;
+					if (u < n && (maskFrontier == null || maskFrontier.contains(u))) {
+						sampleRoots[sampleCnt++] = parent[u];
+					}
+				}
+				if (sampleCnt >= 64) {
+					int cand = 0, votes = 0;
+					for (int i = 0; i < sampleCnt; i++) {
+						if (votes == 0) { cand = sampleRoots[i]; votes = 1; }
+						else if (sampleRoots[i] == cand) votes++;
+						else votes--;
+					}
+					int freq = 0;
+					for (int i = 0; i < sampleCnt; i++) {
+						if (sampleRoots[i] == cand) freq++;
+					}
+					if (freq * 4 >= sampleCnt) {
+						skipModal = true;
+						modalRoot = cand;
+					}
+				}
+			}
+
+			// Phase 3: remaining edges (skipping modal giant component on symmetric CSR)
 			for (int u = 0; u < n; u++) {
 				if (maskFrontier != null && !maskFrontier.contains(u))
 					continue;
+				if (skipModal && parent[u] == modalRoot)
+					continue;
 				int s = rel.csrRowOffset(u), end = rel.csrRowOffset(u + 1);
-				for (int e = s; e < end; e++) {
+				int eStart = Math.min(s + kRounds, end);
+				for (int e = eStart; e < end; e++) {
 					int v = rel.csrColTarget(e);
 					if (v != u && v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))) {
 						int ra = ufFind(parent, u);
@@ -4606,58 +4668,65 @@ public final class ImpulsePillar3Ops {
 			return;
 		}
 
-		// Build deduplicated simple undirected adjacency in flat arena arrays (zero
-		// heap collections)
-		int[] adjOff = ws.arena.allocIntZeroed(n + 1);
-		for (int u = 0; u < n; u++) {
-			if (maskFrontier != null && !maskFrontier.contains(u))
-				continue;
-			int s = rel.csrRowOffset(u), end = rel.csrRowOffset(u + 1);
-			for (int e = s; e < end; e++) {
-				int v = rel.csrColTarget(e);
-				if (v != u && v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))) {
-					adjOff[u + 1]++;
-					adjOff[v + 1]++;
+		// Fast path: when relation declares SECTION_FEAT_SIMPLE_UNDIRECTED and unmasked,
+		// run zero-copy directly on off-heap CSR with O(V) scratch (zero 2*E copy!).
+		final boolean directCsr = rel.isSimpleUndirectedCsr() && maskFrontier == null;
+		int[] adjOff = null;
+		int[] adjNbrs = null;
+		int[] adjEnd = null;
+		if (!directCsr) {
+			// Build deduplicated simple undirected adjacency in flat arena arrays (zero heap collections)
+			adjOff = ws.arena.allocIntZeroed(n + 1);
+			for (int u = 0; u < n; u++) {
+				if (maskFrontier != null && !maskFrontier.contains(u))
+					continue;
+				int s = rel.csrRowOffset(u), end = rel.csrRowOffset(u + 1);
+				for (int e = s; e < end; e++) {
+					int v = rel.csrColTarget(e);
+					if (v != u && v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))) {
+						adjOff[u + 1]++;
+						adjOff[v + 1]++;
+					}
 				}
 			}
-		}
-		for (int u = 0; u < n; u++) {
-			adjOff[u + 1] += adjOff[u];
-		}
-		int totalAdj = adjOff[n];
-		int[] adjNbrs = ws.arena.allocInt(Math.max(1, totalAdj));
-		int[] writePos = ws.arena.allocInt(Math.max(1, n));
-		System.arraycopy(adjOff, 0, writePos, 0, n);
-		for (int u = 0; u < n; u++) {
-			if (maskFrontier != null && !maskFrontier.contains(u))
-				continue;
-			int s = rel.csrRowOffset(u), end = rel.csrRowOffset(u + 1);
-			for (int e = s; e < end; e++) {
-				int v = rel.csrColTarget(e);
-				if (v != u && v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))) {
-					adjNbrs[writePos[u]++] = v;
-					adjNbrs[writePos[v]++] = u;
+			for (int u = 0; u < n; u++) {
+				adjOff[u + 1] += adjOff[u];
+			}
+			int totalAdj = adjOff[n];
+			adjNbrs = ws.arena.allocInt(Math.max(1, totalAdj));
+			int[] writePos = ws.arena.allocInt(Math.max(1, n));
+			System.arraycopy(adjOff, 0, writePos, 0, n);
+			for (int u = 0; u < n; u++) {
+				if (maskFrontier != null && !maskFrontier.contains(u))
+					continue;
+				int s = rel.csrRowOffset(u), end = rel.csrRowOffset(u + 1);
+				for (int e = s; e < end; e++) {
+					int v = rel.csrColTarget(e);
+					if (v != u && v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))) {
+						adjNbrs[writePos[u]++] = v;
+						adjNbrs[writePos[v]++] = u;
+					}
 				}
 			}
-		}
-		int[] adjEnd = ws.arena.allocInt(Math.max(1, n));
-		for (int u = 0; u < n; u++) {
-			int lo = adjOff[u], hi = adjOff[u + 1];
-			if (hi - lo > 1) {
-				Arrays.sort(adjNbrs, lo, hi);
-				int w = lo + 1;
-				for (int i = lo + 1; i < hi; i++) {
-					if (adjNbrs[i] != adjNbrs[w - 1])
-						adjNbrs[w++] = adjNbrs[i];
+			adjEnd = ws.arena.allocInt(Math.max(1, n));
+			for (int u = 0; u < n; u++) {
+				int lo = adjOff[u], hi = adjOff[u + 1];
+				if (hi - lo > 1) {
+					Arrays.sort(adjNbrs, lo, hi);
+					int w = lo + 1;
+					for (int i = lo + 1; i < hi; i++) {
+						if (adjNbrs[i] != adjNbrs[w - 1])
+							adjNbrs[w++] = adjNbrs[i];
+					}
+					adjEnd[u] = w;
+				} else {
+					adjEnd[u] = hi;
 				}
-				adjEnd[u] = w;
-			} else {
-				adjEnd[u] = hi;
 			}
 		}
 
 		switch (subop) {
-			case 1, 2 -> { // .kcore_nums / .kcore_frontier
+			case 1 -> { // .kcore_nums — Batagelj-Zaversnik O(V + E) bucket-queue peeling
 				int[] deg = ws.arena.allocInt(Math.max(1, n));
 				int[] core = ws.arena.allocIntZeroed(Math.max(1, n));
 				boolean[] removed = ws.arena.allocBoolZeroed(Math.max(1, n));
@@ -4668,7 +4737,7 @@ public final class ImpulsePillar3Ops {
 						deg[u] = -1;
 						removed[u] = true;
 					} else {
-						int du = adjEnd[u] - adjOff[u];
+						int du = directCsr ? (rel.csrRowOffset(u + 1) - rel.csrRowOffset(u)) : (adjEnd[u] - adjOff[u]);
 						deg[u] = du;
 						if (du > maxDeg) {
 							maxDeg = du;
@@ -4676,7 +4745,6 @@ public final class ImpulsePillar3Ops {
 						activeCount++;
 					}
 				}
-				// Batagelj-Zaversnik O(N + E) bucket-queue k-core decomposition
 				int[] bin = ws.arena.allocIntZeroed(maxDeg + 1);
 				for (int u = 0; u < n; u++) {
 					if (!removed[u]) {
@@ -4708,9 +4776,11 @@ public final class ImpulsePillar3Ops {
 					int dv = deg[v];
 					core[v] = dv;
 					removed[v] = true;
-					for (int i = adjOff[v]; i < adjEnd[v]; i++) {
-						int u = adjNbrs[i];
-						if (!removed[u] && deg[u] > dv) {
+					int lo = directCsr ? rel.csrRowOffset(v) : adjOff[v];
+					int hi = directCsr ? rel.csrRowOffset(v + 1) : adjEnd[v];
+					for (int i = lo; i < hi; i++) {
+						int u = directCsr ? rel.csrColTarget(i) : adjNbrs[i];
+						if (u >= 0 && u < n && !removed[u] && deg[u] > dv) {
 							int du = deg[u];
 							int pu = pos[u];
 							int pw = bin[du];
@@ -4726,54 +4796,132 @@ public final class ImpulsePillar3Ops {
 						}
 					}
 				}
-				if (subop == 1) {
-					long[] out = ws.arena.allocLongZeroed(n);
-					long[] valid = ws.arena.allocLongZeroed(words);
-					boolean anyPos = false;
-					for (int u = 0; u < n; u++) {
-						if (maskFrontier == null || maskFrontier.contains(u)) {
-							out[u] = core[u];
-							valid[u >>> 6] |= (1L << (u & 63));
-							if (core[u] > 0)
-								anyPos = true;
-						}
+				long[] out = ws.arena.allocLongZeroed(n);
+				long[] valid = ws.arena.allocLongZeroed(words);
+				boolean anyPos = false;
+				for (int u = 0; u < n; u++) {
+					if (maskFrontier == null || maskFrontier.contains(u)) {
+						out[u] = core[u];
+						valid[u >>> 6] |= (1L << (u & 63));
+						if (core[u] > 0)
+							anyPos = true;
 					}
-					ws.vVectors[dst] = ws.arena.allocU64(out, n, valid);
-					ws.zf = !anyPos;
-					ws.pc++;
-				} else {
-					int k = imm16Hi;
-					int[] buf = ws.arena.allocInt(Math.max(1, n));
-					int cnt = 0;
-					for (int u = 0; u < n; u++) {
-						if ((maskFrontier == null || maskFrontier.contains(u)) && core[u] >= k) {
-							buf[cnt++] = u;
-						}
-					}
-					ws.fRegs[dst].initFromValidatedIds(dom, n, buf, cnt, ws.geometry, true);
-					ws.setFInitialized(dst, true);
-					ws.zf = (cnt == 0);
-					ws.pc++;
 				}
+				ws.vVectors[dst] = ws.arena.allocU64(out, n, valid);
+				ws.zf = !anyPos;
+				ws.pc++;
 			}
-			case 3, 4 -> { // .tri_count_total / .tri_count_vec
-				long[] triU = ws.arena.allocLongZeroed(n);
+			case 2 -> { // .kcore_frontier — O(V + E) threshold queue peeling (no full decomposition!)
+				int kThresh = imm16Hi;
+				int[] deg = ws.arena.allocInt(Math.max(1, n));
+				int[] queue = ws.arena.allocInt(Math.max(1, n));
+				boolean[] removed = ws.arena.allocBoolZeroed(Math.max(1, n));
+				int qHead = 0, qTail = 0;
+				for (int u = 0; u < n; u++) {
+					if (maskFrontier != null && !maskFrontier.contains(u)) {
+						removed[u] = true;
+					} else {
+						int du = directCsr ? (rel.csrRowOffset(u + 1) - rel.csrRowOffset(u)) : (adjEnd[u] - adjOff[u]);
+						deg[u] = du;
+						if (du < kThresh) {
+							removed[u] = true;
+							queue[qTail++] = u;
+						}
+					}
+				}
+				while (qHead < qTail) {
+					int u = queue[qHead++];
+					int lo = directCsr ? rel.csrRowOffset(u) : adjOff[u];
+					int hi = directCsr ? rel.csrRowOffset(u + 1) : adjEnd[u];
+					for (int i = lo; i < hi; i++) {
+						int v = directCsr ? rel.csrColTarget(i) : adjNbrs[i];
+						if (v >= 0 && v < n && !removed[v]) {
+							if (--deg[v] < kThresh) {
+								removed[v] = true;
+								queue[qTail++] = v;
+							}
+						}
+					}
+				}
+				int cnt = 0;
+				for (int u = 0; u < n; u++) {
+					if (!removed[u]) {
+						queue[cnt++] = u;
+					}
+				}
+				ws.fRegs[dst].initFromValidatedIds(dom, n, queue, cnt, ws.geometry, true);
+				ws.setFInitialized(dst, true);
+				ws.zf = (cnt == 0);
+				ws.pc++;
+			}
+			case 3, 4 -> { // .tri_count_total / .tri_count_vec — DODG + hybrid merge-join / binary-search
+				long[] triU = (subop == 4) ? ws.arena.allocLongZeroed(n) : null;
 				long totalTri = 0L;
 				for (int u = 0; u < n; u++) {
 					if (maskFrontier != null && !maskFrontier.contains(u))
 						continue;
-					int uLo = adjOff[u], uHi = adjEnd[u];
+					int uLo = directCsr ? rel.csrRowOffset(u) : adjOff[u];
+					int uHi = directCsr ? rel.csrRowOffset(u + 1) : adjEnd[u];
+					int lu = uHi - uLo;
+					if (lu < 2)
+						continue;
 					for (int iv = uLo; iv < uHi; iv++) {
-						int v = adjNbrs[iv];
-						if (v > u) {
-							int vLo = adjOff[v], vHi = adjEnd[v];
-							for (int iw = iv + 1; iw < uHi; iw++) {
-								int w = adjNbrs[iw];
-								if (Arrays.binarySearch(adjNbrs, vLo, vHi, w) >= 0) {
+						int v = directCsr ? rel.csrColTarget(iv) : adjNbrs[iv];
+						if (v < 0 || v >= n)
+							continue;
+						int vLo = directCsr ? rel.csrRowOffset(v) : adjOff[v];
+						int vHi = directCsr ? rel.csrRowOffset(v + 1) : adjEnd[v];
+						int lv = vHi - vLo;
+						if (lv < 2 || !(lu < lv || (lu == lv && u < v)))
+							continue;
+
+						// Intersect sorted N(u) and N(v) (lu <= lv); count w with higher(v, w)
+						if (lv > lu * 16) {
+							for (int iu = uLo; iu < uHi; iu++) {
+								int w = directCsr ? rel.csrColTarget(iu) : adjNbrs[iu];
+								if (w < 0 || w >= n)
+									continue;
+								int lw = directCsr ? (rel.csrRowOffset(w + 1) - rel.csrRowOffset(w)) : (adjEnd[w] - adjOff[w]);
+								if (!(lv < lw || (lv == lw && v < w)))
+									continue;
+								boolean found;
+								if (directCsr) {
+									found = csrRowContains(rel, vLo, vHi, w);
+								} else {
+									found = Arrays.binarySearch(adjNbrs, vLo, vHi, w) >= 0;
+								}
+								if (found) {
 									totalTri++;
-									triU[u]++;
-									triU[v]++;
-									triU[w]++;
+									if (triU != null) {
+										triU[u]++;
+										triU[v]++;
+										triU[w]++;
+									}
+								}
+							}
+						} else {
+							int iu = uLo, jv = vLo;
+							while (iu < uHi && jv < vHi) {
+								int wu = directCsr ? rel.csrColTarget(iu) : adjNbrs[iu];
+								int wv = directCsr ? rel.csrColTarget(jv) : adjNbrs[jv];
+								if (wu < wv) {
+									iu++;
+								} else if (wv < wu) {
+									jv++;
+								} else {
+									if (wu >= 0 && wu < n) {
+										int lw = directCsr ? (rel.csrRowOffset(wu + 1) - rel.csrRowOffset(wu)) : (adjEnd[wu] - adjOff[wu]);
+										if (lv < lw || (lv == lw && v < wu)) {
+											totalTri++;
+											if (triU != null) {
+												triU[u]++;
+												triU[v]++;
+												triU[wu]++;
+											}
+										}
+									}
+									iu++;
+									jv++;
 								}
 							}
 						}
@@ -4799,5 +4947,21 @@ public final class ImpulsePillar3Ops {
 			}
 			default -> ws.status = IMPULSE_VM_ERR_INVALID_OPCODE;
 		}
+	}
+
+	private static boolean csrRowContains(ImpulseSnapshotView.RelView rel, int lo, int hi, int target) {
+		int l = lo, r = hi;
+		while (l < r) {
+			int mid = (l + r) >>> 1;
+			int mv = rel.csrColTarget(mid);
+			if (mv < target) {
+				l = mid + 1;
+			} else if (mv > target) {
+				r = mid;
+			} else {
+				return true;
+			}
+		}
+		return false;
 	}
 }
