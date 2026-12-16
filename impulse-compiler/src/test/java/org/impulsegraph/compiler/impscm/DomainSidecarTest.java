@@ -568,4 +568,132 @@ final class DomainSidecarTest {
 			assertTrue(arena.isAlive(), "closing comp2 must not close base arena");
 		}
 	}
+
+	@Test
+	void mcdcBoundaryAndEdgeCases(@TempDir Path dir) throws Exception {
+		int n = 65;
+		int e2 = n - 2;
+
+		// 1. All 6 narrow integer dtypes (I8/U8/I16/U16/I32/U32) boundary values + virtual CSC + E=0 empty relation
+		ByteBuffer i8Bb = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer u8Bb = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer i16Bb = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer u16Bb = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer i32Bb = ByteBuffer.allocate(n * 4).order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer u32Bb = ByteBuffer.allocate(n * 4).order(ByteOrder.LITTLE_ENDIAN);
+		i8Bb.put(0, (byte) -128); i8Bb.put(1, (byte) 127);
+		u8Bb.put(0, (byte) 0xFF); u8Bb.put(1, (byte) 0x80);
+		i16Bb.putShort(0, (short) -32768); i16Bb.putShort(2, (short) 32767);
+		u16Bb.putShort(0, (short) 0xFFFF);
+		i32Bb.putInt(0, Integer.MIN_VALUE); i32Bb.putInt(4, Integer.MAX_VALUE);
+		u32Bb.putInt(0, 0xFFFFFFFF);
+
+		ByteBuffer jOffBb = ByteBuffer.allocate((n + 1) * 8).order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer jColBb = ByteBuffer.allocate(e2 * 2).order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer cscOffBb = ByteBuffer.allocate((n + 1) * 8).order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer cscColBb = ByteBuffer.allocate(e2 * 2).order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer cscEidBb = ByteBuffer.allocate(e2 * 8).order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer vwBb = ByteBuffer.allocate(e2 * 4).order(ByteOrder.LITTLE_ENDIAN);
+		for (int u = 0; u < n; u++) {
+			jOffBb.putLong(Math.min(u, e2));
+			if (u < e2) {
+				jColBb.putShort((short) (u + 2));
+				vwBb.putFloat(3.0f);
+			}
+		}
+		jOffBb.putLong(e2);
+		cscOffBb.putLong(0); cscOffBb.putLong(0);
+		for (int v = 2; v < n; v++) {
+			cscOffBb.putLong(v - 2);
+			cscColBb.putShort((short) (v - 2));
+			cscEidBb.putLong(v - 2);
+		}
+		cscOffBb.putLong(e2);
+
+		ByteBuffer zeroOffBb = ByteBuffer.allocate((n + 1) * 4).order(ByteOrder.LITTLE_ENDIAN);
+
+		Path pI8 = dir.resolve("i8.bin"), pU8 = dir.resolve("u8.bin");
+		Path pI16 = dir.resolve("i16.bin"), pU16 = dir.resolve("u16.bin");
+		Path pI32 = dir.resolve("i32.bin"), pU32 = dir.resolve("u32.bin");
+		Path pJOff = dir.resolve("joff.u64"), pJCol = dir.resolve("jcol.u16");
+		Path pCOff = dir.resolve("coff.u64"), pCCol = dir.resolve("ccol.u16"), pCEid = dir.resolve("ceid.u64");
+		Path pVw = dir.resolve("vw.f32"), pZOff = dir.resolve("zoff.u32"), pZCol = dir.resolve("zcol.u32");
+		Files.write(pI8, i8Bb.array()); Files.write(pU8, u8Bb.array());
+		Files.write(pI16, i16Bb.array()); Files.write(pU16, u16Bb.array());
+		Files.write(pI32, i32Bb.array()); Files.write(pU32, u32Bb.array());
+		Files.write(pJOff, jOffBb.array()); Files.write(pJCol, jColBb.array());
+		Files.write(pCOff, cscOffBb.array()); Files.write(pCCol, cscColBb.array()); Files.write(pCEid, cscEidBb.array());
+		Files.write(pVw, vwBb.array()); Files.write(pZOff, zeroOffBb.array()); Files.write(pZCol, new byte[0]);
+
+		try (OffHeapArena arena = OffHeapArena.ofShared();
+				DomainSidecar scI8 = DomainSidecar.openRaw(pI8, DomainSidecar.Dtype.I8, "Cell", n);
+				DomainSidecar scU8 = DomainSidecar.openRaw(pU8, DomainSidecar.Dtype.U8, "Cell", n);
+				DomainSidecar scI16 = DomainSidecar.openRaw(pI16, DomainSidecar.Dtype.I16, "Cell", n);
+				DomainSidecar scU16 = DomainSidecar.openRaw(pU16, DomainSidecar.Dtype.U16, "Cell", n);
+				DomainSidecar scI32 = DomainSidecar.openRaw(pI32, DomainSidecar.Dtype.I32, "Cell", n);
+				DomainSidecar scU32 = DomainSidecar.openRaw(pU32, DomainSidecar.Dtype.U32, "Cell", n);
+				DomainSidecar scJOff = DomainSidecar.openRaw(pJOff, DomainSidecar.Dtype.U64, "JUMP2_CSC", n + 1);
+				DomainSidecar scJCol = DomainSidecar.openRaw(pJCol, DomainSidecar.Dtype.U16, "JUMP2_CSC", e2);
+				DomainSidecar scCOff = DomainSidecar.openRaw(pCOff, DomainSidecar.Dtype.U64, "JUMP2_CSC", n + 1);
+				DomainSidecar scCCol = DomainSidecar.openRaw(pCCol, DomainSidecar.Dtype.U16, "JUMP2_CSC", e2);
+				DomainSidecar scCEid = DomainSidecar.openRaw(pCEid, DomainSidecar.Dtype.U64, "JUMP2_CSC", e2);
+				DomainSidecar scVw = DomainSidecar.openRaw(pVw, DomainSidecar.Dtype.F32, "JUMP2_CSC", e2);
+				DomainSidecar scZOff = DomainSidecar.openRaw(pZOff, DomainSidecar.Dtype.U32, "EMPTY_REL", n + 1);
+				DomainSidecar scZCol = DomainSidecar.openRaw(pZCol, DomainSidecar.Dtype.U32, "EMPTY_REL", 0)) {
+
+			// ofSlice too-small slice rejected upfront
+			assertThrows(IllegalArgumentException.class, () ->
+					DomainSidecar.ofSlice(arena.allocate(8L, 8L), DomainSidecar.Dtype.F64, 2L, "Cell"));
+
+			GraphSnapshot baseSnap = buildChainSnapshot(arena, n);
+
+			// Negative MC/DC on attachRelationCsr: half-CSC, cscEdgeIds dtype mismatch
+			assertThrows(IllegalArgumentException.class, () ->
+					org.impulsegraph.storage.csr.CompositeSnapshotBuilder.from(baseSnap)
+							.attachRelationCsr("BAD1", "Cell", "Cell", scJOff, scJCol, scCOff, null, null));
+			assertThrows(IllegalArgumentException.class, () ->
+					org.impulsegraph.storage.csr.CompositeSnapshotBuilder.from(baseSnap)
+							.attachRelationCsr("BAD2", "Cell", "Cell", scJOff, scJCol, scCOff, scCCol, scVw));
+
+			GraphSnapshot comp = org.impulsegraph.storage.csr.CompositeSnapshotBuilder.from(baseSnap)
+					.attachDomainAttr("Cell", "a_i8", scI8)
+					.attachDomainAttr("Cell", "a_u8", scU8)
+					.attachDomainAttr("Cell", "a_i16", scI16)
+					.attachDomainAttr("Cell", "a_u16", scU16)
+					.attachDomainAttr("Cell", "a_i32", scI32)
+					.attachDomainAttr("Cell", "a_u32", scU32)
+					.attachRelationCsr("JUMP2_CSC", "Cell", "Cell", scJOff, scJCol, scCOff, scCCol, scCEid)
+					.attachEdgeAttr("JUMP2_CSC", "vw", scVw)
+					.attachRelationCsr("EMPTY_REL", "Cell", "Cell", scZOff, scZCol, null, null, null)
+					.build();
+
+			try (GraphContext ctx = GraphContextImpl.wrap(comp, false, GraphContextConfig.defaults())) {
+				String revQ = """
+						(query
+						  (param $seed (frontier "Cell"))
+						  (collect :vec "rev_s" (spmv :rev :max-plus "JUMP2_CSC" $seed 0.0 :edge-attr "vw" :fixpoint)))
+						""";
+				QueryResult revRes = ctx.execute(QueryLanguage.IMPSCHEME, revQ,
+						QueryParams.builder().bindNodes("$seed", new long[]{64L}).build());
+				assertEquals(96.0, revRes.toDoubleArray()[0], 1e-12);
+
+				String[][] attrChecks = {
+						{"a_i8", "-128"}, {"a_u8", "255"},
+						{"a_i16", "-32768"}, {"a_u16", "65535"},
+						{"a_i32", String.valueOf(Integer.MIN_VALUE)}, {"a_u32", String.valueOf(0xFFFFFFFFL)}
+				};
+				for (String[] ac : attrChecks) {
+					QueryResult ar = ctx.execute(QueryLanguage.IMPSCHEME,
+							"(query (collect :vec \"v\" (load-node-attr \"Cell\" \"" + ac[0] + "\")))",
+							QueryParams.empty());
+					assertEquals(Long.parseLong(ac[1]), ar.toLongArray()[0], "narrow boundary mismatch for " + ac[0]);
+				}
+
+				QueryResult emp = ctx.execute(QueryLanguage.IMPSCHEME,
+						"(query (param $seed (frontier \"Cell\")) (collect :frontier-ids \"e\" (walk :fwd \"EMPTY_REL\" $seed)))",
+						QueryParams.builder().bindNodes("$seed", new long[]{0L}).build());
+				assertEquals(0, emp.toNodeVector().length);
+			}
+		}
+	}
 }
