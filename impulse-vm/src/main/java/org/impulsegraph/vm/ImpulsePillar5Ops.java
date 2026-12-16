@@ -1537,6 +1537,15 @@ public final class ImpulsePillar5Ops {
 			}
 			for (int u = 0; u < ls.length; u++) {
 				int uBase = u * k;
+				boolean uActive = false;
+				for (int l = 0; l < k; l++) {
+					if (snapInValid[uBase + l] != 0) {
+						uActive = true;
+						break;
+					}
+				}
+				if (!uActive)
+					continue;
 				int s = rel.csrRowOffset(u);
 				int eEnd = rel.csrRowOffset(u + 1);
 				for (int e = s; e < eEnd; e++) {
@@ -1552,6 +1561,15 @@ public final class ImpulsePillar5Ops {
 			}
 			for (int v = 0; v < ls.length; v++) {
 				int vBase = v * k;
+				boolean vActive = false;
+				for (int l = 0; l < k; l++) {
+					if (snapInValid[vBase + l] != 0) {
+						vActive = true;
+						break;
+					}
+				}
+				if (!vActive)
+					continue;
 				int s = rel.cscRowOffset(v);
 				int eEnd = rel.cscRowOffset(v + 1);
 				for (int p = s; p < eEnd; p++) {
