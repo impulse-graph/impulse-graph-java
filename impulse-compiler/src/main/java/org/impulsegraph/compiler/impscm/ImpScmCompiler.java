@@ -539,21 +539,28 @@ public final class ImpScmCompiler {
 	}
 
 	private record TypedVal(ValBank bank, int reg, int domId, int precision, int scale, boolean isConst, long constVal,
-			boolean knownEmpty, boolean isDomainAll, boolean isNullLit, boolean isSpilled, int spillSlot) {
+			boolean knownEmpty, boolean isDomainAll, boolean isNullLit, boolean isSpilled, int spillSlot,
+			boolean isLazyParam, int lazyParamId, int lazyParamTag) {
 
 		TypedVal(ValBank bank, int reg, int domId, int precision, int scale, boolean isConst, long constVal,
 				boolean knownEmpty, boolean isDomainAll, boolean isNullLit) {
-			this(bank, reg, domId, precision, scale, isConst, constVal, knownEmpty, isDomainAll, isNullLit, false, 0);
+			this(bank, reg, domId, precision, scale, isConst, constVal, knownEmpty, isDomainAll, isNullLit, false, 0,
+					false, -1, 0);
 		}
 
 		TypedVal asSpilled(int slot) {
 			return new TypedVal(bank, -1, domId, precision, scale, isConst, constVal, knownEmpty, isDomainAll,
-					isNullLit, true, slot);
+					isNullLit, true, slot, false, -1, 0);
 		}
 
 		TypedVal asReloaded(int newReg) {
 			return new TypedVal(bank, newReg, domId, precision, scale, isConst, constVal, knownEmpty, isDomainAll,
-					isNullLit, false, 0);
+					isNullLit, false, 0, false, -1, 0);
+		}
+
+		TypedVal asLoadedLazyParam(int newReg) {
+			return new TypedVal(bank, newReg, domId, precision, scale, isConst, constVal, knownEmpty, isDomainAll,
+					isNullLit, false, 0, false, -1, 0);
 		}
 
 		static TypedVal scalar(ValBank bank, int reg) {
@@ -612,6 +619,15 @@ public final class ImpScmCompiler {
 
 		static TypedVal vecDecimal(int reg, int domId, int precision, int scale) {
 			return new TypedVal(ValBank.VEC_DECIMAL, reg, domId, precision, scale, false, 0L, false, false, false);
+		}
+
+		static TypedVal lazyVecParam(ValBank bank, int domId, int pid, int vtag) {
+			return new TypedVal(bank, -1, domId, 0, 0, false, 0L, false, false, false, false, 0, true, pid, vtag);
+		}
+
+		static TypedVal lazyVecDecimalParam(int domId, int precision, int scale, int pid, int vtag) {
+			return new TypedVal(ValBank.VEC_DECIMAL, -1, domId, precision, scale, false, 0L, false, false, false, false,
+					0, true, pid, vtag);
 		}
 
 		OutputColumnMeta toOutputMeta(String name) {
@@ -4040,6 +4056,12 @@ public final class ImpScmCompiler {
 				TypedVal v = env.get(e.text);
 				if (v == null)
 					throw new IllegalArgumentException("UNBOUND_SYMBOL: '" + e.text + "'");
+				if (v.isLazyParam) {
+					int newReg = allocV();
+					b.emitU16(ImpulseIsaTables.OP_LOAD_PARAM, ImpulseIsaTables.SUBOP_LOAD_PARAM_VEC, 0, newReg, 0, 0, 0,
+							v.lazyParamId, v.lazyParamTag);
+					return v.asLoadedLazyParam(newReg);
+				}
 				if (v.isSpilled) {
 					if (morsel != null) {
 						throw new IllegalStateException("REGISTER_EXHAUSTION: cannot reload spilled outer variable '"
@@ -6496,14 +6518,21 @@ public final class ImpScmCompiler {
 						case VEC_DECIMAL -> "(decimal " + ts.precision + " " + ts.scale + ")";
 						default -> "unknown";
 					};
-					int v = ctx.allocV();
-					ctx.b.emitU16(ImpulseIsaTables.OP_LOAD_PARAM, ImpulseIsaTables.SUBOP_LOAD_PARAM_VEC, 0, v, 0, 0, 0,
-							pid, vtag);
-					TypedVal tv = (vb == ValBank.VEC_DECIMAL)
-							? TypedVal.vecDecimal(v, dom, ts.precision, ts.scale)
-							: TypedVal.vec(vb, v, dom);
-					ctx.retainEnv(tv);
-					ctx.env.put(pname, tv);
+					if (ctx.hasOpt(OPT_REGISTER_REUSE)) {
+						TypedVal tv = (vb == ValBank.VEC_DECIMAL)
+								? TypedVal.lazyVecDecimalParam(dom, ts.precision, ts.scale, pid, vtag)
+								: TypedVal.lazyVecParam(vb, dom, pid, vtag);
+						ctx.env.put(pname, tv);
+					} else {
+						int v = ctx.allocV();
+						ctx.b.emitU16(ImpulseIsaTables.OP_LOAD_PARAM, ImpulseIsaTables.SUBOP_LOAD_PARAM_VEC, 0, v, 0, 0,
+								0, pid, vtag);
+						TypedVal tv = (vb == ValBank.VEC_DECIMAL)
+								? TypedVal.vecDecimal(v, dom, ts.precision, ts.scale)
+								: TypedVal.vec(vb, v, dom);
+						ctx.retainEnv(tv);
+						ctx.env.put(pname, tv);
+					}
 					ctx.declaredParamTypes.put(pname, "(vec " + declElem + ")");
 				} else if (ty.kind == Kind.LIST && ty.elems.size() == 3 && "decimal".equals(ty.elems.get(0).text)) {
 					TypeSpec ts = ctx.parseScalarTypeSpec(ty);
