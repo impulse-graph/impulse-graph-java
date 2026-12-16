@@ -519,4 +519,57 @@ class ImpScmRegisterReuseTest {
 			assertTrue(ex.getMessage().startsWith("REGISTER_EXHAUSTION"), ex.getMessage());
 		}
 	}
+
+	@Test
+	void lazyLoadParamSupports256VectorParams(@TempDir Path tempDir) throws Exception {
+		Path path = buildCycleSnapshot(tempDir);
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			GraphSnapshot snap = BinarySnapshotLoader.loadSnapshot(path, arena).graph();
+			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
+			ImpulseInterpreter.SnapshotBinding bind = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
+
+			final int kNumParams = 256;
+			StringBuilder q = new StringBuilder();
+			q.append("(query\n");
+			for (int i = 0; i < kNumParams; i++) {
+				q.append("  (param $p").append(i).append(" (vec \"Node\" f64))\n");
+			}
+			q.append("  (let ([acc $p0]\n");
+			for (int i = 1; i < kNumParams; i++) {
+				q.append("        [acc (+ acc $p").append(i).append(")]\n");
+			}
+			q.append("       )\n");
+			q.append("    (collect :vec \"sum256\" acc)))\n");
+
+			var cr = ImpScmCompiler.compile(q.toString(), snap, true);
+			assertEquals(IMPULSE_VM_OK, ImpulseValidator.validate(cr.codeWords()).status());
+
+			ImpulseWorkspace ws = new ImpulseWorkspace(16);
+			double[] expected = new double[5];
+			for (int i = 0; i < kNumParams; i++) {
+				double[] vals = new double[5];
+				for (int u = 0; u < 5; u++) {
+					vals[u] = (i + 1) * 100.0 + u;
+					expected[u] += vals[u];
+				}
+				ws.params.put(i, new ImpulseWorkspace.ParamVec(
+						org.impulsegraph.vm.ImpulseVector.ofF64(vals, null)));
+			}
+			assertEquals(IMPULSE_VM_OK, ImpulseInterpreter.executeValidated(cr.codeWords(), bind, ws, 100000L));
+			assertEquals(5, ws.outputs.get(0).length);
+			for (int u = 0; u < 5; u++) {
+				assertEquals(expected[u], ws.outputs.get(0).f64Data[u], 1e-6);
+			}
+
+			// Unoptimized (register reuse off) >16 vector params still fails cleanly with REGISTER_EXHAUSTION
+			StringBuilder qNoOpt = new StringBuilder("(query ");
+			for (int i = 0; i < 20; i++) {
+				qNoOpt.append("(param $p").append(i).append(" (vec \"Node\" f64)) ");
+			}
+			qNoOpt.append("(collect :vec \"o\" $p0))");
+			IllegalStateException ex = assertThrows(IllegalStateException.class,
+					() -> ImpScmCompiler.compile(qNoOpt.toString(), snap, false));
+			assertTrue(ex.getMessage().startsWith("REGISTER_EXHAUSTION"), ex.getMessage());
+		}
+	}
 }
