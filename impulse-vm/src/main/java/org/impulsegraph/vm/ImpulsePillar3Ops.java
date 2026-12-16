@@ -4780,7 +4780,7 @@ public final class ImpulsePillar3Ops {
 			final int maxDepth = (imm16Hi == 0) ? Integer.MAX_VALUE : imm16Hi;
 			final int effDop = ImpulseParallel.effectiveDop(ws);
 			final ImpulseFrontier fmRef = maskFrontier;
-			final boolean hasCsc = rel.hasCscSegments();
+			final boolean hasCsc = rel.hasCsc && rel.hasCscSegments();
 			int depth = 0;
 			while (curCnt > 0L && depth < maxDepth) {
 				final int nextD = depth + 1;
@@ -5070,7 +5070,7 @@ public final class ImpulsePillar3Ops {
 				final double invN = 1.0 / (double) activeN;
 				for (int u = 0; u < n; u++)
 					rCur[u] = (maskFrontier == null || maskFrontier.contains(u)) ? invN : 0.0;
-				final boolean usePull = rel.hasCscSegments();
+				final boolean usePull = rel.hasCsc && rel.hasCscSegments();
 				final int effDop = ImpulseParallel.effectiveDop(ws);
 				final ImpulseFrontier fmRef = maskFrontier;
 				for (int it = 0; it < iters; it++) {
@@ -5145,6 +5145,347 @@ public final class ImpulsePillar3Ops {
 				valid[i >>> 6] |= (1L << (i & 63));
 			ws.vVectors[dst] = ws.arena.allocF64(rCur, n, valid);
 			ws.zf = (activeN == 0);
+			ws.pc++;
+			return;
+		}
+
+		if (subop == 9) {
+			// Subop 9: .scc_fb_color — Iterative Kosaraju SCC directly over CSR+CSC
+			if (!rel.hasCsc || !rel.hasCscSegments()) {
+				ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+				return;
+			}
+			int[] stk = ws.arena.allocInt(Math.max(1, n));
+			int[] cur = ws.arena.allocInt(Math.max(1, n));
+			int[] order = ws.arena.allocInt(Math.max(1, n));
+			int[] comp = ws.arena.allocInt(Math.max(1, n));
+			long[] vis = ws.arena.allocLongZeroed(words);
+			int ordLen = 0;
+			for (int start = 0; start < n; start++) {
+				if ((maskFrontier != null && !maskFrontier.contains(start))
+						|| ((vis[start >>> 6] & (1L << (start & 63))) != 0L))
+					continue;
+				int sp = 0;
+				vis[start >>> 6] |= (1L << (start & 63));
+				stk[sp] = start;
+				cur[sp] = rel.csrRowOffset(start);
+				sp++;
+				while (sp > 0) {
+					int u = stk[sp - 1];
+					int re = rel.csrRowOffset(u + 1);
+					if (cur[sp - 1] < re) {
+						int e = cur[sp - 1]++;
+						int v = rel.csrColTarget(e);
+						if (v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))
+								&& ((vis[v >>> 6] & (1L << (v & 63))) == 0L)) {
+							vis[v >>> 6] |= (1L << (v & 63));
+							stk[sp] = v;
+							cur[sp] = rel.csrRowOffset(v);
+							sp++;
+						}
+					} else {
+						order[ordLen++] = u;
+						sp--;
+					}
+				}
+			}
+			Arrays.fill(comp, 0, n, -1);
+			for (int idx = ordLen - 1; idx >= 0; idx--) {
+				int root = order[idx];
+				if (comp[root] != -1)
+					continue;
+				int qHead = 0, qTail = 0;
+				int minId = root;
+				comp[root] = root;
+				stk[qTail++] = root;
+				while (qHead < qTail) {
+					int u = stk[qHead++];
+					if (u < minId)
+						minId = u;
+					int rs = rel.cscRowOffset(u), re = rel.cscRowOffset(u + 1);
+					for (int e = rs; e < re; e++) {
+						int p = rel.cscColSource(e);
+						if (p >= 0 && p < n && (maskFrontier == null || maskFrontier.contains(p)) && comp[p] == -1) {
+							comp[p] = root;
+							stk[qTail++] = p;
+						}
+					}
+				}
+				for (int j = 0; j < qTail; j++)
+					comp[stk[j]] = minId;
+			}
+			long[] out = ws.arena.allocLongZeroed(Math.max(1, n));
+			long[] valid = ws.arena.allocLongZeroed(words);
+			boolean any = false;
+			for (int u = 0; u < n; u++) {
+				if (maskFrontier == null || maskFrontier.contains(u)) {
+					out[u] = comp[u];
+					valid[u >>> 6] |= (1L << (u & 63));
+					any = true;
+				}
+			}
+			ws.vVectors[dst] = ws.arena.allocU64(out, n, valid);
+			ws.zf = !any;
+			ws.pc++;
+			return;
+		}
+
+		if (subop == 10) {
+			// Subop 10: .topo_sort — Kahn topological sort with min-ID min-heap
+			int[] inDeg = ws.arena.allocIntZeroed(Math.max(1, n));
+			int[] heap = ws.arena.allocInt(Math.max(1, n));
+			int activeN = 0;
+			for (int u = 0; u < n; u++) {
+				if (maskFrontier != null && !maskFrontier.contains(u))
+					continue;
+				activeN++;
+				int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
+				for (int e = rs; e < re; e++) {
+					int v = rel.csrColTarget(e);
+					if (v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v)))
+						inDeg[v]++;
+				}
+			}
+			int hsz = 0;
+			for (int u = 0; u < n; u++) {
+				if ((maskFrontier == null || maskFrontier.contains(u)) && inDeg[u] == 0) {
+					int idx = hsz++;
+					while (idx > 0) {
+						int p = (idx - 1) >>> 1;
+						if (heap[p] <= u)
+							break;
+						heap[idx] = heap[p];
+						idx = p;
+					}
+					heap[idx] = u;
+				}
+			}
+			long[] out = ws.arena.allocLongZeroed(Math.max(1, n));
+			long[] valid = ws.arena.allocLongZeroed(words);
+			int emitted = 0;
+			while (hsz > 0) {
+				int u = heap[0];
+				int last = heap[--hsz];
+				if (hsz > 0) {
+					int idx = 0;
+					for (;;) {
+						int l = (idx << 1) + 1;
+						if (l >= hsz)
+							break;
+						int r = l + 1;
+						int best = (r < hsz && heap[r] < heap[l]) ? r : l;
+						if (last <= heap[best])
+							break;
+						heap[idx] = heap[best];
+						idx = best;
+					}
+					heap[idx] = last;
+				}
+				out[u] = emitted++;
+				valid[u >>> 6] |= (1L << (u & 63));
+				int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
+				for (int e = rs; e < re; e++) {
+					int v = rel.csrColTarget(e);
+					if (v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))) {
+						if (--inDeg[v] == 0) {
+							int idx = hsz++;
+							while (idx > 0) {
+								int p = (idx - 1) >>> 1;
+								if (heap[p] <= v)
+									break;
+								heap[idx] = heap[p];
+								idx = p;
+							}
+							heap[idx] = v;
+						}
+					}
+				}
+			}
+			if (emitted < activeN) {
+				ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+				return;
+			}
+			ws.vVectors[dst] = ws.arena.allocU64(out, n, valid);
+			ws.zf = (activeN == 0);
+			ws.pc++;
+			return;
+		}
+
+		if (subop == 11) {
+			// Subop 11: .lpa — Synchronous deterministic Label Propagation (min-label tie-break)
+			final int iters = (imm16Hi == 0) ? 10 : imm16Hi;
+			int[] lbl = ws.arena.allocInt(Math.max(1, n));
+			int[] nxt = ws.arena.allocInt(Math.max(1, n));
+			int maxDeg = 1;
+			int activeN = 0;
+			for (int u = 0; u < n; u++) {
+				lbl[u] = u;
+				if (maskFrontier != null && !maskFrontier.contains(u))
+					continue;
+				activeN++;
+				int d = rel.csrRowOffset(u + 1) - rel.csrRowOffset(u);
+				if (d > maxDeg)
+					maxDeg = d;
+			}
+			int[] nbrBuf = ws.arena.allocInt(maxDeg);
+			for (int it = 0; it < iters; it++) {
+				boolean changed = false;
+				for (int u = 0; u < n; u++) {
+					if (maskFrontier != null && !maskFrontier.contains(u)) {
+						nxt[u] = u;
+						continue;
+					}
+					int cnt = 0;
+					int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
+					for (int e = rs; e < re; e++) {
+						int v = rel.csrColTarget(e);
+						if (v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))) {
+							nbrBuf[cnt++] = lbl[v];
+						}
+					}
+					if (cnt == 0) {
+						nxt[u] = lbl[u];
+					} else {
+						Arrays.sort(nbrBuf, 0, cnt);
+						int bestL = nbrBuf[0], bestC = 1;
+						int curL = nbrBuf[0], curC = 1;
+						for (int j = 1; j < cnt; j++) {
+							if (nbrBuf[j] == curL) {
+								curC++;
+							} else {
+								if (curC > bestC) {
+									bestC = curC;
+									bestL = curL;
+								}
+								curL = nbrBuf[j];
+								curC = 1;
+							}
+						}
+						if (curC > bestC) {
+							bestC = curC;
+							bestL = curL;
+						}
+						nxt[u] = bestL;
+						if (bestL != lbl[u])
+							changed = true;
+					}
+				}
+				int[] tmpP = lbl;
+				lbl = nxt;
+				nxt = tmpP;
+				if (!changed)
+					break;
+			}
+			long[] out = ws.arena.allocLongZeroed(Math.max(1, n));
+			long[] valid = ws.arena.allocLongZeroed(words);
+			for (int u = 0; u < n; u++) {
+				if (maskFrontier == null || maskFrontier.contains(u)) {
+					out[u] = lbl[u];
+					valid[u >>> 6] |= (1L << (u & 63));
+				}
+			}
+			ws.vVectors[dst] = ws.arena.allocU64(out, n, valid);
+			ws.zf = (activeN == 0);
+			ws.pc++;
+			return;
+		}
+
+		if (subop == 12) {
+			// Subop 12: .msf_boruvka — Boruvka Minimum Spanning Forest total weight in R[dst]
+			ImpulseVector weightCol = null;
+			ImpulseSnapshotView.OffHeapAttrColumn offWeightCol = null;
+			if (imm16Hi != 0xFFFF) {
+				weightCol = rel.edgeAttrs.get(imm16Hi);
+				if (weightCol == null) {
+					offWeightCol = rel.offHeapEdgeAttrs.get(imm16Hi);
+				}
+				if (weightCol == null && offWeightCol == null) {
+					ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+					return;
+				}
+				int wTag = (weightCol != null) ? weightCol.elemTag : offWeightCol.elemTag();
+				if (wTag != ImpulseVector.TAG_I64 && wTag != ImpulseVector.TAG_U64 && wTag != ImpulseVector.TAG_F64) {
+					ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+					return;
+				}
+			}
+			int[] parent = ws.arena.allocInt(Math.max(1, n));
+			double[] bestW = ws.arena.allocDouble(Math.max(1, n));
+			int[] bestU = ws.arena.allocInt(Math.max(1, n));
+			int[] bestV = ws.arena.allocInt(Math.max(1, n));
+			for (int i = 0; i < n; i++)
+				parent[i] = i;
+			double totalW = 0.0;
+			int selected = 0;
+			boolean progress = true;
+			while (progress) {
+				progress = false;
+				for (int i = 0; i < n; i++) {
+					bestW[i] = Double.POSITIVE_INFINITY;
+					bestU[i] = -1;
+					bestV[i] = -1;
+				}
+				for (int u = 0; u < n; u++) {
+					if (maskFrontier != null && !maskFrontier.contains(u))
+						continue;
+					int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
+					for (int e = rs; e < re; e++) {
+						int v = rel.csrColTarget(e);
+						if (v < 0 || v >= n || v == u || (maskFrontier != null && !maskFrontier.contains(v)))
+							continue;
+						double ew = 1.0;
+						if (imm16Hi != 0xFFFF) {
+							int wLen = (weightCol != null) ? weightCol.length : offWeightCol.count();
+							if (e >= wLen) {
+								ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+								return;
+							}
+							if (!spmvWeightValid(weightCol, offWeightCol, e)) {
+								ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+								return;
+							}
+							ew = spmvWeightVal(weightCol, offWeightCol, e);
+						}
+						if (Double.isNaN(ew) || ew < 0.0) {
+							ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+							return;
+						}
+						int ru = ufFind(parent, u), rv = ufFind(parent, v);
+						if (ru != rv) {
+							int a = Math.min(u, v), b = Math.max(u, v);
+							if (ew < bestW[ru] || (ew == bestW[ru] && (bestU[ru] < 0 || a < bestU[ru]
+									|| (a == bestU[ru] && b < bestV[ru])))) {
+								bestW[ru] = ew;
+								bestU[ru] = a;
+								bestV[ru] = b;
+							}
+							if (ew < bestW[rv] || (ew == bestW[rv] && (bestU[rv] < 0 || a < bestU[rv]
+									|| (a == bestU[rv] && b < bestV[rv])))) {
+								bestW[rv] = ew;
+								bestU[rv] = a;
+								bestV[rv] = b;
+							}
+						}
+					}
+				}
+				for (int c = 0; c < n; c++) {
+					if (bestU[c] >= 0) {
+						int ra = ufFind(parent, bestU[c]), rb = ufFind(parent, bestV[c]);
+						if (ra != rb) {
+							if (ra < rb)
+								parent[rb] = ra;
+							else
+								parent[ra] = rb;
+							totalW += bestW[c];
+							selected++;
+							progress = true;
+						}
+					}
+				}
+			}
+			ws.writeR(dst, SCALAR_F64, Double.doubleToRawLongBits(totalW));
+			ws.zf = (selected == 0);
+			ws.nf = false;
 			ws.pc++;
 			return;
 		}
