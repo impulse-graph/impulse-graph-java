@@ -1624,8 +1624,9 @@ public final class ImpulsePillar3Ops {
 		}
 
 		boolean isPlusTimes = (subop == 0 || subop == 1);
-		double[] out = ws.arena.allocDoubleZeroed(nOut);
-		long[] outValid = ws.arena.allocLongZeroed(outWords);
+		ImpulseVector spmvOutVec = ws.acquireSpmvF64Vec(nOut, outWords);
+		double[] out = spmvOutVec.f64Data;
+		long[] outValid = spmvOutVec.validBits;
 		if ((flags & FLAG_ACCUM) != 0) {
 			ImpulseVector dv = ws.vVectors[dst];
 			if (dv == null) {
@@ -1739,7 +1740,7 @@ public final class ImpulsePillar3Ops {
 			}
 		}
 
-		ws.vVectors[dst] = ws.arena.allocF64(out, nOut, outValid);
+		ws.vVectors[dst] = spmvOutVec;
 		ws.zf = (hits == 0);
 		ws.pc++;
 	}

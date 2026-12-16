@@ -285,7 +285,79 @@ public final class ImpulseWorkspace {
 		if (!strTable.isEmpty())
 			strTable.clear();
 		nextStrHandle = 1L;
+		spmvF64PoolCount = 0;
+		Arrays.fill(spmvF64Pool, null);
 		arena.reset();
+	}
+
+	private static final int SPMV_F64_POOL_CAP = 8;
+	private final ImpulseVector[] spmvF64Pool = new ImpulseVector[SPMV_F64_POOL_CAP];
+	private int spmvF64PoolCount = 0;
+
+	public boolean isVecReferenced(ImpulseVector cand) {
+		if (cand == null)
+			return false;
+		for (int i = 0; i < 16; i++) {
+			if (vVectors[i] == cand)
+				return true;
+		}
+		for (int d = 0; d < callDepth; d++) {
+			for (int i = 0; i < 16; i++) {
+				if (savedV[d][i] == cand)
+					return true;
+			}
+		}
+		int maxSpill = (callDepth + 1) * SPILL_PER_FRAME;
+		for (int i = 0; i < maxSpill; i++) {
+			if (spillKind[i] == SPILL_V && spillV[i] == cand)
+				return true;
+		}
+		int om = outputSlotMask;
+		while (om != 0) {
+			int slot = Integer.numberOfTrailingZeros(om);
+			om &= (om - 1);
+			if (outputSlots[slot] == cand)
+				return true;
+		}
+		if (overflowOutputs != null) {
+			for (ImpulseVector ov : overflowOutputs.values()) {
+				if (ov == cand)
+					return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Reuses an unreferenced F64 vector of identical length from the per-workspace
+	 * ping-pong pool so iterative OP_SPMV loops stay strictly O(V) in arena memory.
+	 */
+	public ImpulseVector acquireSpmvF64Vec(int nOut, int vwords) {
+		for (int i = 0; i < spmvF64PoolCount; i++) {
+			ImpulseVector cand = spmvF64Pool[i];
+			if (cand != null && cand.elemTag == ImpulseVector.TAG_F64 && cand.length == nOut
+					&& cand.f64Data != null && cand.f64Data.length >= nOut
+					&& cand.validBits != null && cand.validBits.length >= vwords
+					&& !isVecReferenced(cand)) {
+				Arrays.fill(cand.f64Data, 0, nOut, 0.0);
+				Arrays.fill(cand.validBits, 0, vwords, 0L);
+				return cand;
+			}
+		}
+		double[] out = arena.allocDoubleZeroed(nOut);
+		long[] outValid = arena.allocLongZeroed(vwords);
+		ImpulseVector ov = arena.allocF64(out, nOut, outValid);
+		if (spmvF64PoolCount < SPMV_F64_POOL_CAP) {
+			spmvF64Pool[spmvF64PoolCount++] = ov;
+		} else {
+			for (int i = 0; i < SPMV_F64_POOL_CAP; i++) {
+				if (!isVecReferenced(spmvF64Pool[i])) {
+					spmvF64Pool[i] = ov;
+					break;
+				}
+			}
+		}
+		return ov;
 	}
 
 	public void resetAllWithBindings() {
