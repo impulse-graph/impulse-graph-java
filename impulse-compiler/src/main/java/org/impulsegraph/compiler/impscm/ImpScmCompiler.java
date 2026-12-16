@@ -5839,8 +5839,9 @@ public final class ImpScmCompiler {
 				return TypedVal.vec(ValBank.VEC_U64, dstV, dom);
 			}
 			if ("graph-kernel".equals(head)) {
-				// (graph-kernel :cc|:kcore|:kcore-frontier|:triangles|:triangles-vec "REL" [k])
-				requireArityRange(e, 3, 4, "graph-kernel");
+				// (graph-kernel :cc|:kcore|:kcore-frontier|:triangles|:triangles-vec
+				//               |:bfs-levels|:bfs-parent|:sssp-delta|:pagerank-pull "REL" ...)
+				requireArityRange(e, 3, 5, "graph-kernel");
 				String kind = requireKeyword(e.elems.get(1), "graph-kernel kind");
 				String relName = requireString(e.elems.get(2), "graph-kernel relation");
 				RelInfo rel = resolveRel(relName);
@@ -5852,6 +5853,66 @@ public final class ImpScmCompiler {
 				if (rel.srcDom != rel.tgtDom) {
 					throw new IllegalArgumentException(
 							"DOMAIN_MISMATCH: graph-kernel requires endo relation '" + relName + "'");
+				}
+				if (":bfs-levels".equals(kind) || ":bfs-parent".equals(kind)) {
+					requireArityRange(e, 4, 5, "graph-kernel " + kind);
+					TypedVal seedF = eval(e.elems.get(3));
+					if (seedF.bank != ValBank.FRONTIER) {
+						throw new IllegalArgumentException("TYPE_MISMATCH: " + kind + " requires a frontier seed");
+					}
+					if (seedF.domId != rel.srcDom) {
+						throw new IllegalArgumentException("DOMAIN_MISMATCH: " + kind + " seed domain mismatch");
+					}
+					int maxDepth = (e.elems.size() == 5)
+							? requireU16(requireInt(e.elems.get(4), kind + " max-depth"), kind + " max-depth")
+							: 0;
+					int prevF = pinF(seedF);
+					int dstV = allocV();
+					pinnedFMask = prevF;
+					int sub = ":bfs-levels".equals(kind)
+							? ImpulseIsaTables.SUBOP_GRAPH_KERNEL_BFS_LEVELS
+							: ImpulseIsaTables.SUBOP_GRAPH_KERNEL_BFS_PARENT;
+					b.emitU16(ImpulseIsaTables.OP_GRAPH_KERNEL, sub, 0, dstV, seedF.reg, 0, 0, rel.relId, maxDepth);
+					return TypedVal.vec(ValBank.VEC_I64, dstV, rel.srcDom);
+				}
+				if (":sssp-delta".equals(kind)) {
+					requireArityRange(e, 4, 5, "graph-kernel :sssp-delta");
+					TypedVal seedF = eval(e.elems.get(3));
+					if (seedF.bank != ValBank.FRONTIER) {
+						throw new IllegalArgumentException("TYPE_MISMATCH: :sssp-delta requires a frontier seed");
+					}
+					if (seedF.domId != rel.srcDom) {
+						throw new IllegalArgumentException("DOMAIN_MISMATCH: :sssp-delta seed domain mismatch");
+					}
+					int attrId = 0xFFFF;
+					if (e.elems.size() == 5) {
+						String attrName = requireString(e.elems.get(4), ":sssp-delta weight attr");
+						AttrInfo am = resolveEdgeAttr(relName, attrName);
+						attrId = requireU16(am.attrId, ":sssp-delta attrId");
+					}
+					int prevF = pinF(seedF);
+					int dstV = allocV();
+					pinnedFMask = prevF;
+					b.emitU16(ImpulseIsaTables.OP_GRAPH_KERNEL, ImpulseIsaTables.SUBOP_GRAPH_KERNEL_SSSP_DELTA, 0,
+							dstV, seedF.reg, 0, 0, rel.relId, attrId);
+					return TypedVal.vec(ValBank.VEC_F64, dstV, rel.srcDom);
+				}
+				if (":pagerank-pull".equals(kind)) {
+					requireArityRange(e, 4, 5, "graph-kernel :pagerank-pull");
+					TypedVal dampR = eval(e.elems.get(3));
+					if (dampR.bank != ValBank.SCALAR_F64) {
+						throw new IllegalArgumentException(
+								"TYPE_MISMATCH: :pagerank-pull requires f64 damping scalar");
+					}
+					int iters = (e.elems.size() == 5)
+							? requireU16(requireInt(e.elems.get(4), ":pagerank-pull iters"), ":pagerank-pull iters")
+							: 20;
+					int prevR = pinR(dampR);
+					int dstV = allocV();
+					pinnedRMask = prevR;
+					b.emitU16(ImpulseIsaTables.OP_GRAPH_KERNEL, ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL, 0,
+							dstV, dampR.reg, 0, 0, rel.relId, iters);
+					return TypedVal.vec(ValBank.VEC_F64, dstV, rel.srcDom);
 				}
 				if (!":kcore-frontier".equals(kind) && e.elems.size() != 3) {
 					throw new IllegalArgumentException(
@@ -6959,10 +7020,14 @@ public final class ImpScmCompiler {
 			case ImpulseIsaTables.OP_HALT, ImpulseIsaTables.OP_NOP, ImpulseIsaTables.OP_TRAP,
 					ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.OP_LOAD_CONST_POOL, ImpulseIsaTables.OP_LOAD_PARAM,
 					ImpulseIsaTables.OP_LOAD_COLUMN, ImpulseIsaTables.OP_HAS_TOPOLOGY, ImpulseIsaTables.OP_SET_OP,
-					ImpulseIsaTables.OP_SET_COMPLEMENT, ImpulseIsaTables.OP_SET_CARDINALITY, ImpulseIsaTables.OP_WALK,
-					ImpulseIsaTables.OP_GRAPH_KERNEL ->
+					ImpulseIsaTables.OP_SET_COMPLEMENT, ImpulseIsaTables.OP_SET_CARDINALITY, ImpulseIsaTables.OP_WALK ->
 				{
 				}
+			case ImpulseIsaTables.OP_GRAPH_KERNEL -> {
+				if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL) {
+					rMask |= (1 << s1);
+				}
+			}
 			case ImpulseIsaTables.OP_THROW -> {
 				if (subop == ImpulseIsaTables.SUBOP_THROW_REG) {
 					rMask |= (1 << s1);
@@ -7332,8 +7397,13 @@ public final class ImpScmCompiler {
 			case ImpulseIsaTables.OP_HALT, ImpulseIsaTables.OP_NOP, ImpulseIsaTables.OP_TRAP,
 					ImpulseIsaTables.OP_LOAD_CONST, ImpulseIsaTables.OP_LOAD_CONST_POOL, ImpulseIsaTables.OP_LOAD_PARAM,
 					ImpulseIsaTables.OP_LOAD_COLUMN, ImpulseIsaTables.OP_HAS_TOPOLOGY, ImpulseIsaTables.OP_SET_OP,
-					ImpulseIsaTables.OP_SET_COMPLEMENT, ImpulseIsaTables.OP_SET_CARDINALITY, ImpulseIsaTables.OP_WALK,
-					ImpulseIsaTables.OP_GRAPH_KERNEL -> {
+					ImpulseIsaTables.OP_SET_COMPLEMENT, ImpulseIsaTables.OP_SET_CARDINALITY, ImpulseIsaTables.OP_WALK -> {
+				return w;
+			}
+			case ImpulseIsaTables.OP_GRAPH_KERNEL -> {
+				if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL) {
+					return rewriteS1(w, mapAlias(s1, aliasR));
+				}
 				return w;
 			}
 			case ImpulseIsaTables.OP_THROW -> {
@@ -8439,6 +8509,13 @@ public final class ImpScmCompiler {
 				}
 			}
 			case ImpulseIsaTables.OP_GRAPH_KERNEL -> {
+				if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_BFS_LEVELS
+						|| subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_BFS_PARENT
+						|| subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_SSSP_DELTA) {
+					fMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL) {
+					rMask |= (1 << s1);
+				}
 				if (masked) {
 					fMask |= (1 << s3);
 				}
@@ -8580,7 +8657,11 @@ public final class ImpScmCompiler {
 				case ImpulseIsaTables.SUBOP_GRAPH_KERNEL_TRI_COUNT_TOTAL -> 0;
 				case ImpulseIsaTables.SUBOP_GRAPH_KERNEL_KCORE_FRONTIER -> 1;
 				case ImpulseIsaTables.SUBOP_GRAPH_KERNEL_CC_AFFOREST, ImpulseIsaTables.SUBOP_GRAPH_KERNEL_KCORE_NUMS,
-						ImpulseIsaTables.SUBOP_GRAPH_KERNEL_TRI_COUNT_VEC ->
+						ImpulseIsaTables.SUBOP_GRAPH_KERNEL_TRI_COUNT_VEC,
+						ImpulseIsaTables.SUBOP_GRAPH_KERNEL_BFS_LEVELS,
+						ImpulseIsaTables.SUBOP_GRAPH_KERNEL_BFS_PARENT,
+						ImpulseIsaTables.SUBOP_GRAPH_KERNEL_SSSP_DELTA,
+						ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL ->
 					2;
 				default -> -1;
 			};
