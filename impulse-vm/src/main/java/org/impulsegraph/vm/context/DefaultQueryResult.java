@@ -324,7 +324,7 @@ final class DefaultQueryResult implements QueryResult {
 					} else {
 						for (int i = 0; i < copyLen; i++) {
 							if (((validCopy[i >>> 6] >>> (i & 63)) & 1L) != 0L) {
-								arr[i] = out.i64Data[i];
+								arr[i] = out.readI64(i);
 							}
 						}
 					}

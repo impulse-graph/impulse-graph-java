@@ -1119,6 +1119,8 @@ public final class GraphContextImpl implements GraphContext {
 				}
 				yield new ImpulseWorkspace.ParamFrontier(defaultDomainId, ids);
 			}
+			case I8, I16, I32, U8, U16, U32 -> throw new IllegalArgumentException(
+					"Narrow integer sidecar dtype " + sc.dtype() + " must be mounted via CompositeSnapshotBuilder");
 		};
 	}
 

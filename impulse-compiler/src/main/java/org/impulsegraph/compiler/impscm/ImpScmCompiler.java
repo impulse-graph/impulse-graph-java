@@ -5507,6 +5507,7 @@ public final class ImpScmCompiler {
 				SExpr srcFExpr;
 				SExpr rhsExpr = null;
 				String edgeAttrName = null;
+				SExpr weightVecExpr = null;
 				SExpr maskExpr = null;
 				SExpr accumExpr = null;
 				boolean isFixpoint = false;
@@ -5543,6 +5544,16 @@ public final class ImpScmCompiler {
 									throw new IllegalArgumentException("PARSE_ERROR: duplicate spmv :edge-attr");
 								}
 								edgeAttrName = requireString(e.elems.get(++i), "spmv edge attr");
+							}
+							case ":weight-vec" -> {
+								if (i + 1 >= e.elems.size()) {
+									throw new IllegalArgumentException(
+											"PARSE_ERROR: spmv :weight-vec requires vector expression");
+								}
+								if (weightVecExpr != null) {
+									throw new IllegalArgumentException("PARSE_ERROR: duplicate spmv :weight-vec");
+								}
+								weightVecExpr = e.elems.get(++i);
 							}
 							case ":mask" -> {
 								if (i + 1 >= e.elems.size()) {
@@ -5644,8 +5655,12 @@ public final class ImpScmCompiler {
 					throw new IllegalArgumentException(
 							"PARSE_ERROR: spmv :accum is forbidden on :first-src, :argmin-plus, :fixpoint, and :dag");
 				}
-				if (edgeAttrName != null && sub == ImpulseIsaTables.SUBOP_SPMV_FWD_FIRST_SRC) {
-					throw new IllegalArgumentException("PARSE_ERROR: spmv :first-src forbids :edge-attr");
+				if (edgeAttrName != null && weightVecExpr != null) {
+					throw new IllegalArgumentException(
+							"PARSE_ERROR: spmv :edge-attr and :weight-vec are mutually exclusive");
+				}
+				if ((edgeAttrName != null || weightVecExpr != null) && sub == ImpulseIsaTables.SUBOP_SPMV_FWD_FIRST_SRC) {
+					throw new IllegalArgumentException("PARSE_ERROR: spmv :first-src forbids :edge-attr / :weight-vec");
 				}
 
 				RelInfo rel = resolveRel(relName);
@@ -5671,6 +5686,15 @@ public final class ImpScmCompiler {
 				int savedPinF = pinnedFMask;
 				int savedPinV = pinnedVMask;
 				try {
+					if (weightVecExpr != null) {
+						TypedVal wv = eval(weightVecExpr);
+						if (wv.bank != ValBank.VEC_F64 && wv.bank != ValBank.VEC_I64 && wv.bank != ValBank.VEC_U64) {
+							throw new IllegalArgumentException(
+									"TYPE_MISMATCH: spmv :weight-vec expects numeric non-decimal vector");
+						}
+						pinV(wv);
+						attrId = 0xFFE0 | (wv.reg & 0xF);
+					}
 					TypedVal srcF = eval(srcFExpr);
 					if (srcF.bank != ValBank.FRONTIER) {
 						throw new IllegalArgumentException(
@@ -8149,6 +8173,10 @@ public final class ImpScmCompiler {
 					} else {
 						vMask |= (1 << s2);
 					}
+				}
+				int spmvAttr = (int) ((w >>> 48) & 0xFFFFL);
+				if (spmvAttr >= 0xFFE0 && spmvAttr <= 0xFFEF) {
+					vMask |= (1 << (spmvAttr & 0xF));
 				}
 				if (masked) {
 					fMask |= (1 << s3);

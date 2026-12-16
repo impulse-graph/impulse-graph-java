@@ -1206,7 +1206,22 @@ public final class ImpulsePillar3Ops {
 
 		ImpulseVector weightCol = null;
 		ImpulseSnapshotView.OffHeapAttrColumn offWeightCol = null;
-		if (attrId != 0xFFFF) {
+		if (attrId >= 0xFFE0 && attrId <= 0xFFEF) {
+			weightCol = ws.vVectors[attrId & 0xF];
+			if (weightCol == null || (weightCol.elemTag != ImpulseVector.TAG_F64
+					&& weightCol.elemTag != ImpulseVector.TAG_I64 && weightCol.elemTag != ImpulseVector.TAG_U64)) {
+				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+				return;
+			}
+			if (weightCol.length != rel.edgeCount()) {
+				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+				return;
+			}
+			if (isRev && rel.missingRequiredCscEdgeIds()) {
+				ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+				return;
+			}
+		} else if (attrId != 0xFFFF) {
 			weightCol = rel.edgeAttrs.get(attrId);
 			if (weightCol == null) {
 				offWeightCol = rel.offHeapEdgeAttrs.get(attrId);

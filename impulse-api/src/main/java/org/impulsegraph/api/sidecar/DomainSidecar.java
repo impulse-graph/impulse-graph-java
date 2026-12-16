@@ -24,7 +24,8 @@ import java.util.Objects;
 public final class DomainSidecar implements AutoCloseable {
 
 	public enum Dtype {
-		F32(4), F64(8), I64(8), U64(8), FRONTIER_BITSET(8), FRONTIER_U32(4), FRONTIER_U64(8);
+		F32(4), F64(8), I64(8), U64(8), FRONTIER_BITSET(8), FRONTIER_U32(4), FRONTIER_U64(8),
+		I8(1), I16(2), I32(4), U8(1), U16(2), U32(4);
 
 		private final int elemBytes;
 
@@ -116,6 +117,43 @@ public final class DomainSidecar implements AutoCloseable {
 	}
 
 	/**
+	 * Opens a byte-range sub-slice {@code [byteOffset, byteOffset + byteLen)} inside
+	 * a packed raw binary slab file (e.g. multi-corner {@code corners.bin}) without
+	 * per-vector file-descriptor sprawl. Pass {@code byteLen == 0} to map to EOF.
+	 */
+	public static DomainSidecar openRawRange(Path path, long byteOffset, long byteLen, Dtype dtype, String scopeName,
+			long expectedCount, OpenOptions opts) throws IOException {
+		Objects.requireNonNull(path, "path");
+		Objects.requireNonNull(dtype, "dtype");
+		if (byteOffset < 0L || byteLen < 0L) {
+			throw new IllegalArgumentException("byteOffset and byteLen must be >= 0");
+		}
+		OpenOptions eff = (opts != null) ? opts : OpenOptions.DEFAULT;
+
+		OffHeapArena arena = OffHeapArena.ofShared();
+		try {
+			OffHeapSlice raw = loadRegion(path, eff.ioMode(), arena);
+			if (byteOffset > raw.byteSize()) {
+				throw new IllegalArgumentException("byteOffset " + byteOffset + " exceeds file size " + raw.byteSize());
+			}
+			long avail = raw.byteSize() - byteOffset;
+			long want = (byteLen == 0L) ? avail : byteLen;
+			if (want > avail) {
+				throw new IllegalArgumentException("byteLen " + byteLen + " exceeds remaining bytes " + avail);
+			}
+			return finalizeSidecar(dtype, raw, byteOffset, want, scopeName, expectedCount, eff, arena);
+		} catch (Throwable t) {
+			arena.close();
+			throw t;
+		}
+	}
+
+	public static DomainSidecar openRawRange(Path path, long byteOffset, long byteLen, Dtype dtype, String scopeName,
+			long expectedCount) throws IOException {
+		return openRawRange(path, byteOffset, byteLen, dtype, scopeName, expectedCount, OpenOptions.DEFAULT);
+	}
+
+	/**
 	 * Opens a NumPy {@code .npy} (v1.0/v2.0/v3.0) 1-D little-endian sidecar.
 	 */
 	public static DomainSidecar openNpy(Path path, String domainName, long expectedCount, OpenOptions opts)
@@ -147,6 +185,20 @@ public final class DomainSidecar implements AutoCloseable {
 		Objects.requireNonNull(dtype, "dtype");
 		if (count < 0) {
 			throw new IllegalArgumentException("count must be >= 0");
+		}
+		long requiredBytes;
+		if (dtype == Dtype.FRONTIER_BITSET) {
+			requiredBytes = (count > 0L) ? (((count + 63L) >>> 6) * 8L) : 0L;
+		} else {
+			if (count > Long.MAX_VALUE / dtype.elemBytes()) {
+				throw new IllegalArgumentException("count overflows byte size: " + count);
+			}
+			requiredBytes = count * dtype.elemBytes();
+		}
+		if (data.byteSize() < requiredBytes) {
+			throw new IllegalArgumentException(
+					"OffHeapSlice too small for " + dtype + "[" + count + "]: need " + requiredBytes
+							+ " bytes, got " + data.byteSize());
 		}
 		return new DomainSidecar(dtype, count, domainName, NanPolicy.AS_NULL, null, data, null);
 	}

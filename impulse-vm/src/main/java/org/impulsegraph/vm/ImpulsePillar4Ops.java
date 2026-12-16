@@ -346,8 +346,8 @@ public final class ImpulsePillar4Ops {
 		if (v.elemTag == ImpulseVector.TAG_F64)
 			return v.readF64(i);
 		if (v.elemTag == ImpulseVector.TAG_U64)
-			return ImpulseMath.u64ToF64(v.i64Data[i]);
-		return (double) v.i64Data[i];
+			return ImpulseMath.u64ToF64(v.readI64(i));
+		return (double) v.readI64(i);
 	}
 
 	private static int compareUtf8(String a, String b) {
@@ -583,6 +583,18 @@ public final class ImpulsePillar4Ops {
 					case 3 -> {
 						for (int i = 0; i < n; i++)
 							out[i] = dataSeg.getIntAtIndexLE(i);
+					}
+					case 0x11 -> {
+						for (int i = 0; i < n; i++)
+							out[i] = Byte.toUnsignedLong(dataSeg.getByte(i));
+					}
+					case 0x12 -> {
+						for (int i = 0; i < n; i++)
+							out[i] = Short.toUnsignedLong(dataSeg.getShortAtIndexLE(i));
+					}
+					case 0x13 -> {
+						for (int i = 0; i < n; i++)
+							out[i] = Integer.toUnsignedLong(dataSeg.getIntAtIndexLE(i));
 					}
 					default -> {
 						for (int i = 0; i < n; i++)
@@ -934,7 +946,7 @@ public final class ImpulsePillar4Ops {
 					}
 				} else if (colTag == ImpulseVector.TAG_I64 || colTag == ImpulseVector.TAG_U64) {
 					boolean isU = (colTag == ImpulseVector.TAG_U64);
-					long x = (col != null) ? col.i64Data[u] : off.readI64(u);
+					long x = (col != null) ? col.readI64(u) : off.readI64(u);
 					boolean loOk = scalarRhs
 							? ws.isRValid(s2)
 							: (vS2 != null
@@ -1957,7 +1969,7 @@ public final class ImpulsePillar4Ops {
 								else
 									val = (long) f;
 							} else {
-								val = v.i64Data[i];
+								val = v.readI64(i);
 							}
 							out[i] = val;
 							outValid[i >>> 6] |= (1L << (i & 63));
@@ -1988,7 +2000,7 @@ public final class ImpulsePillar4Ops {
 								else
 									val = (long) f;
 							} else {
-								val = v.i64Data[i];
+								val = v.readI64(i);
 							}
 							out[i] = val;
 							outValid[i >>> 6] |= (1L << (i & 63));
@@ -2008,8 +2020,8 @@ public final class ImpulsePillar4Ops {
 							double f = (v.elemTag == ImpulseVector.TAG_F64)
 									? v.readF64(i)
 									: (v.elemTag == ImpulseVector.TAG_U64
-											? ImpulseMath.u64ToF64(v.i64Data[i])
-											: (double) v.i64Data[i]);
+											? ImpulseMath.u64ToF64(v.readI64(i))
+											: (double) v.readI64(i));
 							if (Double.isNaN(f))
 								continue;
 							out[i] = f;
@@ -3044,9 +3056,9 @@ public final class ImpulsePillar4Ops {
 				continue;
 			boolean keep = false;
 			switch (col.elemTag) {
-				case ImpulseVector.TAG_I64 -> keep = matchI64Subop(subop, col.i64Data[u], loBits, hiValid, hiBits);
+				case ImpulseVector.TAG_I64 -> keep = matchI64Subop(subop, col.readI64(u), loBits, hiValid, hiBits);
 				case ImpulseVector.TAG_U64 -> {
-					long x = col.i64Data[u];
+					long x = col.readI64(u);
 					keep = switch (subop) {
 						case SUBOP_INDEX_SCAN_EQ -> x == loBits;
 						case SUBOP_INDEX_SCAN_BETWEEN_CC ->
@@ -3317,7 +3329,7 @@ public final class ImpulsePillar4Ops {
 				for (int i = 0; i < n; i++) {
 					if (!iv.isValidAt(i))
 						continue;
-					long u = iv.i64Data[i];
+					long u = iv.readI64(i);
 					if (u < 0L || u >= catLen) {
 						ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 						return;

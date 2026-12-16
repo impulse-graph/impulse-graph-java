@@ -19,6 +19,7 @@ public class GraphSnapshot
 			org.impulsegraph.storage.stats.StatisticsView {
 
 	private final OffHeapArena arena;
+	private final boolean ownsArena;
 	private final Map<String, RelationSnapshot> relationMap;
 	private final Map<String, RelationSnapshot> aliasMap;
 	private final Map<String, org.impulsegraph.api.RelationSnapshot> unmodifiableRelationMap;
@@ -38,6 +39,34 @@ public class GraphSnapshot
 	private final List<org.impulsegraph.api.meta.IndexMeta> indexMetas;
 	private final Object sha256Lock = new Object();
 	private volatile String cachedSha256;
+
+	OffHeapArena arenaInternal() {
+		return arena;
+	}
+
+	Map<String, RelationSnapshot> relationMapInternal() {
+		return relationMap;
+	}
+
+	Map<String, RelationSnapshot> aliasMapInternal() {
+		return aliasMap;
+	}
+
+	Map<String, BinarySnapshotLoader.LoadedDomain> domainMapInternal() {
+		return domainMap;
+	}
+
+	List<BinarySnapshotLoader.LoadedIndex> secondaryIndicesInternal() {
+		return secondaryIndices;
+	}
+
+	OffHeapSlice rootSegmentInternal() {
+		return rootSegment;
+	}
+
+	org.impulsegraph.api.meta.SnapshotHeader headerInternal() {
+		return header;
+	}
 
 	public GraphSnapshot(OffHeapArena arena, Map<String, RelationSnapshot> snapshots) {
 		this(arena, snapshots, Map.of(), Map.of());
@@ -76,7 +105,17 @@ public class GraphSnapshot
 			java.util.Collection<BinarySnapshotLoader.LoadedDomain> orderedDomains,
 			List<BinarySnapshotLoader.LoadedIndex> secondaryIndices, org.impulsegraph.api.meta.SnapshotHeader header,
 			OffHeapSlice rootSegment) {
+		this(arena, true, snapshots, metadata, aliases, domains, orderedDomains, secondaryIndices, header, rootSegment);
+	}
+
+	GraphSnapshot(OffHeapArena arena, boolean ownsArena, Map<String, RelationSnapshot> snapshots,
+			Map<String, String> metadata, Map<String, RelationSnapshot> aliases,
+			Map<String, BinarySnapshotLoader.LoadedDomain> domains,
+			java.util.Collection<BinarySnapshotLoader.LoadedDomain> orderedDomains,
+			List<BinarySnapshotLoader.LoadedIndex> secondaryIndices, org.impulsegraph.api.meta.SnapshotHeader header,
+			OffHeapSlice rootSegment) {
 		this.arena = Objects.requireNonNull(arena, "Arena must not be null");
+		this.ownsArena = ownsArena;
 		this.header = header;
 		this.rootSegment = rootSegment != null ? rootSegment : OffHeapSlice.NULL;
 		this.secondaryIndices = (secondaryIndices != null && !secondaryIndices.isEmpty())
@@ -766,6 +805,9 @@ public class GraphSnapshot
 	}
 
 	private void closeArenaOnce() {
+		if (!ownsArena) {
+			return;
+		}
 		if (arena != null && arenaClosed.compareAndSet(false, true)) {
 			try {
 				if (arena.isAlive()) {

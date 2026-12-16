@@ -189,7 +189,7 @@ public final class ImpulseContextHash {
 						b.addU8(0);
 					} else {
 						b.addU8(1);
-						b.addU64Le(v.i64Data[i]);
+						b.addU64Le(v.readI64(i));
 					}
 				}
 			}

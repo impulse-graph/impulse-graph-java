@@ -90,8 +90,8 @@ public final class ImpulsePillar4MathOps {
 		if (v.elemTag == ImpulseVector.TAG_F64)
 			return v.readF64(i);
 		if (v.elemTag == ImpulseVector.TAG_U64)
-			return ImpulseMath.u64ToF64(v.i64Data[i]);
-		return (double) v.i64Data[i];
+			return ImpulseMath.u64ToF64(v.readI64(i));
+		return (double) v.readI64(i);
 	}
 
 	static boolean isScalarF64BitsValid(ImpulseWorkspace ws, int reg) {
@@ -552,7 +552,7 @@ public final class ImpulsePillar4MathOps {
 		for (int i = 0; i < n; i++) {
 			if (!laneActive(mask, i) || !va.isValidAt(i))
 				continue;
-			long a = va.i64Data[i];
+			long a = va.readI64(i);
 			long res;
 			if (isUnary) {
 				res = switch (subop) {
@@ -566,7 +566,7 @@ public final class ImpulsePillar4MathOps {
 			} else {
 				if (scalarRhs ? !sValid : !vb.isValidAt(i))
 					continue;
-				long b = scalarRhs ? sVal : vb.i64Data[i];
+				long b = scalarRhs ? sVal : vb.readI64(i);
 				int sh = (int) (b & 63L);
 				res = switch (subop) {
 					case SUBOP_VEC_INT_BITWISE_AND -> a & b;
@@ -660,8 +660,8 @@ public final class ImpulsePillar4MathOps {
 						continue;
 					if (scalarB ? !bScalarValid : !vb.isValidAt(i))
 						continue;
-					long bVal = scalarB ? bScalar : vb.i64Data[i];
-					if (ImpulseDecimal64.mulDivTrunc(va.i64Data[i], bVal, d, ws)) {
+					long bVal = scalarB ? bScalar : vb.readI64(i);
+					if (ImpulseDecimal64.mulDivTrunc(va.readI64(i), bVal, d, ws)) {
 						out[i] = ws.decResult;
 						outValid[i >>> 6] |= (1L << (i & 63));
 					}
@@ -804,8 +804,8 @@ public final class ImpulsePillar4MathOps {
 						continue;
 					if (scalarRhs ? !sValid : !vb.isValidAt(i))
 						continue;
-					long a = va.i64Data[i];
-					long b = scalarRhs ? sVal : vb.i64Data[i];
+					long a = va.readI64(i);
+					long b = scalarRhs ? sVal : vb.readI64(i);
 					int st;
 					boolean isNull = false;
 					switch (subop) {
@@ -881,9 +881,9 @@ public final class ImpulsePillar4MathOps {
 						continue;
 					if (divIsVec ? !vd.isValidAt(i) : !dSValid)
 						continue;
-					long a = va.i64Data[i];
-					long b = scalarRhs ? bSVal : vb.i64Data[i];
-					long d = divIsVec ? vd.i64Data[i] : dSVal;
+					long a = va.readI64(i);
+					long b = scalarRhs ? bSVal : vb.readI64(i);
+					long d = divIsVec ? vd.readI64(i) : dSVal;
 					int st = ImpulseDecimal64.mulDivRound(a, b, d, ws);
 					if (st != IMPULSE_VM_OK) {
 						if (isSafe) {
@@ -951,7 +951,7 @@ public final class ImpulsePillar4MathOps {
 				for (int i = 0; i < n; i++) {
 					if (!laneActive(mask, i) || !va.isValidAt(i))
 						continue;
-					double f = ImpulseDecimal64.decToF64(va.i64Data[i], imm16Lo);
+					double f = ImpulseDecimal64.decToF64(va.readI64(i), imm16Lo);
 					if (!Double.isNaN(f)) {
 						out[i] = f;
 						outValid[i >>> 6] |= (1L << (i & 63));
@@ -988,7 +988,7 @@ public final class ImpulsePillar4MathOps {
 				for (int i = 0; i < n; i++) {
 					if (!laneActive(mask, i) || !va.isValidAt(i))
 						continue;
-					long a = va.i64Data[i];
+					long a = va.readI64(i);
 					int st = switch (subop) {
 						case SUBOP_VEC_DECIMAL_ALU_RESCALE -> ImpulseDecimal64.rescale(a, imm16Lo, imm16Hi, ws);
 						case SUBOP_VEC_DECIMAL_ALU_BOUND_CHK -> ImpulseDecimal64.boundChk(a, imm16Lo, ws);

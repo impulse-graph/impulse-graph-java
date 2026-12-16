@@ -421,8 +421,8 @@ public final class QueryParams {
 			Objects.requireNonNull(sidecar, "DomainSidecar must not be null");
 			String canonical = switch (sidecar.dtype()) {
 				case F32, F64 -> "VEC<F64>";
-				case I64 -> "VEC<I64>";
-				case U64 -> "VEC<U64>";
+				case I64, I8, I16, I32 -> "VEC<I64>";
+				case U64, U8, U16, U32 -> "VEC<U64>";
 				case FRONTIER_BITSET, FRONTIER_U32, FRONTIER_U64 -> "FRONTIER";
 			};
 			return put(name, Kind.SIDECAR, sidecar, canonical);
