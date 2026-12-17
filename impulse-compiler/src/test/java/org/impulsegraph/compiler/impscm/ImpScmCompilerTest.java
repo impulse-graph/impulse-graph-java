@@ -148,4 +148,35 @@ class ImpScmCompilerTest {
 			assertTrue(e3.getMessage().startsWith("DOMAIN_MISMATCH"), e3.getMessage());
 		}
 	}
+
+	@Test
+	void testGraphKernelP0Lowering() throws Exception {
+		String q = """
+				(query
+				  (let ([s (seed "Node" 0)]
+				        [lvl (graph-kernel :bfs-levels "NEXT" s)]
+				        [par (graph-kernel :bfs-parent "NEXT" s)]
+				        [dist (graph-kernel :sssp-delta "NEXT" s)]
+				        [pr (graph-kernel :pagerank-pull "NEXT" 0.85 10)])
+				    (collect :vec "lvl" lvl)
+				    (collect :vec "par" par)
+				    (collect :vec "dist" dist)
+				    (collect :scalar "pr_sum" (reduce :sum pr))))
+				""";
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			GraphSnapshot snap = buildChainSnapshot(arena);
+			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
+			ImpulseInterpreter.SnapshotBinding binding = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
+
+			var res = ImpScmCompiler.compile(q, snap, true);
+			ImpulseWorkspace ws = new ImpulseWorkspace(16);
+			ImpulseInterpreter.execute(res.codeWords(), binding, ws);
+			assertEquals(ImpulseIsaTables.IMPULSE_VM_OK, ws.status);
+			assertEquals(5, ws.outputs.get(0).length);
+			assertArrayEquals(new long[]{0, 1, 2, 3, 4}, java.util.Arrays.copyOf(ws.outputs.get(0).i64Data, 5));
+			assertArrayEquals(new long[]{0, 0, 1, 2, 3}, java.util.Arrays.copyOf(ws.outputs.get(1).i64Data, 5));
+			assertEquals(4.0, ws.outputs.get(2).f64Data[4], 1e-9);
+			assertEquals(1.0, ws.outputs.get(3).f64Data[0], 1e-9);
+		}
+	}
 }

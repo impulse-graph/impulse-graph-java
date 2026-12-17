@@ -2336,6 +2336,80 @@ public final class ImpulsePillar4Ops {
 			k64 = imm16Lo;
 		}
 		int k = (int) Math.min(k64, n);
+		boolean desc = (subop == SUBOP_TOP_K_DESC_IDS || subop == SUBOP_TOP_K_DESC_SCORES);
+
+		if (k == 0) {
+			if (subop <= 1) {
+				ws.vVectors[dst] = ws.arena.allocU64(ws.arena.allocLong(0), 0, ws.arena.allocValidAllTrue(0));
+			} else {
+				ws.vVectors[dst] = ws.arena.allocF64(ws.arena.allocDouble(0), 0, ws.arena.allocValidAllTrue(0));
+			}
+			ws.zf = true;
+			ws.pc++;
+			return;
+		}
+
+		if ((long) k * 16L < (long) n) {
+			// Bounded size-k binary heap: O(n log k) time, O(k) scratch
+			int[] hIdx = ws.arena.allocInt(k);
+			double[] hVal = ws.arena.allocDouble(k);
+			int hSz = 0;
+			for (int i = 0; i < n; i++) {
+				if (!ImpulsePillar4MathOps.laneActive(mask, i) || !v.isValidAt(i))
+					continue;
+				double x = vecElemAsF64(v, i);
+				if (Double.isNaN(x))
+					continue;
+				if (hSz < k) {
+					int pos = hSz++;
+					hIdx[pos] = i;
+					hVal[pos] = x;
+					while (pos > 0) {
+						int p = (pos - 1) >>> 1;
+						if (topKBetter(hVal[p], hIdx[p], hVal[pos], hIdx[pos], desc)) {
+							int ti = hIdx[p]; hIdx[p] = hIdx[pos]; hIdx[pos] = ti;
+							double tv = hVal[p]; hVal[p] = hVal[pos]; hVal[pos] = tv;
+							pos = p;
+						} else {
+							break;
+						}
+					}
+				} else if (topKBetter(x, i, hVal[0], hIdx[0], desc)) {
+					hIdx[0] = i;
+					hVal[0] = x;
+					topKSiftDownWorst(hIdx, hVal, k, 0, desc);
+				}
+			}
+			int take = hSz;
+			if (subop <= 1) {
+				long[] out = ws.arena.allocLong(take);
+				for (int rem = take; rem > 0; rem--) {
+					int bp = rem - 1;
+					out[bp] = hIdx[0] & 0xFFFFFFFFL;
+					if (bp > 0) {
+						hIdx[0] = hIdx[bp];
+						hVal[0] = hVal[bp];
+						topKSiftDownWorst(hIdx, hVal, bp, 0, desc);
+					}
+				}
+				ws.vVectors[dst] = ws.arena.allocU64(out, take, ws.arena.allocValidAllTrue(take));
+			} else {
+				double[] out = ws.arena.allocDouble(take);
+				for (int rem = take; rem > 0; rem--) {
+					int bp = rem - 1;
+					out[bp] = hVal[0];
+					if (bp > 0) {
+						hIdx[0] = hIdx[bp];
+						hVal[0] = hVal[bp];
+						topKSiftDownWorst(hIdx, hVal, bp, 0, desc);
+					}
+				}
+				ws.vVectors[dst] = ws.arena.allocF64(out, take, ws.arena.allocValidAllTrue(take));
+			}
+			ws.zf = (take == 0);
+			ws.pc++;
+			return;
+		}
 
 		int[] idxs = ws.arena.allocInt(n);
 		double[] vals = ws.arena.allocDouble(n);
@@ -2350,7 +2424,6 @@ public final class ImpulsePillar4Ops {
 			idxs[m++] = i;
 		}
 
-		boolean desc = (subop == SUBOP_TOP_K_DESC_IDS || subop == SUBOP_TOP_K_DESC_SCORES);
 		sortTopKIndices(idxs, m, vals, desc);
 
 		int take = Math.min(k, m);
@@ -2367,6 +2440,36 @@ public final class ImpulsePillar4Ops {
 		}
 		ws.zf = (take == 0);
 		ws.pc++;
+	}
+
+	private static boolean topKBetter(double va, int a, double vb, int b, boolean desc) {
+		if (desc) {
+			if (va > vb) return true;
+			if (va < vb) return false;
+		} else {
+			if (va < vb) return true;
+			if (va > vb) return false;
+		}
+		return a < b;
+	}
+
+	private static void topKSiftDownWorst(int[] hIdx, double[] hVal, int sz, int pos, boolean desc) {
+		while (true) {
+			int l = (pos << 1) + 1;
+			if (l >= sz) break;
+			int r = l + 1;
+			int worst = l;
+			if (r < sz && topKBetter(hVal[l], hIdx[l], hVal[r], hIdx[r], desc)) {
+				worst = r;
+			}
+			if (topKBetter(hVal[pos], hIdx[pos], hVal[worst], hIdx[worst], desc)) {
+				int ti = hIdx[pos]; hIdx[pos] = hIdx[worst]; hIdx[worst] = ti;
+				double tv = hVal[pos]; hVal[pos] = hVal[worst]; hVal[worst] = tv;
+				pos = worst;
+			} else {
+				break;
+			}
+		}
 	}
 
 	// --- 0x54 OP_INDEX_SCAN ---
