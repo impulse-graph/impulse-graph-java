@@ -179,4 +179,39 @@ class ImpScmCompilerTest {
 			assertEquals(1.0, ws.outputs.get(3).f64Data[0], 1e-9);
 		}
 	}
+
+	@Test
+	void testGraphKernelP1Lowering() throws Exception {
+		String q = """
+				(query
+				  (let ([s (seed "Node" 0)]
+				        [topo (graph-kernel :topo-sort "NEXT")]
+				        [lpa (graph-kernel :lpa "NEXT" 2)]
+				        [msf (graph-kernel :msf-boruvka "NEXT")]
+				        [ppr (graph-kernel :ppr-acl "NEXT" s 0.5 2)]
+				        [cn (graph-kernel :link-pred-cn "NEXT" 0)]
+				        [jac (graph-kernel :link-pred-jaccard "NEXT" 0)])
+				    (collect :vec "topo" topo)
+				    (collect :vec "lpa" lpa)
+				    (collect :scalar "msf" msf)
+				    (collect :vec "ppr" ppr)
+				    (collect :vec "cn" cn)
+				    (collect :vec "jac" jac)))
+				""";
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			GraphSnapshot snap = buildChainSnapshot(arena);
+			ImpulseSnapshotView view = ImpulseSnapshotAdapter.from(snap);
+			ImpulseInterpreter.SnapshotBinding binding = new ImpulseInterpreter.SnapshotBinding(new int[]{5}, view);
+
+			var res = ImpScmCompiler.compile(q, snap, true);
+			ImpulseWorkspace ws = new ImpulseWorkspace(16);
+			ImpulseInterpreter.execute(res.codeWords(), binding, ws);
+			assertEquals(ImpulseIsaTables.IMPULSE_VM_OK, ws.status);
+			assertArrayEquals(new long[]{0, 1, 2, 3, 4}, java.util.Arrays.copyOf(ws.outputs.get(0).i64Data, 5));
+			assertEquals(4.0, ws.outputs.get(2).f64Data[0], 1e-9);
+			assertTrue(ws.outputs.get(3).f64Data[0] >= 0.5);
+			assertEquals(1L, ws.outputs.get(4).i64Data[0]);
+			assertEquals(1.0, ws.outputs.get(5).f64Data[0], 1e-9);
+		}
+	}
 }

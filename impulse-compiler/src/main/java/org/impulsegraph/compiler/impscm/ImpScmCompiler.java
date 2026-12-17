@@ -5841,7 +5841,7 @@ public final class ImpScmCompiler {
 			if ("graph-kernel".equals(head)) {
 				// (graph-kernel :cc|:kcore|:kcore-frontier|:triangles|:triangles-vec
 				//               |:bfs-levels|:bfs-parent|:sssp-delta|:pagerank-pull "REL" ...)
-				requireArityRange(e, 3, 5, "graph-kernel");
+				requireArityRange(e, 3, 6, "graph-kernel");
 				String kind = requireKeyword(e.elems.get(1), "graph-kernel kind");
 				String relName = requireString(e.elems.get(2), "graph-kernel relation");
 				RelInfo rel = resolveRel(relName);
@@ -5913,6 +5913,85 @@ public final class ImpScmCompiler {
 					b.emitU16(ImpulseIsaTables.OP_GRAPH_KERNEL, ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL, 0,
 							dstV, dampR.reg, 0, 0, rel.relId, iters);
 					return TypedVal.vec(ValBank.VEC_F64, dstV, rel.srcDom);
+				}
+				if (":scc".equals(kind)) {
+					requireArityRange(e, 3, 3, "graph-kernel :scc");
+					int dstV = allocV();
+					b.emitU16(ImpulseIsaTables.OP_GRAPH_KERNEL, ImpulseIsaTables.SUBOP_GRAPH_KERNEL_SCC_FB_COLOR, 0,
+							dstV, 0, 0, 0, rel.relId, 0);
+					return TypedVal.vec(ValBank.VEC_U64, dstV, rel.srcDom);
+				}
+				if (":topo-sort".equals(kind)) {
+					requireArityRange(e, 3, 3, "graph-kernel :topo-sort");
+					int dstV = allocV();
+					b.emitU16(ImpulseIsaTables.OP_GRAPH_KERNEL, ImpulseIsaTables.SUBOP_GRAPH_KERNEL_TOPO_SORT, 0,
+							dstV, 0, 0, 0, rel.relId, 0);
+					return TypedVal.vec(ValBank.VEC_U64, dstV, rel.srcDom);
+				}
+				if (":lpa".equals(kind)) {
+					requireArityRange(e, 3, 4, "graph-kernel :lpa");
+					int iters = (e.elems.size() == 4)
+							? requireU16(requireInt(e.elems.get(3), ":lpa iters"), ":lpa iters")
+							: 10;
+					int dstV = allocV();
+					b.emitU16(ImpulseIsaTables.OP_GRAPH_KERNEL, ImpulseIsaTables.SUBOP_GRAPH_KERNEL_LPA, 0,
+							dstV, 0, 0, 0, rel.relId, iters);
+					return TypedVal.vec(ValBank.VEC_U64, dstV, rel.srcDom);
+				}
+				if (":msf-boruvka".equals(kind)) {
+					requireArityRange(e, 3, 4, "graph-kernel :msf-boruvka");
+					int attrId = 0xFFFF;
+					if (e.elems.size() == 4) {
+						String attrName = requireString(e.elems.get(3), ":msf-boruvka weight attr");
+						AttrInfo am = resolveEdgeAttr(relName, attrName);
+						attrId = requireU16(am.attrId, ":msf-boruvka attrId");
+					}
+					int dstR = allocR();
+					b.emitU16(ImpulseIsaTables.OP_GRAPH_KERNEL, ImpulseIsaTables.SUBOP_GRAPH_KERNEL_MSF_BORUVKA, 0,
+							dstR, 0, 0, 0, rel.relId, attrId);
+					return TypedVal.scalar(ValBank.SCALAR_F64, dstR);
+				}
+				if (":ppr-acl".equals(kind)) {
+					requireArityRange(e, 5, 6, "graph-kernel :ppr-acl");
+					TypedVal seedF = eval(e.elems.get(3));
+					int prevF = pinF(seedF);
+					TypedVal alphaR = eval(e.elems.get(4));
+					int prevR = pinR(alphaR);
+					if (seedF.bank != ValBank.FRONTIER || seedF.domId != rel.srcDom) {
+						pinnedFMask = prevF;
+						pinnedRMask = prevR;
+						throw new IllegalArgumentException("DOMAIN_MISMATCH: :ppr-acl seed frontier mismatch");
+					}
+					if (alphaR.bank != ValBank.SCALAR_F64) {
+						pinnedFMask = prevF;
+						pinnedRMask = prevR;
+						throw new IllegalArgumentException("TYPE_MISMATCH: :ppr-acl alpha must be f64");
+					}
+					int epsExp = (e.elems.size() == 6)
+							? requireU16(requireInt(e.elems.get(5), ":ppr-acl eps-exp"), ":ppr-acl eps-exp")
+							: 4;
+					int dstV = allocV();
+					pinnedFMask = prevF;
+					pinnedRMask = prevR;
+					b.emitU16(ImpulseIsaTables.OP_GRAPH_KERNEL, ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PPR_ACL, 0,
+							dstV, seedF.reg, alphaR.reg, 0, rel.relId, epsExp);
+					return TypedVal.vec(ValBank.VEC_F64, dstV, rel.srcDom);
+				}
+				if (":link-pred-cn".equals(kind) || ":link-pred-jaccard".equals(kind)) {
+					requireArityRange(e, 4, 4, "graph-kernel " + kind);
+					TypedVal srcR = eval(e.elems.get(3));
+					if (srcR.bank != ValBank.SCALAR_I64 && srcR.bank != ValBank.SCALAR_U64) {
+						throw new IllegalArgumentException("TYPE_MISMATCH: " + kind + " requires integer node id");
+					}
+					int prevR = pinR(srcR);
+					int dstV = allocV();
+					pinnedRMask = prevR;
+					int sub = ":link-pred-cn".equals(kind)
+							? ImpulseIsaTables.SUBOP_GRAPH_KERNEL_LINK_PRED_CN
+							: ImpulseIsaTables.SUBOP_GRAPH_KERNEL_LINK_PRED_JACCARD;
+					b.emitU16(ImpulseIsaTables.OP_GRAPH_KERNEL, sub, 0, dstV, srcR.reg, 0, 0, rel.relId, 0);
+					return TypedVal.vec(":link-pred-cn".equals(kind) ? ValBank.VEC_U64 : ValBank.VEC_F64,
+							dstV, rel.srcDom);
 				}
 				if (!":kcore-frontier".equals(kind) && e.elems.size() != 3) {
 					throw new IllegalArgumentException(
@@ -7024,8 +7103,12 @@ public final class ImpScmCompiler {
 				{
 				}
 			case ImpulseIsaTables.OP_GRAPH_KERNEL -> {
-				if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL) {
+				if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL
+						|| subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_LINK_PRED_CN
+						|| subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_LINK_PRED_JACCARD) {
 					rMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PPR_ACL) {
+					rMask |= (1 << s2);
 				}
 			}
 			case ImpulseIsaTables.OP_THROW -> {
@@ -7401,8 +7484,12 @@ public final class ImpScmCompiler {
 				return w;
 			}
 			case ImpulseIsaTables.OP_GRAPH_KERNEL -> {
-				if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL) {
+				if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL
+						|| subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_LINK_PRED_CN
+						|| subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_LINK_PRED_JACCARD) {
 					return rewriteS1(w, mapAlias(s1, aliasR));
+				} else if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PPR_ACL) {
+					return rewriteS2(w, mapAlias(s2, aliasR));
 				}
 				return w;
 			}
@@ -8513,8 +8600,13 @@ public final class ImpScmCompiler {
 						|| subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_BFS_PARENT
 						|| subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_SSSP_DELTA) {
 					fMask |= (1 << s1);
-				} else if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL) {
+				} else if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL
+						|| subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_LINK_PRED_CN
+						|| subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_LINK_PRED_JACCARD) {
 					rMask |= (1 << s1);
+				} else if (subop == ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PPR_ACL) {
+					fMask |= (1 << s1);
+					rMask |= (1 << s2);
 				}
 				if (masked) {
 					fMask |= (1 << s3);
@@ -8654,16 +8746,11 @@ public final class ImpScmCompiler {
 					ImpulseIsaTables.OP_LANE_REDUCE_ATTR ->
 				2; // V
 			case ImpulseIsaTables.OP_GRAPH_KERNEL -> switch (subop) {
-				case ImpulseIsaTables.SUBOP_GRAPH_KERNEL_TRI_COUNT_TOTAL -> 0;
+				case ImpulseIsaTables.SUBOP_GRAPH_KERNEL_TRI_COUNT_TOTAL,
+						ImpulseIsaTables.SUBOP_GRAPH_KERNEL_MSF_BORUVKA ->
+					0;
 				case ImpulseIsaTables.SUBOP_GRAPH_KERNEL_KCORE_FRONTIER -> 1;
-				case ImpulseIsaTables.SUBOP_GRAPH_KERNEL_CC_AFFOREST, ImpulseIsaTables.SUBOP_GRAPH_KERNEL_KCORE_NUMS,
-						ImpulseIsaTables.SUBOP_GRAPH_KERNEL_TRI_COUNT_VEC,
-						ImpulseIsaTables.SUBOP_GRAPH_KERNEL_BFS_LEVELS,
-						ImpulseIsaTables.SUBOP_GRAPH_KERNEL_BFS_PARENT,
-						ImpulseIsaTables.SUBOP_GRAPH_KERNEL_SSSP_DELTA,
-						ImpulseIsaTables.SUBOP_GRAPH_KERNEL_PAGERANK_PULL ->
-					2;
-				default -> -1;
+				default -> (subop >= 0 && subop <= 15) ? 2 : -1;
 			};
 			case ImpulseIsaTables.OP_VEC_3VL_OP -> (subop == ImpulseIsaTables.SUBOP_VEC_3VL_OP_ASSERT_FINITE) ? -1 : 2;
 			case ImpulseIsaTables.OP_DEGREE -> switch (subop) {
