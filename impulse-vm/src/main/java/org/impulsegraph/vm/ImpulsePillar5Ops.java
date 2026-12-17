@@ -361,7 +361,7 @@ public final class ImpulsePillar5Ops {
 				out[i] = 0.0;
 			else
 				out[i] = (v.elemTag == ImpulseVector.TAG_F64)
-						? v.f64Data[i]
+						? v.readF64(i)
 						: (v.elemTag == ImpulseVector.TAG_U64
 								? ImpulseMath.u64ToF64(v.i64Data[i])
 								: (double) v.i64Data[i]);
@@ -1054,7 +1054,7 @@ public final class ImpulsePillar5Ops {
 			if (!attr.isValidAt(u))
 				continue;
 			double v = (attr.elemTag == ImpulseVector.TAG_F64)
-					? attr.f64Data[u]
+					? attr.readF64(u)
 					: (attr.elemTag == ImpulseVector.TAG_U64
 							? ImpulseMath.u64ToF64(attr.i64Data[u])
 							: (double) attr.i64Data[u]);
@@ -1593,7 +1593,7 @@ public final class ImpulsePillar5Ops {
 			if (!weightCol.isValidAt(e))
 				return 0;
 			w = (weightCol.elemTag == ImpulseVector.TAG_F64)
-					? weightCol.f64Data[e]
+					? weightCol.readF64(e)
 					: (weightCol.elemTag == ImpulseVector.TAG_U64
 							? ImpulseMath.u64ToF64(weightCol.i64Data[e])
 							: (double) weightCol.i64Data[e]);
@@ -1902,7 +1902,7 @@ public final class ImpulsePillar5Ops {
 				if (!v.isValidAt(i))
 					continue;
 				double x = (v.elemTag == ImpulseVector.TAG_F64)
-						? v.f64Data[i]
+						? v.readF64(i)
 						: (v.elemTag == ImpulseVector.TAG_U64
 								? ImpulseMath.u64ToF64(v.i64Data[i])
 								: (double) v.i64Data[i]);
@@ -1922,7 +1922,7 @@ public final class ImpulsePillar5Ops {
 					if (!v.isValidAt(i))
 						continue;
 					double x = (v.elemTag == ImpulseVector.TAG_F64)
-							? v.f64Data[i]
+							? v.readF64(i)
 							: (v.elemTag == ImpulseVector.TAG_U64
 									? ImpulseMath.u64ToF64(v.i64Data[i])
 									: (double) v.i64Data[i]);

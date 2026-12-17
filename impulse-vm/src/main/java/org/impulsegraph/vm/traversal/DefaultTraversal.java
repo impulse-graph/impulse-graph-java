@@ -8,6 +8,7 @@ import org.impulsegraph.api.context.GraphContext;
 import org.impulsegraph.api.context.QueryLanguage;
 import org.impulsegraph.api.context.QueryParams;
 import org.impulsegraph.api.context.QueryResult;
+import org.impulsegraph.api.sidecar.DomainSidecar;
 import org.impulsegraph.api.spi.ImpulseCompilerRegistry;
 import org.impulsegraph.api.spi.ImpulseQueryCompiler;
 import org.impulsegraph.api.statement.RowReader;
@@ -854,6 +855,17 @@ public class DefaultTraversal<T> implements Traversal<T> {
 		if (val instanceof String[] arr) {
 			pb.bindStringVector(name, arr);
 			return "(vec str)";
+		}
+		if (val instanceof DomainSidecar sc) {
+			pb.bindSidecar(name, sc);
+			String dom = (sc.domainName() != null && !sc.domainName().isEmpty()) ? sc.domainName() : curDom;
+			return switch (sc.dtype()) {
+				case F32 -> "(vec f32 \"" + escapeScm(dom) + "\")";
+				case F64 -> "(vec f64 \"" + escapeScm(dom) + "\")";
+				case I64, I8, I16, I32 -> "(vec i64 \"" + escapeScm(dom) + "\")";
+				case U64, U8, U16, U32 -> "(vec u64 \"" + escapeScm(dom) + "\")";
+				case FRONTIER_BITSET, FRONTIER_U32, FRONTIER_U64 -> "(frontier \"" + escapeScm(dom) + "\")";
+			};
 		}
 		if (val instanceof ImpulseBitSet bs) {
 			pb.bindBitset(name, bs);

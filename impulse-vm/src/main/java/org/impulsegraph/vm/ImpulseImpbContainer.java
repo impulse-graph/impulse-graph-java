@@ -189,7 +189,7 @@ public final class ImpulseImpbContainer {
 						putLongLE(baos, v.i64Data[i]);
 				} else if (v.elemTag == ImpulseVector.TAG_F64) {
 					for (int i = 0; i < v.length; i++)
-						putLongLE(baos, Double.doubleToRawLongBits(v.f64Data[i]));
+						putLongLE(baos, Double.doubleToRawLongBits(v.readF64(i)));
 				} else if (v.elemTag == ImpulseVector.TAG_BOOL_3VL) {
 					for (int i = 0; i < nWords; i++)
 						putLongLE(baos, v.boolDataBits[i]);
