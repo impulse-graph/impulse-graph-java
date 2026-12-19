@@ -75,7 +75,7 @@ public final class ImpulsePillar3Ops {
 				return RESULT_STEPPED;
 			}
 			case OP_GRAPH_KERNEL -> {
-				execGraphKernel(ws, bind, subop, flags, dst, s1, s3, imm16Lo, imm16Hi);
+				execGraphKernel(ws, bind, subop, flags, dst, s1, s2, s3, imm16Lo, imm16Hi);
 				return RESULT_STEPPED;
 			}
 			default -> {
@@ -4573,7 +4573,7 @@ public final class ImpulsePillar3Ops {
 	}
 
 	private static void execGraphKernel(ImpulseWorkspace ws, ImpulseInterpreter.SnapshotBinding bind, int subop,
-			int flags, int dst, int s1, int s3, int relId, int imm16Hi) {
+			int flags, int dst, int s1, int s2, int s3, int relId, int imm16Hi) {
 		ImpulseSnapshotView.RelView rel = getRel(bind, ws, relId);
 		if (rel == null)
 			return;
@@ -4603,7 +4603,24 @@ public final class ImpulsePillar3Ops {
 		}
 
 		int words = Math.max(1, (n + 63) >>> 6);
-		if (subop == 0) { // .cc_afforest — direct-CSR Afforest (zero 2*E undirected copy/sort)
+		switch (subop) {
+			case 0 -> gkCcAfforest(ws, rel, maskFrontier, dst, n, words);
+			case 1, 2, 3, 4 -> gkKcoreAndTriangles(ws, rel, maskFrontier, subop, dst, dom, n, words, imm16Hi);
+			case 5, 6 -> gkBfs(ws, rel, maskFrontier, subop, dst, s1, dom, n, words, imm16Hi);
+			case 7 -> gkSsspDelta(ws, rel, maskFrontier, dst, s1, dom, n, words, imm16Hi);
+			case 8 -> gkPagerankPull(ws, rel, maskFrontier, dst, s1, n, words, imm16Hi);
+			case 9 -> gkScc(ws, rel, maskFrontier, dst, n, words);
+			case 10 -> gkTopoSort(ws, rel, maskFrontier, dst, n, words);
+			case 11 -> gkLpa(ws, rel, maskFrontier, dst, n, words, imm16Hi);
+			case 12 -> gkMsfBoruvka(ws, rel, maskFrontier, dst, n, imm16Hi);
+			case 13 -> gkPprAcl(ws, rel, maskFrontier, dst, s1, s2, dom, n, words, imm16Hi);
+			case 14, 15 -> gkLinkPred(ws, rel, maskFrontier, subop, dst, s1, n, words);
+			default -> ws.status = IMPULSE_VM_ERR_INVALID_OPCODE;
+		}
+	}
+
+	private static void gkCcAfforest(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
+			int dst, int n, int words) {
 			int[] parent = ws.arena.allocInt(Math.max(1, n));
 			for (int i = 0; i < n; i++)
 				parent[i] = i;
@@ -4744,9 +4761,10 @@ public final class ImpulsePillar3Ops {
 			ws.zf = !any;
 			ws.pc++;
 			return;
-		}
+	}
 
-		if (subop == 5 || subop == 6) {
+	private static void gkBfs(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
+			int subop, int dst, int s1, int dom, int n, int words, int imm16Hi) {
 			// Subops 5 & 6: .bfs_levels / .bfs_parent — Direction-Optimizing BFS (fixed O(V) scratch)
 			ImpulseFrontier fSrc = getF1Bit(ws, s1);
 			if (fSrc == null)
@@ -4896,9 +4914,10 @@ public final class ImpulsePillar3Ops {
 			ws.zf = !anyReached;
 			ws.pc++;
 			return;
-		}
+	}
 
-		if (subop == 7) {
+	private static void gkSsspDelta(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
+			int dst, int s1, int dom, int n, int words, int imm16Hi) {
 			// Subop 7: .sssp_delta — Fixed-memory O(V) indexed min-heap SSSP
 			ImpulseFrontier fSrc = getF1Bit(ws, s1);
 			if (fSrc == null)
@@ -5029,9 +5048,10 @@ public final class ImpulsePillar3Ops {
 			ws.zf = !anyReached;
 			ws.pc++;
 			return;
-		}
+	}
 
-		if (subop == 8) {
+	private static void gkPagerankPull(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel,
+			ImpulseFrontier maskFrontier, int dst, int s1, int n, int words, int imm16Hi) {
 			// Subop 8: .pagerank_pull — Fused Pull PageRank (constant ping-pong O(V) scratch)
 			if (!ws.isRValid(s1) || ws.readRType(s1) != SCALAR_F64) {
 				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
@@ -5147,9 +5167,10 @@ public final class ImpulsePillar3Ops {
 			ws.zf = (activeN == 0);
 			ws.pc++;
 			return;
-		}
+	}
 
-		if (subop == 9) {
+	private static void gkScc(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
+			int dst, int n, int words) {
 			// Subop 9: .scc_fb_color — Iterative Kosaraju SCC directly over CSR+CSC
 			if (!rel.hasCsc || !rel.hasCscSegments()) {
 				ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
@@ -5228,9 +5249,10 @@ public final class ImpulsePillar3Ops {
 			ws.zf = !any;
 			ws.pc++;
 			return;
-		}
+	}
 
-		if (subop == 10) {
+	private static void gkTopoSort(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
+			int dst, int n, int words) {
 			// Subop 10: .topo_sort — Kahn topological sort with min-ID min-heap
 			int[] inDeg = ws.arena.allocIntZeroed(Math.max(1, n));
 			int[] heap = ws.arena.allocInt(Math.max(1, n));
@@ -5309,9 +5331,10 @@ public final class ImpulsePillar3Ops {
 			ws.zf = (activeN == 0);
 			ws.pc++;
 			return;
-		}
+	}
 
-		if (subop == 11) {
+	private static void gkLpa(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
+			int dst, int n, int words, int imm16Hi) {
 			// Subop 11: .lpa — Synchronous deterministic Label Propagation (min-label tie-break)
 			final int iters = (imm16Hi == 0) ? 10 : imm16Hi;
 			int[] lbl = ws.arena.allocInt(Math.max(1, n));
@@ -5388,9 +5411,10 @@ public final class ImpulsePillar3Ops {
 			ws.zf = (activeN == 0);
 			ws.pc++;
 			return;
-		}
+	}
 
-		if (subop == 12) {
+	private static void gkMsfBoruvka(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel,
+			ImpulseFrontier maskFrontier, int dst, int n, int imm16Hi) {
 			// Subop 12: .msf_boruvka — Boruvka Minimum Spanning Forest total weight in R[dst]
 			ImpulseVector weightCol = null;
 			ImpulseSnapshotView.OffHeapAttrColumn offWeightCol = null;
@@ -5488,8 +5512,188 @@ public final class ImpulsePillar3Ops {
 			ws.nf = false;
 			ws.pc++;
 			return;
-		}
+	}
 
+	private static void gkPprAcl(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
+			int dst, int s1, int s2, int dom, int n, int words, int imm16Hi) {
+			// Subop 13: .ppr_acl — Andersen-Chung-Lang Local Push PPR (fixed O(V) scratch)
+			ImpulseFrontier fSrc = getF1Bit(ws, s1);
+			if (fSrc == null)
+				return;
+			if (fSrc.domainId != dom) {
+				ws.status = IMPULSE_VM_ERR_DOMAIN_MISMATCH;
+				return;
+			}
+			if (!ws.isRValid(s2) || ws.readRType(s2) != SCALAR_F64) {
+				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+				return;
+			}
+			final double alpha = Double.longBitsToDouble(ws.rRegs[s2]);
+			if (Double.isNaN(alpha) || alpha <= 0.0 || alpha >= 1.0) {
+				ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+				return;
+			}
+			final int expK = (imm16Hi == 0) ? 4 : Math.min(12, imm16Hi);
+			double eps = 1.0;
+			for (int k = 0; k < expK; k++)
+				eps *= 0.1;
+
+			double[] out = ws.arena.allocDoubleZeroed(Math.max(1, n));
+			double[] rArr = ws.arena.allocDoubleZeroed(Math.max(1, n));
+			int[] outDeg = ws.arena.allocIntZeroed(Math.max(1, n));
+			int[] q = ws.arena.allocInt(Math.max(1, n));
+			long[] inQ = ws.arena.allocLongZeroed(words);
+			for (int u = 0; u < n; u++) {
+				if (maskFrontier != null && !maskFrontier.contains(u))
+					continue;
+				int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
+				if (maskFrontier == null) {
+					outDeg[u] = re - rs;
+				} else {
+					int deg = 0;
+					for (int e = rs; e < re; e++) {
+						int v = rel.csrColTarget(e);
+						if (v >= 0 && v < n && maskFrontier.contains(v))
+							deg++;
+					}
+					outDeg[u] = deg;
+				}
+			}
+			int seedCnt = 0;
+			for (int u = 0; u < n; u++) {
+				if (fSrc.contains(u) && (maskFrontier == null || maskFrontier.contains(u)))
+					seedCnt++;
+			}
+			int qHead = 0, qTail = 0, qCnt = 0;
+			if (seedCnt > 0) {
+				double initR = 1.0 / (double) seedCnt;
+				for (int u = 0; u < n; u++) {
+					if (fSrc.contains(u) && (maskFrontier == null || maskFrontier.contains(u))) {
+						rArr[u] = initR;
+						double thresh = eps * (double) Math.max(1, outDeg[u]);
+						if (rArr[u] >= thresh && ((inQ[u >>> 6] & (1L << (u & 63))) == 0L)) {
+							inQ[u >>> 6] |= (1L << (u & 63));
+							q[qTail] = u;
+							qTail = (qTail + 1 == n) ? 0 : (qTail + 1);
+							qCnt++;
+						}
+					}
+				}
+			}
+			final long maxPushes = Math.max(100000L, 64L * (long) n);
+			long pushes = 0L;
+			while (qCnt > 0 && pushes < maxPushes) {
+				int u = q[qHead];
+				qHead = (qHead + 1 == n) ? 0 : (qHead + 1);
+				qCnt--;
+				inQ[u >>> 6] &= ~(1L << (u & 63));
+				int deg = outDeg[u];
+				double thresh = eps * (double) Math.max(1, deg);
+				if (rArr[u] >= thresh) {
+					pushes++;
+					double ru = rArr[u];
+					rArr[u] = 0.0;
+					out[u] += alpha * ru;
+					if (deg > 0) {
+						double share = (1.0 - alpha) * ru / (double) deg;
+						int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
+						for (int e = rs; e < re; e++) {
+							int v = rel.csrColTarget(e);
+							if (v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))) {
+								rArr[v] += share;
+								double vt = eps * (double) Math.max(1, outDeg[v]);
+								if (rArr[v] >= vt && ((inQ[v >>> 6] & (1L << (v & 63))) == 0L)) {
+									inQ[v >>> 6] |= (1L << (v & 63));
+									q[qTail] = v;
+									qTail = (qTail + 1 == n) ? 0 : (qTail + 1);
+									qCnt++;
+								}
+							}
+						}
+					}
+				}
+			}
+			long[] valid = ws.arena.allocLongZeroed(words);
+			for (int i = 0; i < n; i++)
+				valid[i >>> 6] |= (1L << (i & 63));
+			ws.vVectors[dst] = ws.arena.allocF64(out, n, valid);
+			ws.zf = (seedCnt == 0);
+			ws.pc++;
+			return;
+	}
+
+	private static void gkLinkPred(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
+			int subop, int dst, int s1, int n, int words) {
+			// Subops 14 & 15: .link_pred_cn (V_U64) / .link_pred_jaccard (V_F64)
+			int rty = ws.readRType(s1);
+			if (!ws.isRValid(s1) || (rty != SCALAR_I64 && rty != SCALAR_U64)) {
+				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+				return;
+			}
+			long rawS = ws.rRegs[s1];
+			if (rawS < 0L || rawS >= (long) n) {
+				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+				return;
+			}
+			int sNode = (int) rawS;
+			long[] nsBits = ws.arena.allocLongZeroed(words);
+			int[] seen = ws.arena.allocIntZeroed(Math.max(1, n));
+			int degS = 0;
+			if (maskFrontier == null || maskFrontier.contains(sNode)) {
+				int rs = rel.csrRowOffset(sNode), re = rel.csrRowOffset(sNode + 1);
+				for (int e = rs; e < re; e++) {
+					int w = rel.csrColTarget(e);
+					if (w >= 0 && w < n && w != sNode && (maskFrontier == null || maskFrontier.contains(w))
+							&& ((nsBits[w >>> 6] & (1L << (w & 63))) == 0L)) {
+						nsBits[w >>> 6] |= (1L << (w & 63));
+						degS++;
+					}
+				}
+			}
+			long[] outU64 = (subop == 14) ? ws.arena.allocLongZeroed(Math.max(1, n)) : null;
+			double[] outF64 = (subop == 15) ? ws.arena.allocDoubleZeroed(Math.max(1, n)) : null;
+			long[] valid = ws.arena.allocLongZeroed(words);
+			int epoch = 0;
+			boolean anyNz = false;
+			for (int u = 0; u < n; u++) {
+				if (maskFrontier != null && !maskFrontier.contains(u))
+					continue;
+				if (++epoch == 0) {
+					Arrays.fill(seen, 0, n, 0);
+					epoch = 1;
+				}
+				int cn = 0;
+				int degU = 0;
+				int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
+				for (int e = rs; e < re; e++) {
+					int w = rel.csrColTarget(e);
+					if (w >= 0 && w < n && w != u && (maskFrontier == null || maskFrontier.contains(w))
+							&& seen[w] != epoch) {
+						seen[w] = epoch;
+						degU++;
+						if ((nsBits[w >>> 6] & (1L << (w & 63))) != 0L)
+							cn++;
+					}
+				}
+				if (cn > 0)
+					anyNz = true;
+				if (subop == 14) {
+					outU64[u] = cn;
+				} else {
+					int denom = degS + degU - cn;
+					outF64[u] = (denom == 0) ? 0.0 : ((double) cn / (double) denom);
+				}
+				valid[u >>> 6] |= (1L << (u & 63));
+			}
+			ws.vVectors[dst] = (subop == 14) ? ws.arena.allocU64(outU64, n, valid)
+					: ws.arena.allocF64(outF64, n, valid);
+			ws.zf = !anyNz;
+			ws.pc++;
+			return;
+	}
+
+	private static void gkKcoreAndTriangles(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel,
+			ImpulseFrontier maskFrontier, int subop, int dst, int dom, int n, int words, int imm16Hi) {
 		// Fast path: when relation declares SECTION_FEAT_SIMPLE_UNDIRECTED and unmasked,
 		// run zero-copy directly on off-heap CSR with O(V) scratch (zero 2*E copy!).
 		final boolean directCsr = rel.isSimpleUndirectedCsr() && maskFrontier == null;
