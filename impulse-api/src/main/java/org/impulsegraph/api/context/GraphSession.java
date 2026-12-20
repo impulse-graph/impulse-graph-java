@@ -57,6 +57,14 @@ public interface GraphSession extends AutoCloseable {
 		return execute(QueryLanguage.IMPK, script, params, workspace);
 	}
 
+	/**
+	 * Returns a typed fluent facade over all 16 {@code OP_GRAPH_KERNEL} subops
+	 * pinned to this session's epoch.
+	 */
+	default GraphKernels kernels() {
+		return new GraphKernels(this::impK);
+	}
+
 	default QueryResult impLog(String program) {
 		return impLog(program, QueryParams.empty());
 	}
