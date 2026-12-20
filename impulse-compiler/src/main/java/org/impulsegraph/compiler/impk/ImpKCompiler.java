@@ -490,12 +490,16 @@ public final class ImpKCompiler {
 
 	private static boolean isBuiltinFn(String fn) {
 		return switch (fn.toLowerCase()) {
-			case "pagerank", "pagerank_step", "afforest", "connected_components", "degree", "degree_norm", "topk",
-					"top_k", "ann_search", "vector_ann_search", "vector_ann", "rerank_dot", "vector_rerank_dot",
-					"rerank", "vector_rerank", "lane_seeds", "lane_init_seeds", "lane_groups", "lane_init_groups",
-					"lane_edge_mask", "lane_set_edge_mask", "lane_spmm", "lane_walk_csr", "lane_spmm_csc",
-					"lane_walk_csc", "lane_prune", "lane_prune_mask", "lane_quorum", "lane_filter_quorum",
-					"lane_reduce_and", "lane_reduce_attr", "lane_set_cover" ->
+			case "pagerank", "pagerank_step", "pagerank_pull", "afforest", "connected_components", "cc", "kcore",
+					"k_core", "kcore_frontier", "k_core_frontier", "triangles", "triangle_count", "triangles_vec",
+					"triangle_count_vec", "bfs_levels", "bfs", "bfs_parent", "sssp_delta", "sssp", "scc",
+					"scc_fb_color", "topo_sort", "topological_sort", "lpa", "label_propagation", "msf_boruvka", "msf",
+					"mst", "ppr_acl", "ppr", "link_pred_cn", "common_neighbors", "link_pred_jaccard", "jaccard",
+					"degree", "degree_norm", "topk", "top_k", "ann_search", "vector_ann_search", "vector_ann",
+					"rerank_dot", "vector_rerank_dot", "rerank", "vector_rerank", "lane_seeds", "lane_init_seeds",
+					"lane_groups", "lane_init_groups", "lane_edge_mask", "lane_set_edge_mask", "lane_spmm",
+					"lane_walk_csr", "lane_spmm_csc", "lane_walk_csc", "lane_prune", "lane_prune_mask", "lane_quorum",
+					"lane_filter_quorum", "lane_reduce_and", "lane_reduce_attr", "lane_set_cover" ->
 				true;
 			default -> false;
 		};
@@ -698,10 +702,168 @@ public final class ImpKCompiler {
 				expect(tokens, pos, TokenType.RPAREN);
 				out.add(ImpKStatement.basic(target, ImpKOpType.PAGERANK_STEP, mat, vec, "", damp, 10));
 			}
-			case "afforest", "connected_components" -> {
+			case "afforest", "connected_components", "cc" -> {
 				String mat = requireIdentOrString(tokens, pos, fn + " relation");
 				expect(tokens, pos, TokenType.RPAREN);
 				out.add(ImpKStatement.basic(target, ImpKOpType.CONNECTED_COMPONENTS, mat, "", "", 0.0, 10));
+			}
+			case "kcore", "k_core" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				expect(tokens, pos, TokenType.RPAREN);
+				out.add(ImpKStatement.basic(target, ImpKOpType.KCORE, mat, "", "", 0.0, 0));
+			}
+			case "kcore_frontier", "k_core_frontier" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				int k = 0;
+				if (match(tokens, pos, TokenType.COMMA)) {
+					k = consumeExactInt(tokens, pos, fn + " k");
+				}
+				expect(tokens, pos, TokenType.RPAREN);
+				out.add(new ImpKStatement(target, ImpKOpType.KCORE_FRONTIER, mat, "", "", 0.0, 0, k, 0, false,
+						List.of(), List.of()));
+			}
+			case "triangles", "triangle_count" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				expect(tokens, pos, TokenType.RPAREN);
+				out.add(ImpKStatement.basic(target, ImpKOpType.TRIANGLES, mat, "", "", 0.0, 0));
+			}
+			case "triangles_vec", "triangle_count_vec" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				expect(tokens, pos, TokenType.RPAREN);
+				out.add(ImpKStatement.basic(target, ImpKOpType.TRIANGLES_VEC, mat, "", "", 0.0, 0));
+			}
+			case "bfs_levels", "bfs", "bfs_parent" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				expect(tokens, pos, TokenType.COMMA);
+				String seedVar = "";
+				List<Long> seedIds = List.of();
+				if (peekType(tokens, pos) == TokenType.LBRACKET) {
+					seedIds = consumeLongBracketList(tokens, pos);
+				} else if (peekType(tokens, pos) == TokenType.NUMBER) {
+					seedIds = List.of(consumeExactLong(tokens, pos, fn + " seed"));
+				} else {
+					seedVar = requireIdentParamOrString(tokens, pos, fn + " seed");
+				}
+				int maxDepth = 0;
+				if (match(tokens, pos, TokenType.COMMA)) {
+					maxDepth = consumeExactInt(tokens, pos, fn + " maxDepth");
+				}
+				expect(tokens, pos, TokenType.RPAREN);
+				ImpKOpType op = fnLower.equals("bfs_parent") ? ImpKOpType.BFS_PARENT : ImpKOpType.BFS_LEVELS;
+				out.add(new ImpKStatement(target, op, mat, seedVar, "", 0.0, 0, maxDepth, 0, false, seedIds,
+						List.of()));
+			}
+			case "sssp_delta", "sssp" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				expect(tokens, pos, TokenType.COMMA);
+				String seedVar = "";
+				List<Long> seedIds = List.of();
+				if (peekType(tokens, pos) == TokenType.LBRACKET) {
+					seedIds = consumeLongBracketList(tokens, pos);
+				} else if (peekType(tokens, pos) == TokenType.NUMBER) {
+					seedIds = List.of(consumeExactLong(tokens, pos, fn + " seed"));
+				} else {
+					seedVar = requireIdentParamOrString(tokens, pos, fn + " seed");
+				}
+				String weightAttr = "";
+				if (match(tokens, pos, TokenType.COMMA)) {
+					weightAttr = requireIdentOrString(tokens, pos, fn + " weightAttr");
+				}
+				expect(tokens, pos, TokenType.RPAREN);
+				out.add(new ImpKStatement(target, ImpKOpType.SSSP_DELTA, mat, seedVar, weightAttr, 0.0, 0, 0, 0, false,
+						seedIds, List.of()));
+			}
+			case "pagerank_pull" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				expect(tokens, pos, TokenType.COMMA);
+				String dampVar = "";
+				double damp = 0.85;
+				if (peekType(tokens, pos) == TokenType.NUMBER) {
+					damp = consumeNumber(tokens, pos, 0.85);
+				} else {
+					dampVar = requireIdentParamOrString(tokens, pos, fn + " damping");
+				}
+				int iters = 20;
+				if (match(tokens, pos, TokenType.COMMA)) {
+					iters = consumeExactInt(tokens, pos, fn + " iters");
+				}
+				expect(tokens, pos, TokenType.RPAREN);
+				out.add(new ImpKStatement(target, ImpKOpType.PAGERANK_PULL, mat, dampVar, "", damp, 0, iters, 0, false,
+						List.of(), List.of()));
+			}
+			case "scc", "scc_fb_color" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				expect(tokens, pos, TokenType.RPAREN);
+				out.add(ImpKStatement.basic(target, ImpKOpType.SCC, mat, "", "", 0.0, 0));
+			}
+			case "topo_sort", "topological_sort" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				expect(tokens, pos, TokenType.RPAREN);
+				out.add(ImpKStatement.basic(target, ImpKOpType.TOPO_SORT, mat, "", "", 0.0, 0));
+			}
+			case "lpa", "label_propagation" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				int iters = 10;
+				if (match(tokens, pos, TokenType.COMMA)) {
+					iters = consumeExactInt(tokens, pos, fn + " iters");
+				}
+				expect(tokens, pos, TokenType.RPAREN);
+				out.add(new ImpKStatement(target, ImpKOpType.LPA, mat, "", "", 0.0, 0, iters, 0, false, List.of(),
+						List.of()));
+			}
+			case "msf_boruvka", "msf", "mst" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				String weightAttr = "";
+				if (match(tokens, pos, TokenType.COMMA)) {
+					weightAttr = requireIdentOrString(tokens, pos, fn + " weightAttr");
+				}
+				expect(tokens, pos, TokenType.RPAREN);
+				out.add(new ImpKStatement(target, ImpKOpType.MSF_BORUVKA, mat, "", weightAttr, 0.0, 0, 0, 0, false,
+						List.of(), List.of()));
+			}
+			case "ppr_acl", "ppr" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				expect(tokens, pos, TokenType.COMMA);
+				String seedVar = "";
+				List<Long> seedIds = List.of();
+				if (peekType(tokens, pos) == TokenType.LBRACKET) {
+					seedIds = consumeLongBracketList(tokens, pos);
+				} else if (peekType(tokens, pos) == TokenType.NUMBER) {
+					seedIds = List.of(consumeExactLong(tokens, pos, fn + " seed"));
+				} else {
+					seedVar = requireIdentParamOrString(tokens, pos, fn + " seed");
+				}
+				expect(tokens, pos, TokenType.COMMA);
+				String alphaVar = "";
+				double alpha = 0.15;
+				if (peekType(tokens, pos) == TokenType.NUMBER) {
+					alpha = consumeNumber(tokens, pos, 0.15);
+				} else {
+					alphaVar = requireIdentParamOrString(tokens, pos, fn + " alpha");
+				}
+				int epsExp = 4;
+				if (match(tokens, pos, TokenType.COMMA)) {
+					epsExp = consumeExactInt(tokens, pos, fn + " epsExp");
+				}
+				expect(tokens, pos, TokenType.RPAREN);
+				out.add(new ImpKStatement(target, ImpKOpType.PPR_ACL, mat, seedVar, alphaVar, alpha, 0, epsExp, 0,
+						false, seedIds, List.of()));
+			}
+			case "link_pred_cn", "common_neighbors", "link_pred_jaccard", "jaccard" -> {
+				String mat = requireIdentOrString(tokens, pos, fn + " relation");
+				expect(tokens, pos, TokenType.COMMA);
+				String srcVar = "";
+				List<Long> srcId = List.of();
+				if (peekType(tokens, pos) == TokenType.NUMBER) {
+					srcId = List.of(consumeExactLong(tokens, pos, fn + " srcNode"));
+				} else {
+					srcVar = requireIdentParamOrString(tokens, pos, fn + " srcNode");
+				}
+				expect(tokens, pos, TokenType.RPAREN);
+				ImpKOpType op = (fnLower.equals("link_pred_jaccard") || fnLower.equals("jaccard"))
+						? ImpKOpType.LINK_PRED_JACCARD
+						: ImpKOpType.LINK_PRED_CN;
+				out.add(new ImpKStatement(target, op, mat, srcVar, "", 0.0, 0, 0, 0, false, srcId, List.of()));
 			}
 			case "degree", "degree_norm" -> {
 				String mat = requireIdentOrString(tokens, pos, fn + " relation");
@@ -1093,6 +1255,125 @@ public final class ImpKCompiler {
 					kind = ValKind.VEC;
 					outDom = srcDom;
 				}
+				case KCORE -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					String srcDom = resolveRelSrcDom(rel, snapshot);
+					loweredRhs = "(graph-kernel :kcore " + q(rel) + ")";
+					kind = ValKind.VEC;
+					outDom = srcDom;
+				}
+				case KCORE_FRONTIER -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					String srcDom = resolveRelSrcDom(rel, snapshot);
+					if (s.intParam1() < 0 || s.intParam1() > 65535) {
+						throw new IllegalArgumentException(
+								"kcore_frontier k must be in [0, 65535], got: " + s.intParam1());
+					}
+					loweredRhs = "(graph-kernel :kcore-frontier " + q(rel) + " " + s.intParam1() + ")";
+					kind = ValKind.FRONTIER;
+					outDom = srcDom;
+				}
+				case TRIANGLES -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					loweredRhs = "(graph-kernel :triangles " + q(rel) + ")";
+					kind = ValKind.SCALAR;
+				}
+				case TRIANGLES_VEC -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					String srcDom = resolveRelSrcDom(rel, snapshot);
+					loweredRhs = "(graph-kernel :triangles-vec " + q(rel) + ")";
+					kind = ValKind.VEC;
+					outDom = srcDom;
+				}
+				case BFS_LEVELS, BFS_PARENT -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					String srcDom = resolveRelSrcDom(rel, snapshot);
+					String seedExpr = resolveKernelSeedExpr(s.vectorVar1(), s.intList(), srcDom, varKinds, paramDecls);
+					if (s.intParam1() < 0 || s.intParam1() > 65535) {
+						throw new IllegalArgumentException(
+								"bfs max_depth must be in [0, 65535], got: " + s.intParam1());
+					}
+					String gkKind = (s.opType() == ImpKOpType.BFS_PARENT) ? ":bfs-parent" : ":bfs-levels";
+					loweredRhs = "(graph-kernel " + gkKind + " " + q(rel) + " " + seedExpr
+							+ (s.intParam1() > 0 ? (" " + s.intParam1()) : "") + ")";
+					kind = ValKind.VEC;
+					outDom = srcDom;
+				}
+				case SSSP_DELTA -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					String srcDom = resolveRelSrcDom(rel, snapshot);
+					String seedExpr = resolveKernelSeedExpr(s.vectorVar1(), s.intList(), srcDom, varKinds, paramDecls);
+					loweredRhs = "(graph-kernel :sssp-delta " + q(rel) + " " + seedExpr
+							+ (!s.vectorVar2().isEmpty() ? (" " + q(s.vectorVar2())) : "") + ")";
+					kind = ValKind.VEC;
+					outDom = srcDom;
+				}
+				case PAGERANK_PULL -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					String srcDom = resolveRelSrcDom(rel, snapshot);
+					String dampExpr = resolveKernelScalarF64Expr(s.vectorVar1(), s.scalarParam(), paramDecls);
+					if (s.intParam1() < 0 || s.intParam1() > 65535) {
+						throw new IllegalArgumentException(
+								"pagerank_pull iters must be in [0, 65535], got: " + s.intParam1());
+					}
+					loweredRhs = "(graph-kernel :pagerank-pull " + q(rel) + " " + dampExpr + " " + s.intParam1() + ")";
+					kind = ValKind.VEC;
+					outDom = srcDom;
+				}
+				case SCC -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					String srcDom = resolveRelSrcDom(rel, snapshot);
+					loweredRhs = "(graph-kernel :scc " + q(rel) + ")";
+					kind = ValKind.VEC;
+					outDom = srcDom;
+				}
+				case TOPO_SORT -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					String srcDom = resolveRelSrcDom(rel, snapshot);
+					loweredRhs = "(graph-kernel :topo-sort " + q(rel) + ")";
+					kind = ValKind.VEC;
+					outDom = srcDom;
+				}
+				case LPA -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					String srcDom = resolveRelSrcDom(rel, snapshot);
+					if (s.intParam1() < 0 || s.intParam1() > 65535) {
+						throw new IllegalArgumentException("lpa iters must be in [0, 65535], got: " + s.intParam1());
+					}
+					loweredRhs = "(graph-kernel :lpa " + q(rel) + " " + s.intParam1() + ")";
+					kind = ValKind.VEC;
+					outDom = srcDom;
+				}
+				case MSF_BORUVKA -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					loweredRhs = "(graph-kernel :msf-boruvka " + q(rel)
+							+ (!s.vectorVar2().isEmpty() ? (" " + q(s.vectorVar2())) : "") + ")";
+					kind = ValKind.SCALAR;
+				}
+				case PPR_ACL -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					String srcDom = resolveRelSrcDom(rel, snapshot);
+					String seedExpr = resolveKernelSeedExpr(s.vectorVar1(), s.intList(), srcDom, varKinds, paramDecls);
+					String alphaExpr = resolveKernelScalarF64Expr(s.vectorVar2(), s.scalarParam(), paramDecls);
+					if (s.intParam1() < 0 || s.intParam1() > 12) {
+						throw new IllegalArgumentException("ppr_acl eps_exp must be in [0, 12], got: " + s.intParam1());
+					}
+					loweredRhs = "(graph-kernel :ppr-acl " + q(rel) + " " + seedExpr + " " + alphaExpr + " "
+							+ s.intParam1() + ")";
+					kind = ValKind.VEC;
+					outDom = srcDom;
+				}
+				case LINK_PRED_CN, LINK_PRED_JACCARD -> {
+					String rel = resolveRequiredRelation(s.matrixVar(), snapshot);
+					String srcDom = resolveRelSrcDom(rel, snapshot);
+					String srcExpr = resolveKernelNodeIdExpr(s.vectorVar1(), s.intList(), paramDecls);
+					String gkKind = (s.opType() == ImpKOpType.LINK_PRED_JACCARD)
+							? ":link-pred-jaccard"
+							: ":link-pred-cn";
+					loweredRhs = "(graph-kernel " + gkKind + " " + q(rel) + " " + srcExpr + ")";
+					kind = ValKind.VEC;
+					outDom = srcDom;
+				}
 				case TOP_K -> {
 					if (s.topK() <= 0) {
 						throw new IllegalArgumentException("topk k must be > 0, got: " + s.topK());
@@ -1337,6 +1618,63 @@ public final class ImpKCompiler {
 			s += ".0";
 		}
 		return s;
+	}
+
+	private static String resolveKernelSeedExpr(String seedVar, List<Long> seedIds, String dom,
+			Map<String, ValKind> varKinds, Map<String, String> paramDecls) {
+		if (!seedIds.isEmpty()) {
+			StringBuilder sb = new StringBuilder("(seed ").append(q(dom));
+			for (long id : seedIds) {
+				sb.append(' ').append(id);
+			}
+			sb.append(')');
+			return sb.toString();
+		}
+		if (seedVar != null && seedVar.startsWith("$")) {
+			ExprLowerer.validateParamName(seedVar);
+			if (!paramDecls.containsKey(seedVar)) {
+				paramDecls.put(seedVar, "(frontier " + q(dom) + ")");
+			}
+			return seedVar;
+		}
+		String id = ExprLowerer.validateIdentifier(seedVar, "seed frontier");
+		if (varKinds.containsKey(id) && varKinds.get(id) != ValKind.FRONTIER) {
+			throw new IllegalArgumentException(
+					"TYPE_MISMATCH: graph kernel seed expects frontier, got " + varKinds.get(id));
+		}
+		return id;
+	}
+
+	private static String resolveKernelScalarF64Expr(String varOrParam, double litVal, Map<String, String> paramDecls) {
+		if (varOrParam == null || varOrParam.isEmpty()) {
+			if (!Double.isFinite(litVal)) {
+				throw new IllegalArgumentException("Graph kernel scalar parameter must be finite, got: " + litVal);
+			}
+			return formatDoubleLit(litVal);
+		}
+		if (varOrParam.startsWith("$")) {
+			ExprLowerer.validateParamName(varOrParam);
+			if (!paramDecls.containsKey(varOrParam)) {
+				paramDecls.put(varOrParam, "f64");
+			}
+			return varOrParam;
+		}
+		return ExprLowerer.validateIdentifier(varOrParam, "scalar variable");
+	}
+
+	private static String resolveKernelNodeIdExpr(String varOrParam, List<Long> srcIds,
+			Map<String, String> paramDecls) {
+		if (!srcIds.isEmpty()) {
+			return Long.toString(srcIds.get(0));
+		}
+		if (varOrParam != null && varOrParam.startsWith("$")) {
+			ExprLowerer.validateParamName(varOrParam);
+			if (!paramDecls.containsKey(varOrParam)) {
+				paramDecls.put(varOrParam, "u64");
+			}
+			return varOrParam;
+		}
+		return ExprLowerer.validateIdentifier(varOrParam, "node id variable");
 	}
 
 	private static String resolveVectorArg(String varName, String domHint, Map<String, ValKind> varKinds,

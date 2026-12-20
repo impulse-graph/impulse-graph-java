@@ -2367,8 +2367,12 @@ public final class ImpulsePillar4Ops {
 					while (pos > 0) {
 						int p = (pos - 1) >>> 1;
 						if (topKBetter(hVal[p], hIdx[p], hVal[pos], hIdx[pos], desc)) {
-							int ti = hIdx[p]; hIdx[p] = hIdx[pos]; hIdx[pos] = ti;
-							double tv = hVal[p]; hVal[p] = hVal[pos]; hVal[pos] = tv;
+							int ti = hIdx[p];
+							hIdx[p] = hIdx[pos];
+							hIdx[pos] = ti;
+							double tv = hVal[p];
+							hVal[p] = hVal[pos];
+							hVal[pos] = tv;
 							pos = p;
 						} else {
 							break;
@@ -2444,11 +2448,15 @@ public final class ImpulsePillar4Ops {
 
 	private static boolean topKBetter(double va, int a, double vb, int b, boolean desc) {
 		if (desc) {
-			if (va > vb) return true;
-			if (va < vb) return false;
+			if (va > vb)
+				return true;
+			if (va < vb)
+				return false;
 		} else {
-			if (va < vb) return true;
-			if (va > vb) return false;
+			if (va < vb)
+				return true;
+			if (va > vb)
+				return false;
 		}
 		return a < b;
 	}
@@ -2456,15 +2464,20 @@ public final class ImpulsePillar4Ops {
 	private static void topKSiftDownWorst(int[] hIdx, double[] hVal, int sz, int pos, boolean desc) {
 		while (true) {
 			int l = (pos << 1) + 1;
-			if (l >= sz) break;
+			if (l >= sz)
+				break;
 			int r = l + 1;
 			int worst = l;
 			if (r < sz && topKBetter(hVal[l], hIdx[l], hVal[r], hIdx[r], desc)) {
 				worst = r;
 			}
 			if (topKBetter(hVal[pos], hIdx[pos], hVal[worst], hIdx[worst], desc)) {
-				int ti = hIdx[pos]; hIdx[pos] = hIdx[worst]; hIdx[worst] = ti;
-				double tv = hVal[pos]; hVal[pos] = hVal[worst]; hVal[worst] = tv;
+				int ti = hIdx[pos];
+				hIdx[pos] = hIdx[worst];
+				hIdx[worst] = ti;
+				double tv = hVal[pos];
+				hVal[pos] = hVal[worst];
+				hVal[worst] = tv;
 				pos = worst;
 			} else {
 				break;

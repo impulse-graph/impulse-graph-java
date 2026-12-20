@@ -24,8 +24,8 @@ import java.util.Objects;
 public final class DomainSidecar implements AutoCloseable {
 
 	public enum Dtype {
-		F32(4), F64(8), I64(8), U64(8), FRONTIER_BITSET(8), FRONTIER_U32(4), FRONTIER_U64(8),
-		I8(1), I16(2), I32(4), U8(1), U16(2), U32(4);
+		F32(4), F64(8), I64(8), U64(8), FRONTIER_BITSET(8), FRONTIER_U32(4), FRONTIER_U64(8), I8(1), I16(2), I32(4), U8(
+				1), U16(2), U32(4);
 
 		private final int elemBytes;
 
@@ -117,9 +117,10 @@ public final class DomainSidecar implements AutoCloseable {
 	}
 
 	/**
-	 * Opens a byte-range sub-slice {@code [byteOffset, byteOffset + byteLen)} inside
-	 * a packed raw binary slab file (e.g. multi-corner {@code corners.bin}) without
-	 * per-vector file-descriptor sprawl. Pass {@code byteLen == 0} to map to EOF.
+	 * Opens a byte-range sub-slice {@code [byteOffset, byteOffset + byteLen)}
+	 * inside a packed raw binary slab file (e.g. multi-corner {@code corners.bin})
+	 * without per-vector file-descriptor sprawl. Pass {@code byteLen == 0} to map
+	 * to EOF.
 	 */
 	public static DomainSidecar openRawRange(Path path, long byteOffset, long byteLen, Dtype dtype, String scopeName,
 			long expectedCount, OpenOptions opts) throws IOException {
@@ -196,9 +197,8 @@ public final class DomainSidecar implements AutoCloseable {
 			requiredBytes = count * dtype.elemBytes();
 		}
 		if (data.byteSize() < requiredBytes) {
-			throw new IllegalArgumentException(
-					"OffHeapSlice too small for " + dtype + "[" + count + "]: need " + requiredBytes
-							+ " bytes, got " + data.byteSize());
+			throw new IllegalArgumentException("OffHeapSlice too small for " + dtype + "[" + count + "]: need "
+					+ requiredBytes + " bytes, got " + data.byteSize());
 		}
 		return new DomainSidecar(dtype, count, domainName, NanPolicy.AS_NULL, null, data, null);
 	}

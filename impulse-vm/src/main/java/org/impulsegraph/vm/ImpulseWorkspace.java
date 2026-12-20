@@ -335,9 +335,8 @@ public final class ImpulseWorkspace {
 	public ImpulseVector acquireSpmvF64Vec(int nOut, int vwords) {
 		for (int i = 0; i < spmvF64PoolCount; i++) {
 			ImpulseVector cand = spmvF64Pool[i];
-			if (cand != null && cand.elemTag == ImpulseVector.TAG_F64 && cand.length == nOut
-					&& cand.f64Data != null && cand.f64Data.length >= nOut
-					&& cand.validBits != null && cand.validBits.length >= vwords
+			if (cand != null && cand.elemTag == ImpulseVector.TAG_F64 && cand.length == nOut && cand.f64Data != null
+					&& cand.f64Data.length >= nOut && cand.validBits != null && cand.validBits.length >= vwords
 					&& !isVecReferenced(cand)) {
 				Arrays.fill(cand.f64Data, 0, nOut, 0.0);
 				Arrays.fill(cand.validBits, 0, vwords, 0L);

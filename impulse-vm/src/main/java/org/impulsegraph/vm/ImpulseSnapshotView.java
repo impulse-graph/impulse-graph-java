@@ -262,8 +262,8 @@ public final class ImpulseSnapshotView {
 		public static final long SECTION_FEAT_CSR_SORTED = 0x0000000000000800L;
 		public static final long SECTION_FEAT_NO_SELF_LOOPS = 0x0000000000001000L;
 		public static final long SECTION_FEAT_SYMMETRIC = 0x0000000000002000L;
-		public static final long SECTION_FEAT_SIMPLE_UNDIRECTED =
-				SECTION_FEAT_CSR_SORTED | SECTION_FEAT_NO_SELF_LOOPS | SECTION_FEAT_SYMMETRIC;
+		public static final long SECTION_FEAT_SIMPLE_UNDIRECTED = SECTION_FEAT_CSR_SORTED | SECTION_FEAT_NO_SELF_LOOPS
+				| SECTION_FEAT_SYMMETRIC;
 
 		public final boolean hasCsr;
 		public final boolean hasCsc;

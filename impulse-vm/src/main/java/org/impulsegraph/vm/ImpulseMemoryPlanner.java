@@ -611,7 +611,8 @@ public final class ImpulseMemoryPlanner {
 						ImpulseSnapshotView.RelView rel = lookupRel(view, immLo);
 						long c = (rel != null) ? lookupDomCard(view, rel.srcDom, maxDom, found) : maxDom;
 						boolean known = rel != null && found[0];
-						if (subop == 0 || subop == 1 || subop == 4 || (subop >= 5 && subop <= 11) || (subop >= 13 && subop <= 15)) {
+						if (subop == 0 || subop == 1 || subop == 4 || (subop >= 5 && subop <= 11)
+								|| (subop >= 13 && subop <= 15)) {
 							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, c, known, maxDom);
 							if (!vScratch[dst]) {
 								vScratch[dst] = true;
@@ -1117,7 +1118,8 @@ public final class ImpulseMemoryPlanner {
 							instNonRewoundTmp = safeMul(safeAdd(c, 64L), 32L);
 							break;
 						}
-						if (subop == 0 || subop == 1 || subop == 4 || (subop >= 5 && subop <= 11) || (subop >= 13 && subop <= 15)) {
+						if (subop == 0 || subop == 1 || subop == 4 || (subop >= 5 && subop <= 11)
+								|| (subop >= 13 && subop <= 15)) {
 							instPersist = vSlotBoundFor(c, 0, 0);
 						} else if (subop == 2) {
 							instPersist = fSlotBoundFor(c, false);
