@@ -10,12 +10,15 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Lifecycle-1 CompositeSnapshot builder (P2 Attribute Overlays + P3 Virtual CSR/CSC Relations).
+ * Lifecycle-1 CompositeSnapshot builder (P2 Attribute Overlays + P3 Virtual
+ * CSR/CSC Relations).
  *
- * <p>Produces a new immutable {@link GraphSnapshot} sharing the base snapshot's off-heap
- * segments with zero data copies, while adding/shadowing domain or edge attributes (including
- * narrow {@code I8..I32} / {@code U8..U32} storage types) and attaching validated virtual CSR/CSC
- * relations. Shadowing an indexed attribute automatically hides stale secondary indexes.
+ * <p>
+ * Produces a new immutable {@link GraphSnapshot} sharing the base snapshot's
+ * off-heap segments with zero data copies, while adding/shadowing domain or
+ * edge attributes (including narrow {@code I8..I32} / {@code U8..U32} storage
+ * types) and attaching validated virtual CSR/CSC relations. Shadowing an
+ * indexed attribute automatically hides stale secondary indexes.
  */
 public final class CompositeSnapshotBuilder {
 
@@ -61,8 +64,8 @@ public final class CompositeSnapshotBuilder {
 	}
 
 	/**
-	 * Adds a new domain attribute or shadows an existing one by name.
-	 * Validates {@code sidecar.count() == domain.nodeCount()}.
+	 * Adds a new domain attribute or shadows an existing one by name. Validates
+	 * {@code sidecar.count() == domain.nodeCount()}.
 	 */
 	public CompositeSnapshotBuilder attachDomainAttr(String domainName, String attrName, DomainSidecar sidecar) {
 		Objects.requireNonNull(domainName, "domainName");
@@ -73,26 +76,27 @@ public final class CompositeSnapshotBuilder {
 			throw new IllegalArgumentException("Unknown domain: " + domainName);
 		}
 		if (sidecar.count() != dom.nodeCount()) {
-			throw new IllegalArgumentException(
-					"Domain attribute count mismatch for '" + domainName + "." + attrName + "': expected "
-							+ dom.nodeCount() + ", got " + sidecar.count());
+			throw new IllegalArgumentException("Domain attribute count mismatch for '" + domainName + "." + attrName
+					+ "': expected " + dom.nodeCount() + ", got " + sidecar.count());
 		}
 
 		OffHeapSlice dataSlice = sidecar.dataSlice() != null ? sidecar.dataSlice() : OffHeapSlice.NULL;
 		OffHeapSlice validSlice = sidecar.validBitsSlice() != null ? sidecar.validBitsSlice() : OffHeapSlice.NULL;
 		boolean hasValid = !validSlice.isNull() && validSlice.byteSize() > 0L;
 		byte tc = dtypeToImpsTypeCode(sidecar.dtype(), hasValid);
-		BinarySnapshotLoader.LoadedAttribute newAttr = new BinarySnapshotLoader.LoadedAttribute(
-				attrName, tc, 1, 0L, hasValid ? validSlice.byteSize() : 0L,
-				0L, dataSlice.byteSize(), 0L, 0L);
+		BinarySnapshotLoader.LoadedAttribute newAttr = new BinarySnapshotLoader.LoadedAttribute(attrName, tc, 1, 0L,
+				hasValid ? validSlice.byteSize() : 0L, 0L, dataSlice.byteSize(), 0L, 0L);
 
 		List<BinarySnapshotLoader.LoadedAttribute> attrs = new ArrayList<>(dom.attributes());
 		List<OffHeapSlice> dataSegs = new ArrayList<>(dom.attributeSegments());
 		List<OffHeapSlice> validSegs = new ArrayList<>(dom.validitySegments());
 		List<OffHeapSlice> offSegs = new ArrayList<>(dom.offsetsSegments());
-		while (dataSegs.size() < attrs.size()) dataSegs.add(OffHeapSlice.NULL);
-		while (validSegs.size() < attrs.size()) validSegs.add(OffHeapSlice.NULL);
-		while (offSegs.size() < attrs.size()) offSegs.add(OffHeapSlice.NULL);
+		while (dataSegs.size() < attrs.size())
+			dataSegs.add(OffHeapSlice.NULL);
+		while (validSegs.size() < attrs.size())
+			validSegs.add(OffHeapSlice.NULL);
+		while (offSegs.size() < attrs.size())
+			offSegs.add(OffHeapSlice.NULL);
 
 		int idx = -1;
 		for (int i = 0; i < attrs.size(); i++) {
@@ -108,7 +112,8 @@ public final class CompositeSnapshotBuilder {
 			offSegs.set(idx, OffHeapSlice.NULL);
 			final int shadowedIdx = idx;
 			final int domId = dom.domainId();
-			indexes.removeIf(ix -> ix.domainId() == domId && ix.relationId() == 0xFFFF && ix.attributeIndex() == shadowedIdx);
+			indexes.removeIf(
+					ix -> ix.domainId() == domId && ix.relationId() == 0xFFFF && ix.attributeIndex() == shadowedIdx);
 		} else {
 			attrs.add(newAttr);
 			dataSegs.add(dataSlice);
@@ -116,9 +121,9 @@ public final class CompositeSnapshotBuilder {
 			offSegs.add(OffHeapSlice.NULL);
 		}
 
-		BinarySnapshotLoader.LoadedDomain updated = new BinarySnapshotLoader.LoadedDomain(
-				dom.domainId(), dom.name(), dom.keyType(), dom.denseIdWidth(),
-				dom.nodeCount(), dom.keyAttrIndex(), attrs, dataSegs, validSegs, offSegs);
+		BinarySnapshotLoader.LoadedDomain updated = new BinarySnapshotLoader.LoadedDomain(dom.domainId(), dom.name(),
+				dom.keyType(), dom.denseIdWidth(), dom.nodeCount(), dom.keyAttrIndex(), attrs, dataSegs, validSegs,
+				offSegs);
 		domains.put(domainName, updated);
 		return this;
 	}
@@ -136,26 +141,27 @@ public final class CompositeSnapshotBuilder {
 			throw new IllegalArgumentException("Unknown relation: " + relationName);
 		}
 		if (sidecar.count() != rel.getEdgeCount()) {
-			throw new IllegalArgumentException(
-					"Edge attribute count mismatch for '" + relationName + "." + attrName + "': expected "
-							+ rel.getEdgeCount() + ", got " + sidecar.count());
+			throw new IllegalArgumentException("Edge attribute count mismatch for '" + relationName + "." + attrName
+					+ "': expected " + rel.getEdgeCount() + ", got " + sidecar.count());
 		}
 
 		OffHeapSlice dataSlice = sidecar.dataSlice() != null ? sidecar.dataSlice() : OffHeapSlice.NULL;
 		OffHeapSlice validSlice = sidecar.validBitsSlice() != null ? sidecar.validBitsSlice() : OffHeapSlice.NULL;
 		boolean hasValid = !validSlice.isNull() && validSlice.byteSize() > 0L;
 		byte tc = dtypeToImpsTypeCode(sidecar.dtype(), hasValid);
-		BinarySnapshotLoader.LoadedAttribute newAttr = new BinarySnapshotLoader.LoadedAttribute(
-				attrName, tc, 1, 0L, hasValid ? validSlice.byteSize() : 0L,
-				0L, dataSlice.byteSize(), 0L, 0L);
+		BinarySnapshotLoader.LoadedAttribute newAttr = new BinarySnapshotLoader.LoadedAttribute(attrName, tc, 1, 0L,
+				hasValid ? validSlice.byteSize() : 0L, 0L, dataSlice.byteSize(), 0L, 0L);
 
 		List<BinarySnapshotLoader.LoadedAttribute> attrs = new ArrayList<>(rel.getLoadedAttributes());
 		List<OffHeapSlice> dataSegs = new ArrayList<>(rel.getAttributeSegments());
 		List<OffHeapSlice> validSegs = new ArrayList<>(rel.getValiditySegments());
 		List<OffHeapSlice> offSegs = new ArrayList<>(rel.getOffsetsSegments());
-		while (dataSegs.size() < attrs.size()) dataSegs.add(OffHeapSlice.NULL);
-		while (validSegs.size() < attrs.size()) validSegs.add(OffHeapSlice.NULL);
-		while (offSegs.size() < attrs.size()) offSegs.add(OffHeapSlice.NULL);
+		while (dataSegs.size() < attrs.size())
+			dataSegs.add(OffHeapSlice.NULL);
+		while (validSegs.size() < attrs.size())
+			validSegs.add(OffHeapSlice.NULL);
+		while (offSegs.size() < attrs.size())
+			offSegs.add(OffHeapSlice.NULL);
 
 		int idx = -1;
 		for (int i = 0; i < attrs.size(); i++) {
@@ -179,14 +185,12 @@ public final class CompositeSnapshotBuilder {
 			offSegs.add(OffHeapSlice.NULL);
 		}
 
-		RelationSnapshot cloned = new RelationSnapshot(
-				base.arenaInternal(), rel.getNodeCount(), (int) rel.getEdgeCount(),
-				rel.getRowOffsetsSegment(), rel.getColumnTargetsSegment(),
-				rel.getCscRowOffsetsSegment(), rel.getCscColumnTargetsSegment(),
-				dataSegs, validSegs,
+		RelationSnapshot cloned = new RelationSnapshot(base.arenaInternal(), rel.getNodeCount(),
+				(int) rel.getEdgeCount(), rel.getRowOffsetsSegment(), rel.getColumnTargetsSegment(),
+				rel.getCscRowOffsetsSegment(), rel.getCscColumnTargetsSegment(), dataSegs, validSegs,
 				rel.getSrcNodeIdWidth(), rel.getNodeIdWidth(), rel.getEdgeIndexWidth());
-		cloned.setCatalogMetadata(rel.getRelationId(), rel.getSrcDomainId(), rel.getTgtDomainId(),
-				rel.getEncodingId(), rel.getSectionFeatures(), rel.getComponentIds());
+		cloned.setCatalogMetadata(rel.getRelationId(), rel.getSrcDomainId(), rel.getTgtDomainId(), rel.getEncodingId(),
+				rel.getSectionFeatures(), rel.getComponentIds());
 		if (rel.getCscEdgeIdsSegment() != null && !rel.getCscEdgeIdsSegment().isNull()) {
 			cloned.setCscEdgeIdsSegment(rel.getCscEdgeIdsSegment());
 		}
@@ -218,18 +222,13 @@ public final class CompositeSnapshotBuilder {
 	}
 
 	/**
-	 * P3: Attaches a virtual CSR (+ optional CSC) relation over existing base domains.
-	 * Enforces mandatory upfront O(N_src + E) CSR monotonicity &amp; target-ID bounds validation
-	 * (and O(N_tgt + E) CSC validation when provided). If {@code cscOff == null}, {@code hasCsc} is false.
+	 * P3: Attaches a virtual CSR (+ optional CSC) relation over existing base
+	 * domains. Enforces mandatory upfront O(N_src + E) CSR monotonicity &amp;
+	 * target-ID bounds validation (and O(N_tgt + E) CSC validation when provided).
+	 * If {@code cscOff == null}, {@code hasCsc} is false.
 	 */
-	public CompositeSnapshotBuilder attachRelationCsr(
-			String relationName,
-			String srcDomainName,
-			String tgtDomainName,
-			DomainSidecar csrOff,
-			DomainSidecar csrCol,
-			DomainSidecar cscOff,
-			DomainSidecar cscCol,
+	public CompositeSnapshotBuilder attachRelationCsr(String relationName, String srcDomainName, String tgtDomainName,
+			DomainSidecar csrOff, DomainSidecar csrCol, DomainSidecar cscOff, DomainSidecar cscCol,
 			DomainSidecar cscEdgeIds) {
 		Objects.requireNonNull(relationName, "relationName");
 		Objects.requireNonNull(csrOff, "csrOff");
@@ -263,7 +262,8 @@ public final class CompositeSnapshotBuilder {
 			throw new IllegalArgumentException("Edge count exceeds Java VM limit: " + edgeCnt);
 		}
 		if (csrOff.count() != srcCard + 1L) {
-			throw new IllegalArgumentException("csrOff count must equal N_src + 1 (" + (srcCard + 1L) + "), got " + csrOff.count());
+			throw new IllegalArgumentException(
+					"csrOff count must equal N_src + 1 (" + (srcCard + 1L) + "), got " + csrOff.count());
 		}
 
 		// Mandatory upfront O(N_src + E) CSR validation
@@ -330,15 +330,13 @@ public final class CompositeSnapshotBuilder {
 			}
 		}
 
-		RelationSnapshot vrel = new RelationSnapshot(
-				base.arenaInternal(), srcCard, (int) edgeCnt,
-				ro, ct, cscRo, cscCs,
+		RelationSnapshot vrel = new RelationSnapshot(base.arenaInternal(), srcCard, (int) edgeCnt, ro, ct, cscRo, cscCs,
 				List.of(), List.of(), nidW, nidW, eidxW);
 		vrel.setCatalogMetadata(nextRelId++, srcDom.domainId(), tgtDom.domainId(), (byte) 1, 0L, null);
 		if (hasCsc && cscEdgeIds != null) {
 			if (cscEdgeIds.dtype() != csrOff.dtype()) {
-				throw new IllegalArgumentException("cscEdgeIds dtype must match csrOff dtype (" + csrOff.dtype()
-						+ "), got " + cscEdgeIds.dtype());
+				throw new IllegalArgumentException(
+						"cscEdgeIds dtype must match csrOff dtype (" + csrOff.dtype() + "), got " + cscEdgeIds.dtype());
 			}
 			if (cscEdgeIds.count() != edgeCnt) {
 				throw new IllegalArgumentException("cscEdgeIds count must equal edgeCount");
@@ -359,25 +357,15 @@ public final class CompositeSnapshotBuilder {
 		org.impulsegraph.api.meta.SnapshotHeader baseHdr = base.headerInternal();
 		org.impulsegraph.api.meta.SnapshotHeader derivedHdr = null;
 		if (baseHdr != null) {
-			derivedHdr = new org.impulsegraph.api.meta.SnapshotHeader(
-					baseHdr.magic(),
-					baseHdr.version(),
-					baseHdr.dataOffset(),
-					domains.size(),
-					relations.size(),
-					indexes.size(),
-					baseHdr.timestampMs(),
+			derivedHdr = new org.impulsegraph.api.meta.SnapshotHeader(baseHdr.magic(), baseHdr.version(),
+					baseHdr.dataOffset(), domains.size(), relations.size(), indexes.size(), baseHdr.timestampMs(),
 					baseHdr.requiredFeatures() & ~0x40L, // Clear crypto_signed provenance bit
-					baseHdr.footerDirectoryOffset(),
-					baseHdr.footerDirectoryBytes(),
-					baseHdr.fileSizeBytes(),
-					baseHdr.headerChecksum(),
-					baseHdr.snapshotUuid());
+					baseHdr.footerDirectoryOffset(), baseHdr.footerDirectoryBytes(), baseHdr.fileSizeBytes(),
+					baseHdr.headerChecksum(), baseHdr.snapshotUuid());
 		}
 		Map<String, BinarySnapshotLoader.LoadedDomain> domCopy = new LinkedHashMap<>(domains);
-		return new GraphSnapshot(
-				base.arenaInternal(), false, new LinkedHashMap<>(relations), base.getMetadataMap(),
-				base.aliasMapInternal(), domCopy, domCopy.values(), new ArrayList<>(indexes),
-				derivedHdr, base.rootSegmentInternal());
+		return new GraphSnapshot(base.arenaInternal(), false, new LinkedHashMap<>(relations), base.getMetadataMap(),
+				base.aliasMapInternal(), domCopy, domCopy.values(), new ArrayList<>(indexes), derivedHdr,
+				base.rootSegmentInternal());
 	}
 }

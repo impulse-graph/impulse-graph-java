@@ -230,8 +230,7 @@ final class DomainSidecarTest {
 
 		record Spec(DomainSidecar.Dtype dtype, String impscmType, String descr, String addLit, boolean isFloat) {
 		}
-		List<Spec> specs = List.of(
-				new Spec(DomainSidecar.Dtype.F32, "f32", "<f4", "2.5", true),
+		List<Spec> specs = List.of(new Spec(DomainSidecar.Dtype.F32, "f32", "<f4", "2.5", true),
 				new Spec(DomainSidecar.Dtype.F64, "f64", "<f8", "2.5", true),
 				new Spec(DomainSidecar.Dtype.I64, "i64", "<i8", "10", false),
 				new Spec(DomainSidecar.Dtype.U64, "u64", "<u8", "10", false));
@@ -256,8 +255,8 @@ final class DomainSidecarTest {
 						GraphContextConfig.defaults())) {
 
 			for (Spec sp : specs) {
-				String q = "(query (param $v (vec " + sp.impscmType() + " \"Cell\")) "
-						+ "(let ([out (+ $v " + sp.addLit() + ")] [mean (reduce :mean $v)]) "
+				String q = "(query (param $v (vec " + sp.impscmType() + " \"Cell\")) " + "(let ([out (+ $v "
+						+ sp.addLit() + ")] [mean (reduce :mean $v)]) "
 						+ "(collect :vec \"out\" out) (collect :scalar \"mean\" mean)))";
 
 				// 1. Size vs Domain (<, =, >) x Bound vs Unbound x MMAP/READ x Raw/Npy
@@ -319,8 +318,8 @@ final class DomainSidecarTest {
 				Path baseNpy = dir.resolve("null_" + sp.impscmType() + ".npy");
 				Files.write(baseNpy, makeNpy(sp.descr(), n, baseBb.array()));
 
-				try (DomainSidecar scZ = DomainSidecar.openNpy(baseNpy, "Cell", n,
-						new DomainSidecar.OpenOptions(DomainSidecar.IoMode.MMAP, DomainSidecar.NanPolicy.REJECT, vbZero))) {
+				try (DomainSidecar scZ = DomainSidecar.openNpy(baseNpy, "Cell", n, new DomainSidecar.OpenOptions(
+						DomainSidecar.IoMode.MMAP, DomainSidecar.NanPolicy.REJECT, vbZero))) {
 					QueryResult rz = ctx.execute(QueryLanguage.IMPSCHEME, q,
 							QueryParams.builder().bindSidecar("$v", scZ).build());
 					for (double v : rz.toDoubleArray()) {
@@ -328,17 +327,18 @@ final class DomainSidecarTest {
 					}
 				}
 
-				try (DomainSidecar scP = DomainSidecar.openNpy(baseNpy, "Cell", n,
-						new DomainSidecar.OpenOptions(DomainSidecar.IoMode.MMAP, DomainSidecar.NanPolicy.AS_NULL, vbPart))) {
+				try (DomainSidecar scP = DomainSidecar.openNpy(baseNpy, "Cell", n, new DomainSidecar.OpenOptions(
+						DomainSidecar.IoMode.MMAP, DomainSidecar.NanPolicy.AS_NULL, vbPart))) {
 					QueryResult rp = ctx.execute(QueryLanguage.IMPSCHEME, q,
 							QueryParams.builder().bindSidecar("$v", scP).build());
 					double[] arr = rp.toDoubleArray();
-					assertTrue(Double.isNaN(arr[0]) && Double.isNaN(arr[7]) && Double.isNaN(arr[63]) && Double.isNaN(arr[64]));
+					assertTrue(Double.isNaN(arr[0]) && Double.isNaN(arr[7]) && Double.isNaN(arr[63])
+							&& Double.isNaN(arr[64]));
 					assertFalse(Double.isNaN(arr[1]));
 				}
 
-				try (DomainSidecar scA = DomainSidecar.openNpy(baseNpy, "Cell", n,
-						new DomainSidecar.OpenOptions(DomainSidecar.IoMode.MMAP, DomainSidecar.NanPolicy.AS_NULL, vbAll))) {
+				try (DomainSidecar scA = DomainSidecar.openNpy(baseNpy, "Cell", n, new DomainSidecar.OpenOptions(
+						DomainSidecar.IoMode.MMAP, DomainSidecar.NanPolicy.AS_NULL, vbAll))) {
 					QueryResult ra = ctx.execute(QueryLanguage.IMPSCHEME, q,
 							QueryParams.builder().bindSidecar("$v", scA).build());
 					for (double v : ra.toDoubleArray()) {
@@ -346,22 +346,23 @@ final class DomainSidecarTest {
 					}
 				}
 
-				assertThrows(IllegalArgumentException.class, () -> DomainSidecar.openNpy(baseNpy, "Cell", n,
-						new DomainSidecar.OpenOptions(DomainSidecar.IoMode.MMAP, DomainSidecar.NanPolicy.AS_NULL, vbBad1)));
-				assertThrows(IllegalArgumentException.class, () -> DomainSidecar.openNpy(baseNpy, "Cell", n,
-						new DomainSidecar.OpenOptions(DomainSidecar.IoMode.MMAP, DomainSidecar.NanPolicy.AS_NULL, vbBad3)));
+				assertThrows(IllegalArgumentException.class,
+						() -> DomainSidecar.openNpy(baseNpy, "Cell", n, new DomainSidecar.OpenOptions(
+								DomainSidecar.IoMode.MMAP, DomainSidecar.NanPolicy.AS_NULL, vbBad1)));
+				assertThrows(IllegalArgumentException.class,
+						() -> DomainSidecar.openNpy(baseNpy, "Cell", n, new DomainSidecar.OpenOptions(
+								DomainSidecar.IoMode.MMAP, DomainSidecar.NanPolicy.AS_NULL, vbBad3)));
 
 				// 3. Fluent Traversal.withParam(String, DomainSidecar)
 				try (DomainSidecar scFluent = DomainSidecar.openNpy(baseNpy, "Cell", n)) {
-					List<Long> ids = new org.impulsegraph.vm.traversal.DefaultTraversal(snap, "Cell", new long[]{0L, 1L})
-							.withParam("v", scFluent)
-							.out("NEXT")
-							.toList();
+					List<Long> ids = new org.impulsegraph.vm.traversal.DefaultTraversal(snap, "Cell",
+							new long[]{0L, 1L}).withParam("v", scFluent).out("NEXT").toList();
 					assertEquals(List.of(1L, 2L), ids);
 				}
 			}
 
-			// 4. Endianness (big-endian .npy rejected for all dtypes), IoMode.READ FD-close, and Coercion
+			// 4. Endianness (big-endian .npy rejected for all dtypes), IoMode.READ
+			// FD-close, and Coercion
 			for (String beDescr : List.of(">f4", ">f8", ">i8", ">u8", ">u4")) {
 				int eb = (beDescr.endsWith("4") ? 4 : 8);
 				Path beP = dir.resolve("be_" + beDescr.substring(1) + ".npy");
@@ -385,7 +386,8 @@ final class DomainSidecarTest {
 				assertEquals(67.5, rTr.toDoubleArray()[64], 1e-12);
 			}
 
-			// Coercion: F32 -> (vec f64) OK, F64 -> (vec f32) OK, I64 -> (vec u64) rejected, (cast $v f64) OK
+			// Coercion: F32 -> (vec f64) OK, F64 -> (vec f32) OK, I64 -> (vec u64)
+			// rejected, (cast $v f64) OK
 			try (DomainSidecar scF32 = DomainSidecar.openNpy(dir.resolve("mat_f32_" + n + ".npy"), "Cell", n);
 					DomainSidecar scF64 = DomainSidecar.openNpy(dir.resolve("mat_f64_" + n + ".npy"), "Cell", n);
 					DomainSidecar scI64 = DomainSidecar.openNpy(dir.resolve("mat_i64_" + n + ".npy"), "Cell", n)) {
@@ -399,9 +401,10 @@ final class DomainSidecarTest {
 						QueryParams.builder().bindSidecar("$v", scF64).build());
 				assertEquals(11.5, rNarrow.toDoubleArray()[0], 1e-12);
 
-				assertThrows(RuntimeException.class, () -> ctx.execute(QueryLanguage.IMPSCHEME,
-						"(query (param $v (vec u64 \"Cell\")) (collect :vec \"o\" $v))",
-						QueryParams.builder().bindSidecar("$v", scI64).build()));
+				assertThrows(RuntimeException.class,
+						() -> ctx.execute(QueryLanguage.IMPSCHEME,
+								"(query (param $v (vec u64 \"Cell\")) (collect :vec \"o\" $v))",
+								QueryParams.builder().bindSidecar("$v", scI64).build()));
 
 				QueryResult rCast = ctx.execute(QueryLanguage.IMPSCHEME,
 						"(query (param $v (vec i64 \"Cell\")) (collect :vec \"o\" (+ (cast $v f64) 1.5)))",
@@ -525,11 +528,9 @@ final class DomainSidecarTest {
 				DomainSidecar scJCol = DomainSidecar.openRaw(jColP, DomainSidecar.Dtype.U32, "JUMP2", n - 2)) {
 			GraphSnapshot baseSnap = buildChainSnapshot(arena, n);
 			GraphSnapshot comp1 = org.impulsegraph.storage.csr.CompositeSnapshotBuilder.from(baseSnap)
-					.attachDomainAttr("Cell", "live_temp", scTemp)
-					.attachDomainAttr("Cell", "cell_type", scCt)
+					.attachDomainAttr("Cell", "live_temp", scTemp).attachDomainAttr("Cell", "cell_type", scCt)
 					.attachEdgeAttr("NEXT", "delay", scDelay)
-					.attachRelationCsr("JUMP2", "Cell", "Cell", scJOff, scJCol, null, null, null)
-					.build();
+					.attachRelationCsr("JUMP2", "Cell", "Cell", scJOff, scJCol, null, null, null).build();
 
 			try (GraphContext ctx1 = GraphContextImpl.wrap(comp1, false, GraphContextConfig.defaults())) {
 				QueryResult r1 = ctx1.execute(QueryLanguage.IMPSCHEME, nativeQ,
@@ -544,20 +545,17 @@ final class DomainSidecarTest {
 
 			// Shadow "delay" -> all 1.0f -> arr[64] == 64.0
 			GraphSnapshot comp2 = org.impulsegraph.storage.csr.CompositeSnapshotBuilder.from(comp1)
-					.attachEdgeAttr("NEXT", "delay", scShadow)
-					.build();
+					.attachEdgeAttr("NEXT", "delay", scShadow).build();
 
 			// Closing comp1 must NOT close baseSnap's OffHeapArena (ownsArena == false)
 			comp1.close();
 			assertTrue(arena.isAlive(), "closing CompositeSnapshot must not close base arena");
 
 			// Duplicate relation name and cscEdgeIds without CSC must fail fast
-			assertThrows(IllegalArgumentException.class, () ->
-					org.impulsegraph.storage.csr.CompositeSnapshotBuilder.from(comp2)
-							.attachRelationCsr("JUMP2", "Cell", "Cell", scJOff, scJCol, null, null, null));
-			assertThrows(IllegalArgumentException.class, () ->
-					org.impulsegraph.storage.csr.CompositeSnapshotBuilder.from(comp2)
-							.attachRelationCsr("JUMP3", "Cell", "Cell", scJOff, scJCol, null, null, scJCol));
+			assertThrows(IllegalArgumentException.class, () -> org.impulsegraph.storage.csr.CompositeSnapshotBuilder
+					.from(comp2).attachRelationCsr("JUMP2", "Cell", "Cell", scJOff, scJCol, null, null, null));
+			assertThrows(IllegalArgumentException.class, () -> org.impulsegraph.storage.csr.CompositeSnapshotBuilder
+					.from(comp2).attachRelationCsr("JUMP3", "Cell", "Cell", scJOff, scJCol, null, null, scJCol));
 
 			try (GraphContext ctx2 = GraphContextImpl.wrap(comp2, false, GraphContextConfig.defaults())) {
 				QueryResult r2 = ctx2.execute(QueryLanguage.IMPSCHEME, nativeQ,
@@ -574,18 +572,23 @@ final class DomainSidecarTest {
 		int n = 65;
 		int e2 = n - 2;
 
-		// 1. All 6 narrow integer dtypes (I8/U8/I16/U16/I32/U32) boundary values + virtual CSC + E=0 empty relation
+		// 1. All 6 narrow integer dtypes (I8/U8/I16/U16/I32/U32) boundary values +
+		// virtual CSC + E=0 empty relation
 		ByteBuffer i8Bb = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN);
 		ByteBuffer u8Bb = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN);
 		ByteBuffer i16Bb = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN);
 		ByteBuffer u16Bb = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN);
 		ByteBuffer i32Bb = ByteBuffer.allocate(n * 4).order(ByteOrder.LITTLE_ENDIAN);
 		ByteBuffer u32Bb = ByteBuffer.allocate(n * 4).order(ByteOrder.LITTLE_ENDIAN);
-		i8Bb.put(0, (byte) -128); i8Bb.put(1, (byte) 127);
-		u8Bb.put(0, (byte) 0xFF); u8Bb.put(1, (byte) 0x80);
-		i16Bb.putShort(0, (short) -32768); i16Bb.putShort(2, (short) 32767);
+		i8Bb.put(0, (byte) -128);
+		i8Bb.put(1, (byte) 127);
+		u8Bb.put(0, (byte) 0xFF);
+		u8Bb.put(1, (byte) 0x80);
+		i16Bb.putShort(0, (short) -32768);
+		i16Bb.putShort(2, (short) 32767);
 		u16Bb.putShort(0, (short) 0xFFFF);
-		i32Bb.putInt(0, Integer.MIN_VALUE); i32Bb.putInt(4, Integer.MAX_VALUE);
+		i32Bb.putInt(0, Integer.MIN_VALUE);
+		i32Bb.putInt(4, Integer.MAX_VALUE);
 		u32Bb.putInt(0, 0xFFFFFFFF);
 
 		ByteBuffer jOffBb = ByteBuffer.allocate((n + 1) * 8).order(ByteOrder.LITTLE_ENDIAN);
@@ -602,7 +605,8 @@ final class DomainSidecarTest {
 			}
 		}
 		jOffBb.putLong(e2);
-		cscOffBb.putLong(0); cscOffBb.putLong(0);
+		cscOffBb.putLong(0);
+		cscOffBb.putLong(0);
 		for (int v = 2; v < n; v++) {
 			cscOffBb.putLong(v - 2);
 			cscColBb.putShort((short) (v - 2));
@@ -618,12 +622,20 @@ final class DomainSidecarTest {
 		Path pJOff = dir.resolve("joff.u64"), pJCol = dir.resolve("jcol.u16");
 		Path pCOff = dir.resolve("coff.u64"), pCCol = dir.resolve("ccol.u16"), pCEid = dir.resolve("ceid.u64");
 		Path pVw = dir.resolve("vw.f32"), pZOff = dir.resolve("zoff.u32"), pZCol = dir.resolve("zcol.u32");
-		Files.write(pI8, i8Bb.array()); Files.write(pU8, u8Bb.array());
-		Files.write(pI16, i16Bb.array()); Files.write(pU16, u16Bb.array());
-		Files.write(pI32, i32Bb.array()); Files.write(pU32, u32Bb.array());
-		Files.write(pJOff, jOffBb.array()); Files.write(pJCol, jColBb.array());
-		Files.write(pCOff, cscOffBb.array()); Files.write(pCCol, cscColBb.array()); Files.write(pCEid, cscEidBb.array());
-		Files.write(pVw, vwBb.array()); Files.write(pZOff, zeroOffBb.array()); Files.write(pZCol, new byte[0]);
+		Files.write(pI8, i8Bb.array());
+		Files.write(pU8, u8Bb.array());
+		Files.write(pI16, i16Bb.array());
+		Files.write(pU16, u16Bb.array());
+		Files.write(pI32, i32Bb.array());
+		Files.write(pU32, u32Bb.array());
+		Files.write(pJOff, jOffBb.array());
+		Files.write(pJCol, jColBb.array());
+		Files.write(pCOff, cscOffBb.array());
+		Files.write(pCCol, cscColBb.array());
+		Files.write(pCEid, cscEidBb.array());
+		Files.write(pVw, vwBb.array());
+		Files.write(pZOff, zeroOffBb.array());
+		Files.write(pZCol, new byte[0]);
 
 		try (OffHeapArena arena = OffHeapArena.ofShared();
 				DomainSidecar scI8 = DomainSidecar.openRaw(pI8, DomainSidecar.Dtype.I8, "Cell", n);
@@ -642,30 +654,24 @@ final class DomainSidecarTest {
 				DomainSidecar scZCol = DomainSidecar.openRaw(pZCol, DomainSidecar.Dtype.U32, "EMPTY_REL", 0)) {
 
 			// ofSlice too-small slice rejected upfront
-			assertThrows(IllegalArgumentException.class, () ->
-					DomainSidecar.ofSlice(arena.allocate(8L, 8L), DomainSidecar.Dtype.F64, 2L, "Cell"));
+			assertThrows(IllegalArgumentException.class,
+					() -> DomainSidecar.ofSlice(arena.allocate(8L, 8L), DomainSidecar.Dtype.F64, 2L, "Cell"));
 
 			GraphSnapshot baseSnap = buildChainSnapshot(arena, n);
 
 			// Negative MC/DC on attachRelationCsr: half-CSC, cscEdgeIds dtype mismatch
-			assertThrows(IllegalArgumentException.class, () ->
-					org.impulsegraph.storage.csr.CompositeSnapshotBuilder.from(baseSnap)
-							.attachRelationCsr("BAD1", "Cell", "Cell", scJOff, scJCol, scCOff, null, null));
-			assertThrows(IllegalArgumentException.class, () ->
-					org.impulsegraph.storage.csr.CompositeSnapshotBuilder.from(baseSnap)
-							.attachRelationCsr("BAD2", "Cell", "Cell", scJOff, scJCol, scCOff, scCCol, scVw));
+			assertThrows(IllegalArgumentException.class, () -> org.impulsegraph.storage.csr.CompositeSnapshotBuilder
+					.from(baseSnap).attachRelationCsr("BAD1", "Cell", "Cell", scJOff, scJCol, scCOff, null, null));
+			assertThrows(IllegalArgumentException.class, () -> org.impulsegraph.storage.csr.CompositeSnapshotBuilder
+					.from(baseSnap).attachRelationCsr("BAD2", "Cell", "Cell", scJOff, scJCol, scCOff, scCCol, scVw));
 
 			GraphSnapshot comp = org.impulsegraph.storage.csr.CompositeSnapshotBuilder.from(baseSnap)
-					.attachDomainAttr("Cell", "a_i8", scI8)
-					.attachDomainAttr("Cell", "a_u8", scU8)
-					.attachDomainAttr("Cell", "a_i16", scI16)
-					.attachDomainAttr("Cell", "a_u16", scU16)
-					.attachDomainAttr("Cell", "a_i32", scI32)
-					.attachDomainAttr("Cell", "a_u32", scU32)
+					.attachDomainAttr("Cell", "a_i8", scI8).attachDomainAttr("Cell", "a_u8", scU8)
+					.attachDomainAttr("Cell", "a_i16", scI16).attachDomainAttr("Cell", "a_u16", scU16)
+					.attachDomainAttr("Cell", "a_i32", scI32).attachDomainAttr("Cell", "a_u32", scU32)
 					.attachRelationCsr("JUMP2_CSC", "Cell", "Cell", scJOff, scJCol, scCOff, scCCol, scCEid)
 					.attachEdgeAttr("JUMP2_CSC", "vw", scVw)
-					.attachRelationCsr("EMPTY_REL", "Cell", "Cell", scZOff, scZCol, null, null, null)
-					.build();
+					.attachRelationCsr("EMPTY_REL", "Cell", "Cell", scZOff, scZCol, null, null, null).build();
 
 			try (GraphContext ctx = GraphContextImpl.wrap(comp, false, GraphContextConfig.defaults())) {
 				String revQ = """
@@ -677,11 +683,8 @@ final class DomainSidecarTest {
 						QueryParams.builder().bindNodes("$seed", new long[]{64L}).build());
 				assertEquals(96.0, revRes.toDoubleArray()[0], 1e-12);
 
-				String[][] attrChecks = {
-						{"a_i8", "-128"}, {"a_u8", "255"},
-						{"a_i16", "-32768"}, {"a_u16", "65535"},
-						{"a_i32", String.valueOf(Integer.MIN_VALUE)}, {"a_u32", String.valueOf(0xFFFFFFFFL)}
-				};
+				String[][] attrChecks = {{"a_i8", "-128"}, {"a_u8", "255"}, {"a_i16", "-32768"}, {"a_u16", "65535"},
+						{"a_i32", String.valueOf(Integer.MIN_VALUE)}, {"a_u32", String.valueOf(0xFFFFFFFFL)}};
 				for (String[] ac : attrChecks) {
 					QueryResult ar = ctx.execute(QueryLanguage.IMPSCHEME,
 							"(query (collect :vec \"v\" (load-node-attr \"Cell\" \"" + ac[0] + "\")))",

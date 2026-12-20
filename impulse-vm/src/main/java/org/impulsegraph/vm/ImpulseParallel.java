@@ -7,10 +7,13 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Deterministic intra-instruction parallel execution utility for {@code OP_SET_MAX_DOP}.
+ * Deterministic intra-instruction parallel execution utility for
+ * {@code OP_SET_MAX_DOP}.
  *
- * <p>Uses {@link ForkJoinPool#commonPool()} with dynamic chunk-stealing and calling-thread
- * participation (zero per-query thread spawning, zero third-party dependencies).
+ * <p>
+ * Uses {@link ForkJoinPool#commonPool()} with dynamic chunk-stealing and
+ * calling-thread participation (zero per-query thread spawning, zero
+ * third-party dependencies).
  */
 final class ImpulseParallel {
 

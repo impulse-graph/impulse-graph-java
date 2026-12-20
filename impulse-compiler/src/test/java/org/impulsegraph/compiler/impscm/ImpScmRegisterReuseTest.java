@@ -552,8 +552,7 @@ class ImpScmRegisterReuseTest {
 					vals[u] = (i + 1) * 100.0 + u;
 					expected[u] += vals[u];
 				}
-				ws.params.put(i, new ImpulseWorkspace.ParamVec(
-						org.impulsegraph.vm.ImpulseVector.ofF64(vals, null)));
+				ws.params.put(i, new ImpulseWorkspace.ParamVec(org.impulsegraph.vm.ImpulseVector.ofF64(vals, null)));
 			}
 			assertEquals(IMPULSE_VM_OK, ImpulseInterpreter.executeValidated(cr.codeWords(), bind, ws, 100000L));
 			assertEquals(5, ws.outputs.get(0).length);
@@ -561,7 +560,8 @@ class ImpScmRegisterReuseTest {
 				assertEquals(expected[u], ws.outputs.get(0).f64Data[u], 1e-6);
 			}
 
-			// Unoptimized (register reuse off) >16 vector params still fails cleanly with REGISTER_EXHAUSTION
+			// Unoptimized (register reuse off) >16 vector params still fails cleanly with
+			// REGISTER_EXHAUSTION
 			StringBuilder qNoOpt = new StringBuilder("(query ");
 			for (int i = 0; i < 20; i++) {
 				qNoOpt.append("(param $p").append(i).append(" (vec \"Node\" f64)) ");
