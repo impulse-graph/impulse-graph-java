@@ -2065,7 +2065,7 @@ public final class ImpulsePillar3Ops {
 			}
 		}
 
-		if (!rel.hasCsrSegments()) {
+		if (!rel.hasCsr || !rel.hasCsrSegments()) {
 			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
 			return;
 		}
@@ -4572,6 +4572,9 @@ public final class ImpulsePillar3Ops {
 		return x;
 	}
 
+	private static final double[] GK_POW10_NEG = {1e0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10,
+			1e-11, 1e-12};
+
 	private static void execGraphKernel(ImpulseWorkspace ws, ImpulseInterpreter.SnapshotBinding bind, int subop,
 			int flags, int dst, int s1, int s2, int s3, int relId, int imm16Hi) {
 		ImpulseSnapshotView.RelView rel = getRel(bind, ws, relId);
@@ -4597,7 +4600,7 @@ public final class ImpulsePillar3Ops {
 			maskFrontier = fm;
 		}
 
-		if (!rel.hasCsrSegments()) {
+		if (!rel.hasCsr || !rel.hasCsrSegments()) {
 			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
 			return;
 		}
@@ -4626,7 +4629,7 @@ public final class ImpulsePillar3Ops {
 			parent[i] = i;
 
 		final boolean isSym = (rel.sectionFeatures & ImpulseSnapshotView.RelView.SECTION_FEAT_SYMMETRIC) != 0L;
-		final int effDop = ImpulseParallel.effectiveDop(ws);
+		final int effDop = ImpulseParallel.effectiveDop(ws, rel);
 		final boolean usePar = (effDop > 1 && n >= 2048);
 		final ImpulseFrontier fmRef = maskFrontier;
 		final int kRounds = 2;
@@ -4804,7 +4807,7 @@ public final class ImpulsePillar3Ops {
 			}
 		}
 		final int maxDepth = (imm16Hi == 0) ? Integer.MAX_VALUE : imm16Hi;
-		final int effDop = ImpulseParallel.effectiveDop(ws);
+		final int effDop = ImpulseParallel.effectiveDop(ws, rel);
 		final ImpulseFrontier fmRef = maskFrontier;
 		final boolean hasCsc = rel.hasCsc && rel.hasCscSegments();
 		int depth = 0;
@@ -4819,8 +4822,7 @@ public final class ImpulsePillar3Ops {
 					final long[] nxtRef = nextBits;
 					final int[] lvlRef = level;
 					final int[] parRef = parent;
-					final java.util.concurrent.atomic.AtomicLong parCnt = new java.util.concurrent.atomic.AtomicLong(
-							0L);
+					final long[] workerCnts = ws.arena.allocLongZeroed(effDop * 8);
 					ImpulseParallel.parallelForChunks(effDop, words, 32, (wid, wLo, wHi) -> {
 						long localCnt = 0L;
 						for (int wi = wLo; wi < wHi; wi++) {
@@ -4852,9 +4854,10 @@ public final class ImpulsePillar3Ops {
 							nxtRef[wi] = outW;
 						}
 						if (localCnt > 0L)
-							parCnt.addAndGet(localCnt);
+							workerCnts[wid * 8] += localCnt;
 					});
-					nextCnt = parCnt.get();
+					for (int w = 0; w < effDop; w++)
+						nextCnt += workerCnts[w * 8];
 				} else {
 					for (int v = 0; v < n; v++) {
 						if (level[v] != -1 || (maskFrontier != null && !maskFrontier.contains(v)))
@@ -5023,7 +5026,7 @@ public final class ImpulsePillar3Ops {
 					}
 					ew = spmvWeightVal(weightCol, offWeightCol, e);
 				}
-				if (Double.isNaN(ew) || ew < 0.0) {
+				if (!Double.isFinite(ew) || ew < 0.0) {
 					ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
 					return;
 				}
@@ -5101,7 +5104,7 @@ public final class ImpulsePillar3Ops {
 			for (int u = 0; u < n; u++)
 				rCur[u] = (maskFrontier == null || maskFrontier.contains(u)) ? invN : 0.0;
 			final boolean usePull = rel.hasCsc && rel.hasCscSegments();
-			final int effDop = ImpulseParallel.effectiveDop(ws);
+			final int effDop = ImpulseParallel.effectiveDop(ws, rel);
 			final ImpulseFrontier fmRef = maskFrontier;
 			for (int it = 0; it < iters; it++) {
 				double dangling = 0.0;
@@ -5482,7 +5485,7 @@ public final class ImpulsePillar3Ops {
 						}
 						ew = spmvWeightVal(weightCol, offWeightCol, e);
 					}
-					if (Double.isNaN(ew) || ew < 0.0) {
+					if (!Double.isFinite(ew) || ew < 0.0) {
 						ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
 						return;
 					}
@@ -5546,9 +5549,7 @@ public final class ImpulsePillar3Ops {
 			return;
 		}
 		final int expK = (imm16Hi == 0) ? 4 : Math.min(12, imm16Hi);
-		double eps = 1.0;
-		for (int k = 0; k < expK; k++)
-			eps *= 0.1;
+		final double eps = GK_POW10_NEG[expK];
 
 		double[] out = ws.arena.allocDoubleZeroed(Math.max(1, n));
 		double[] rArr = ws.arena.allocDoubleZeroed(Math.max(1, n));
@@ -5728,10 +5729,16 @@ public final class ImpulsePillar3Ops {
 					}
 				}
 			}
+			long totalAdjLong = 0L;
 			for (int u = 0; u < n; u++) {
-				adjOff[u + 1] += adjOff[u];
+				totalAdjLong += (adjOff[u + 1] & 0xFFFFFFFFL);
+				if (totalAdjLong > Integer.MAX_VALUE) {
+					ws.status = IMPULSE_VM_ERR_BUFFER_OVERFLOW;
+					return;
+				}
+				adjOff[u + 1] = (int) totalAdjLong;
 			}
-			int totalAdj = adjOff[n];
+			int totalAdj = (int) totalAdjLong;
 			adjNbrs = ws.arena.allocInt(Math.max(1, totalAdj));
 			int[] writePos = ws.arena.allocInt(Math.max(1, n));
 			System.arraycopy(adjOff, 0, writePos, 0, n);
@@ -5895,11 +5902,10 @@ public final class ImpulsePillar3Ops {
 			}
 			case 3, 4 -> { // .tri_count_total / .tri_count_vec — DODG + hybrid merge-join / binary-search
 				final long[] triU = (subop == 4) ? ws.arena.allocLongZeroed(n) : null;
-				final int effDop = ImpulseParallel.effectiveDop(ws);
+				final int effDop = ImpulseParallel.effectiveDop(ws, rel);
 				long totalTri;
 				if (effDop > 1 && n >= 2048) {
-					final java.util.concurrent.atomic.AtomicLong parTotal = new java.util.concurrent.atomic.AtomicLong(
-							0L);
+					final long[] workerTris = ws.arena.allocLongZeroed(effDop * 8);
 					final ImpulseFrontier fmRef = maskFrontier;
 					final int[] aOff = adjOff;
 					final int[] aNbrs = adjNbrs;
@@ -5984,10 +5990,13 @@ public final class ImpulsePillar3Ops {
 							}
 						}
 						if (localTri > 0L) {
-							parTotal.addAndGet(localTri);
+							workerTris[wid * 8] += localTri;
 						}
 					});
-					totalTri = parTotal.get();
+					totalTri = 0L;
+					for (int w = 0; w < effDop; w++) {
+						totalTri += workerTris[w * 8];
+					}
 				} else {
 					totalTri = 0L;
 					for (int u = 0; u < n; u++) {
@@ -6070,15 +6079,13 @@ public final class ImpulsePillar3Ops {
 					setScalarFlags(ws, true, totalTri);
 					ws.pc++;
 				} else {
-					long[] out = ws.arena.allocLongZeroed(n);
 					long[] valid = ws.arena.allocLongZeroed(words);
 					for (int u = 0; u < n; u++) {
 						if (maskFrontier == null || maskFrontier.contains(u)) {
-							out[u] = triU[u];
 							valid[u >>> 6] |= (1L << (u & 63));
 						}
 					}
-					ws.vVectors[dst] = ws.arena.allocU64(out, n, valid);
+					ws.vVectors[dst] = ws.arena.allocU64(triU, n, valid);
 					ws.zf = (totalTri == 0L);
 					ws.pc++;
 				}
