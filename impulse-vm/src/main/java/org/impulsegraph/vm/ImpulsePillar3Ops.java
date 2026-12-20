@@ -4802,7 +4802,7 @@ public final class ImpulsePillar3Ops {
 			int depth = 0;
 			while (curCnt > 0L && depth < maxDepth) {
 				final int nextD = depth + 1;
-				Arrays.fill(nextBits, 0L);
+				Arrays.fill(nextBits, 0, words, 0L);
 				long nextCnt = 0L;
 				final boolean usePull = hasCsc && (curCnt * 14L > n);
 				if (usePull) {
