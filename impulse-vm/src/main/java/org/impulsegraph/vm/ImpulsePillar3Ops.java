@@ -5346,10 +5346,50 @@ public final class ImpulsePillar3Ops {
 		return;
 	}
 
+	private static int lpaPickMode(int[] buf, int off, int cnt) {
+		if (cnt == 1)
+			return buf[off];
+		if (cnt == 2)
+			return Math.min(buf[off], buf[off + 1]);
+		if (cnt <= 24) {
+			for (int i = off + 1; i < off + cnt; i++) {
+				int key = buf[i];
+				int j = i;
+				while (j > off && buf[j - 1] > key) {
+					buf[j] = buf[j - 1];
+					j--;
+				}
+				buf[j] = key;
+			}
+		} else {
+			Arrays.sort(buf, off, off + cnt);
+		}
+		int bestL = buf[off], bestC = 1;
+		int curL = buf[off], curC = 1;
+		for (int j = off + 1; j < off + cnt; j++) {
+			if (buf[j] == curL) {
+				curC++;
+			} else {
+				if (curC > bestC) {
+					bestC = curC;
+					bestL = curL;
+				}
+				curL = buf[j];
+				curC = 1;
+			}
+		}
+		if (curC > bestC) {
+			bestC = curC;
+			bestL = curL;
+		}
+		return bestL;
+	}
+
 	private static void gkLpa(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
 			int dst, int n, int words, int imm16Hi) {
 		// Subop 11: .lpa — Synchronous deterministic Label Propagation (min-label
-		// tie-break)
+		// tie-break; parallelized across effDop with per-worker 256-int slice + hub
+		// tail)
 		final int iters = (imm16Hi == 0) ? 10 : imm16Hi;
 		int[] lbl = ws.arena.allocInt(Math.max(1, n));
 		int[] nxt = ws.arena.allocInt(Math.max(1, n));
@@ -5364,47 +5404,106 @@ public final class ImpulsePillar3Ops {
 			if (d > maxDeg)
 				maxDeg = d;
 		}
+		final int effDop = ImpulseParallel.effectiveDop(ws, rel);
+		final int stackCap = 256;
 		int[] nbrBuf = ws.arena.allocInt(maxDeg);
+		int[] workerBuf = (effDop > 1 && n >= 2048) ? ws.arena.allocInt(effDop * stackCap) : null;
+		int[] workerFlags = (effDop > 1 && n >= 2048) ? ws.arena.allocInt(effDop * 16) : null;
 		for (int it = 0; it < iters; it++) {
 			boolean changed = false;
-			for (int u = 0; u < n; u++) {
-				if (maskFrontier != null && !maskFrontier.contains(u)) {
-					nxt[u] = u;
-					continue;
-				}
-				int cnt = 0;
-				int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
-				for (int e = rs; e < re; e++) {
-					int v = rel.csrColTarget(e);
-					if (v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))) {
-						nbrBuf[cnt++] = lbl[v];
-					}
-				}
-				if (cnt == 0) {
-					nxt[u] = lbl[u];
-				} else {
-					Arrays.sort(nbrBuf, 0, cnt);
-					int bestL = nbrBuf[0], bestC = 1;
-					int curL = nbrBuf[0], curC = 1;
-					for (int j = 1; j < cnt; j++) {
-						if (nbrBuf[j] == curL) {
-							curC++;
-						} else {
-							if (curC > bestC) {
-								bestC = curC;
-								bestL = curL;
+			if (effDop > 1 && n >= 2048) {
+				Arrays.fill(workerFlags, 0, effDop * 16, 0);
+				final int[] lblCur = lbl;
+				final int[] nxtCur = nxt;
+				final ImpulseFrontier fmRef = maskFrontier;
+				ImpulseParallel.parallelForChunks(effDop, n, 1024, (wid, uLo, uHi) -> {
+					int base = wid * stackCap;
+					int localChg = 0;
+					int localHub = 0;
+					for (int u = uLo; u < uHi; u++) {
+						if (fmRef != null && !fmRef.contains(u)) {
+							nxtCur[u] = u;
+							continue;
+						}
+						int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
+						if (re - rs > stackCap) {
+							localHub = 1;
+							continue;
+						}
+						int cnt = 0;
+						for (int e = rs; e < re; e++) {
+							int v = rel.csrColTarget(e);
+							if (v >= 0 && v < n && (fmRef == null || fmRef.contains(v))) {
+								workerBuf[base + cnt++] = lblCur[v];
 							}
-							curL = nbrBuf[j];
-							curC = 1;
+						}
+						if (cnt == 0) {
+							nxtCur[u] = lblCur[u];
+						} else {
+							int bestL = lpaPickMode(workerBuf, base, cnt);
+							nxtCur[u] = bestL;
+							if (bestL != lblCur[u])
+								localChg = 1;
 						}
 					}
-					if (curC > bestC) {
-						bestC = curC;
-						bestL = curL;
-					}
-					nxt[u] = bestL;
-					if (bestL != lbl[u])
+					if (localChg != 0)
+						workerFlags[wid * 16] = 1;
+					if (localHub != 0)
+						workerFlags[wid * 16 + 1] = 1;
+				});
+				boolean hasHubs = false;
+				for (int w = 0; w < effDop; w++) {
+					if (workerFlags[w * 16] != 0)
 						changed = true;
+					if (workerFlags[w * 16 + 1] != 0)
+						hasHubs = true;
+				}
+				if (hasHubs) {
+					for (int u = 0; u < n; u++) {
+						if (maskFrontier != null && !maskFrontier.contains(u))
+							continue;
+						int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
+						if (re - rs <= stackCap)
+							continue;
+						int cnt = 0;
+						for (int e = rs; e < re; e++) {
+							int v = rel.csrColTarget(e);
+							if (v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))) {
+								nbrBuf[cnt++] = lbl[v];
+							}
+						}
+						if (cnt == 0) {
+							nxt[u] = lbl[u];
+						} else {
+							int bestL = lpaPickMode(nbrBuf, 0, cnt);
+							nxt[u] = bestL;
+							if (bestL != lbl[u])
+								changed = true;
+						}
+					}
+				}
+			} else {
+				for (int u = 0; u < n; u++) {
+					if (maskFrontier != null && !maskFrontier.contains(u)) {
+						nxt[u] = u;
+						continue;
+					}
+					int cnt = 0;
+					int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
+					for (int e = rs; e < re; e++) {
+						int v = rel.csrColTarget(e);
+						if (v >= 0 && v < n && (maskFrontier == null || maskFrontier.contains(v))) {
+							nbrBuf[cnt++] = lbl[v];
+						}
+					}
+					if (cnt == 0) {
+						nxt[u] = lbl[u];
+					} else {
+						int bestL = lpaPickMode(nbrBuf, 0, cnt);
+						nxt[u] = bestL;
+						if (bestL != lbl[u])
+							changed = true;
+					}
 				}
 			}
 			int[] tmpP = lbl;
@@ -5430,7 +5529,7 @@ public final class ImpulsePillar3Ops {
 	private static void gkMsfBoruvka(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
 			int dst, int n, int imm16Hi) {
 		// Subop 12: .msf_boruvka — Boruvka Minimum Spanning Forest total weight in
-		// R[dst]
+		// R[dst] (flattened read-only parent[], parallel striped-lock edge scan)
 		ImpulseVector weightCol = null;
 		ImpulseSnapshotView.OffHeapAttrColumn offWeightCol = null;
 		if (imm16Hi != 0xFFFF) {
@@ -5448,61 +5547,165 @@ public final class ImpulsePillar3Ops {
 				return;
 			}
 		}
-		int[] parent = ws.arena.allocInt(Math.max(1, n));
-		double[] bestW = ws.arena.allocDouble(Math.max(1, n));
-		int[] bestU = ws.arena.allocInt(Math.max(1, n));
-		int[] bestV = ws.arena.allocInt(Math.max(1, n));
+		final int[] parent = ws.arena.allocInt(Math.max(1, n));
+		final long[] bestWBits = ws.arena.allocLong(Math.max(1, n));
+		final int[] bestU = ws.arena.allocInt(Math.max(1, n));
+		final int[] bestV = ws.arena.allocInt(Math.max(1, n));
 		for (int i = 0; i < n; i++)
 			parent[i] = i;
+		final long infBits = Double.doubleToRawLongBits(Double.POSITIVE_INFINITY);
+		final long oneBits = Double.doubleToRawLongBits(1.0);
+		final int effDop = ImpulseParallel.effectiveDop(ws, rel);
+		final int[] stripeLocks = (effDop > 1 && n >= 2048) ? ws.arena.allocIntZeroed(1024) : null;
+		final int[] parErr = (effDop > 1 && n >= 2048) ? ws.arena.allocIntZeroed(1) : null;
+		final ImpulseVector wColRef = weightCol;
+		final ImpulseSnapshotView.OffHeapAttrColumn offWColRef = offWeightCol;
+		final boolean weighted = (imm16Hi != 0xFFFF);
+		final ImpulseFrontier fmRef = maskFrontier;
 		double totalW = 0.0;
 		int selected = 0;
 		boolean progress = true;
 		while (progress) {
 			progress = false;
+			// Flatten parent[] once per round so edge scan uses pure read-only O(1)
+			// parent[u]
 			for (int i = 0; i < n; i++) {
-				bestW[i] = Double.POSITIVE_INFINITY;
+				int r = i;
+				while (parent[r] != r)
+					r = parent[r];
+				parent[i] = r;
+				bestWBits[i] = infBits;
 				bestU[i] = -1;
 				bestV[i] = -1;
 			}
-			for (int u = 0; u < n; u++) {
-				if (maskFrontier != null && !maskFrontier.contains(u))
-					continue;
-				int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
-				for (int e = rs; e < re; e++) {
-					int v = rel.csrColTarget(e);
-					if (v < 0 || v >= n || v == u || (maskFrontier != null && !maskFrontier.contains(v)))
-						continue;
-					double ew = 1.0;
-					if (imm16Hi != 0xFFFF) {
-						int wLen = (weightCol != null) ? weightCol.length : offWeightCol.count();
-						if (e >= wLen) {
-							ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-							return;
-						}
-						if (!spmvWeightValid(weightCol, offWeightCol, e)) {
-							ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
-							return;
-						}
-						ew = spmvWeightVal(weightCol, offWeightCol, e);
-					}
-					if (!Double.isFinite(ew) || ew < 0.0) {
-						ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+			if (effDop > 1 && n >= 2048) {
+				parErr[0] = IMPULSE_VM_OK;
+				ImpulseParallel.parallelForChunks(effDop, n, 1024, (wid, uLo, uHi) -> {
+					if (ImpulseParallel.atomicLoadInt(parErr, 0) != IMPULSE_VM_OK)
 						return;
-					}
-					int ru = ufFind(parent, u), rv = ufFind(parent, v);
-					if (ru != rv) {
-						int a = Math.min(u, v), b = Math.max(u, v);
-						if (ew < bestW[ru] || (ew == bestW[ru]
-								&& (bestU[ru] < 0 || a < bestU[ru] || (a == bestU[ru] && b < bestV[ru])))) {
-							bestW[ru] = ew;
-							bestU[ru] = a;
-							bestV[ru] = b;
+					for (int u = uLo; u < uHi; u++) {
+						if (fmRef != null && !fmRef.contains(u))
+							continue;
+						int ru = parent[u];
+						int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
+						if (!weighted) {
+							for (int e = rs; e < re; e++) {
+								int v = rel.csrColTarget(e);
+								if (v < 0 || v >= n || v == u || (fmRef != null && !fmRef.contains(v)))
+									continue;
+								int rv = parent[v];
+								if (ru != rv) {
+									int a = Math.min(u, v), b = Math.max(u, v);
+									gkMsfConsiderPar(ru, a, b, 1.0, oneBits, bestWBits, bestU, bestV, stripeLocks);
+									gkMsfConsiderPar(rv, a, b, 1.0, oneBits, bestWBits, bestU, bestV, stripeLocks);
+								}
+							}
+						} else {
+							int wLen = (wColRef != null) ? wColRef.length : offWColRef.count();
+							for (int e = rs; e < re; e++) {
+								int v = rel.csrColTarget(e);
+								if (v < 0 || v >= n || v == u || (fmRef != null && !fmRef.contains(v)))
+									continue;
+								if (e >= wLen) {
+									ImpulseParallel.atomicCasInt(parErr, 0, IMPULSE_VM_OK,
+											IMPULSE_VM_ERR_OUT_OF_BOUNDS);
+									return;
+								}
+								if (!spmvWeightValid(wColRef, offWColRef, e)) {
+									ImpulseParallel.atomicCasInt(parErr, 0, IMPULSE_VM_OK,
+											IMPULSE_VM_ERR_INVALID_OPERAND);
+									return;
+								}
+								double ew = spmvWeightVal(wColRef, offWColRef, e);
+								if (!Double.isFinite(ew) || ew < 0.0) {
+									ImpulseParallel.atomicCasInt(parErr, 0, IMPULSE_VM_OK,
+											IMPULSE_VM_ERR_INVALID_OPERAND);
+									return;
+								}
+								int rv = parent[v];
+								if (ru != rv) {
+									int a = Math.min(u, v), b = Math.max(u, v);
+									long ewBits = Double.doubleToRawLongBits(ew);
+									gkMsfConsiderPar(ru, a, b, ew, ewBits, bestWBits, bestU, bestV, stripeLocks);
+									gkMsfConsiderPar(rv, a, b, ew, ewBits, bestWBits, bestU, bestV, stripeLocks);
+								}
+							}
 						}
-						if (ew < bestW[rv] || (ew == bestW[rv]
-								&& (bestU[rv] < 0 || a < bestU[rv] || (a == bestU[rv] && b < bestV[rv])))) {
-							bestW[rv] = ew;
-							bestU[rv] = a;
-							bestV[rv] = b;
+					}
+				});
+				int errCode = ImpulseParallel.atomicLoadInt(parErr, 0);
+				if (errCode != IMPULSE_VM_OK) {
+					ws.status = errCode;
+					return;
+				}
+			} else {
+				for (int u = 0; u < n; u++) {
+					if (maskFrontier != null && !maskFrontier.contains(u))
+						continue;
+					int ru = parent[u];
+					int rs = rel.csrRowOffset(u), re = rel.csrRowOffset(u + 1);
+					if (!weighted) {
+						for (int e = rs; e < re; e++) {
+							int v = rel.csrColTarget(e);
+							if (v < 0 || v >= n || v == u || (maskFrontier != null && !maskFrontier.contains(v)))
+								continue;
+							int rv = parent[v];
+							if (ru != rv) {
+								int a = Math.min(u, v), b = Math.max(u, v);
+								double curRu = Double.longBitsToDouble(bestWBits[ru]);
+								if (1.0 < curRu || (1.0 == curRu
+										&& (bestU[ru] < 0 || a < bestU[ru] || (a == bestU[ru] && b < bestV[ru])))) {
+									bestWBits[ru] = oneBits;
+									bestU[ru] = a;
+									bestV[ru] = b;
+								}
+								double curRv = Double.longBitsToDouble(bestWBits[rv]);
+								if (1.0 < curRv || (1.0 == curRv
+										&& (bestU[rv] < 0 || a < bestU[rv] || (a == bestU[rv] && b < bestV[rv])))) {
+									bestWBits[rv] = oneBits;
+									bestU[rv] = a;
+									bestV[rv] = b;
+								}
+							}
+						}
+					} else {
+						int wLen = (weightCol != null) ? weightCol.length : offWeightCol.count();
+						for (int e = rs; e < re; e++) {
+							int v = rel.csrColTarget(e);
+							if (v < 0 || v >= n || v == u || (maskFrontier != null && !maskFrontier.contains(v)))
+								continue;
+							if (e >= wLen) {
+								ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+								return;
+							}
+							if (!spmvWeightValid(weightCol, offWeightCol, e)) {
+								ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+								return;
+							}
+							double ew = spmvWeightVal(weightCol, offWeightCol, e);
+							if (!Double.isFinite(ew) || ew < 0.0) {
+								ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+								return;
+							}
+							int rv = parent[v];
+							if (ru != rv) {
+								int a = Math.min(u, v), b = Math.max(u, v);
+								long ewBits = Double.doubleToRawLongBits(ew);
+								double curRu = Double.longBitsToDouble(bestWBits[ru]);
+								if (ew < curRu || (ew == curRu
+										&& (bestU[ru] < 0 || a < bestU[ru] || (a == bestU[ru] && b < bestV[ru])))) {
+									bestWBits[ru] = ewBits;
+									bestU[ru] = a;
+									bestV[ru] = b;
+								}
+								double curRv = Double.longBitsToDouble(bestWBits[rv]);
+								if (ew < curRv || (ew == curRv
+										&& (bestU[rv] < 0 || a < bestU[rv] || (a == bestU[rv] && b < bestV[rv])))) {
+									bestWBits[rv] = ewBits;
+									bestU[rv] = a;
+									bestV[rv] = b;
+								}
+							}
 						}
 					}
 				}
@@ -5515,7 +5718,7 @@ public final class ImpulsePillar3Ops {
 							parent[rb] = ra;
 						else
 							parent[ra] = rb;
-						totalW += bestW[c];
+						totalW += Double.longBitsToDouble(bestWBits[c]);
 						selected++;
 						progress = true;
 					}
@@ -5527,6 +5730,28 @@ public final class ImpulsePillar3Ops {
 		ws.nf = false;
 		ws.pc++;
 		return;
+	}
+
+	private static void gkMsfConsiderPar(int cu, int a, int b, double ew, long ewBits, long[] bestWBits, int[] bestU,
+			int[] bestV, int[] stripeLocks) {
+		double curW = Double.longBitsToDouble(ImpulseParallel.atomicLoadLong(bestWBits, cu));
+		if (ew > curW)
+			return;
+		int lk = cu & 1023;
+		while (!ImpulseParallel.atomicCasInt(stripeLocks, lk, 0, 1)) {
+			Thread.onSpinWait();
+		}
+		try {
+			double lockedW = Double.longBitsToDouble(ImpulseParallel.atomicLoadLong(bestWBits, cu));
+			if (ew < lockedW
+					|| (ew == lockedW && (bestU[cu] < 0 || a < bestU[cu] || (a == bestU[cu] && b < bestV[cu])))) {
+				bestU[cu] = a;
+				bestV[cu] = b;
+				ImpulseParallel.atomicStoreLong(bestWBits, cu, ewBits);
+			}
+		} finally {
+			ImpulseParallel.atomicStoreReleaseInt(stripeLocks, lk, 0);
+		}
 	}
 
 	private static void gkPprAcl(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
@@ -5755,343 +5980,619 @@ public final class ImpulsePillar3Ops {
 				}
 			}
 			adjEnd = ws.arena.allocInt(Math.max(1, n));
-			for (int u = 0; u < n; u++) {
-				int lo = adjOff[u], hi = adjOff[u + 1];
-				if (hi - lo > 1) {
-					Arrays.sort(adjNbrs, lo, hi);
-					int w = lo + 1;
-					for (int i = lo + 1; i < hi; i++) {
-						if (adjNbrs[i] != adjNbrs[w - 1])
-							adjNbrs[w++] = adjNbrs[i];
+			final int dedupDop = ImpulseParallel.effectiveDop(ws, rel);
+			if (dedupDop > 1 && n >= 2048) {
+				final int[] aOffD = adjOff;
+				final int[] aNbrsD = adjNbrs;
+				final int[] aEndD = adjEnd;
+				ImpulseParallel.parallelForChunks(dedupDop, n, 1024, (wid, uLoD, uHiD) -> {
+					for (int u = uLoD; u < uHiD; u++) {
+						int lo = aOffD[u], hi = aOffD[u + 1];
+						if (hi - lo > 1) {
+							Arrays.sort(aNbrsD, lo, hi);
+							int w = lo + 1;
+							for (int i = lo + 1; i < hi; i++) {
+								if (aNbrsD[i] != aNbrsD[w - 1])
+									aNbrsD[w++] = aNbrsD[i];
+							}
+							aEndD[u] = w;
+						} else {
+							aEndD[u] = hi;
+						}
 					}
-					adjEnd[u] = w;
-				} else {
-					adjEnd[u] = hi;
+				});
+			} else {
+				for (int u = 0; u < n; u++) {
+					int lo = adjOff[u], hi = adjOff[u + 1];
+					if (hi - lo > 1) {
+						Arrays.sort(adjNbrs, lo, hi);
+						int w = lo + 1;
+						for (int i = lo + 1; i < hi; i++) {
+							if (adjNbrs[i] != adjNbrs[w - 1])
+								adjNbrs[w++] = adjNbrs[i];
+						}
+						adjEnd[u] = w;
+					} else {
+						adjEnd[u] = hi;
+					}
 				}
 			}
 		}
 
 		switch (subop) {
-			case 1 -> { // .kcore_nums — Batagelj-Zaversnik O(V + E) bucket-queue peeling
-				int[] deg = ws.arena.allocInt(Math.max(1, n));
-				int[] core = ws.arena.allocIntZeroed(Math.max(1, n));
-				boolean[] removed = ws.arena.allocBoolZeroed(Math.max(1, n));
-				int activeCount = 0;
-				int maxDeg = 0;
-				for (int u = 0; u < n; u++) {
-					if (maskFrontier != null && !maskFrontier.contains(u)) {
-						deg[u] = -1;
-						removed[u] = true;
-					} else {
-						int du = directCsr ? (rel.csrRowOffset(u + 1) - rel.csrRowOffset(u)) : (adjEnd[u] - adjOff[u]);
-						deg[u] = du;
-						if (du > maxDeg) {
-							maxDeg = du;
-						}
-						activeCount++;
-					}
+			case 1 -> gkKcoreNums(ws, rel, maskFrontier, dst, n, words, directCsr, adjOff, adjNbrs, adjEnd);
+			case 2 -> gkKcoreFrontier(ws, rel, maskFrontier, dst, dom, n, imm16Hi, directCsr, adjOff, adjNbrs, adjEnd);
+			case 3, 4 -> gkTriCount(ws, rel, maskFrontier, subop, dst, n, words, directCsr, adjOff, adjNbrs, adjEnd);
+			default -> ws.status = IMPULSE_VM_ERR_INVALID_OPCODE;
+		}
+	}
+
+	private static void gkKcoreNums(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
+			int dst, int n, int words, boolean directCsr, int[] adjOff, int[] adjNbrs, int[] adjEnd) {
+		int[] deg = ws.arena.allocInt(Math.max(1, n));
+		int[] core = ws.arena.allocIntZeroed(Math.max(1, n));
+		boolean[] removed = ws.arena.allocBoolZeroed(Math.max(1, n));
+		int activeCount = 0;
+		int maxDeg = 0;
+		for (int u = 0; u < n; u++) {
+			if (maskFrontier != null && !maskFrontier.contains(u)) {
+				deg[u] = -1;
+				removed[u] = true;
+			} else {
+				int du = directCsr ? (rel.csrRowOffset(u + 1) - rel.csrRowOffset(u)) : (adjEnd[u] - adjOff[u]);
+				deg[u] = du;
+				if (du > maxDeg) {
+					maxDeg = du;
 				}
-				int[] bin = ws.arena.allocIntZeroed(maxDeg + 1);
-				for (int u = 0; u < n; u++) {
-					if (!removed[u]) {
-						bin[deg[u]]++;
-					}
-				}
-				int startPos = 0;
-				for (int d = 0; d <= maxDeg; d++) {
-					int num = bin[d];
-					bin[d] = startPos;
-					startPos += num;
-				}
-				int[] pos = ws.arena.allocIntZeroed(Math.max(1, n));
-				int[] vert = ws.arena.allocIntZeroed(Math.max(1, activeCount));
-				for (int u = 0; u < n; u++) {
-					if (!removed[u]) {
-						int du = deg[u];
-						int p = bin[du]++;
-						pos[u] = p;
-						vert[p] = u;
-					}
-				}
-				for (int d = maxDeg; d >= 1; d--) {
-					bin[d] = bin[d - 1];
-				}
-				bin[0] = 0;
-				for (int idx = 0; idx < activeCount; idx++) {
-					int v = vert[idx];
-					int dv = deg[v];
-					core[v] = dv;
-					removed[v] = true;
-					int lo = directCsr ? rel.csrRowOffset(v) : adjOff[v];
-					int hi = directCsr ? rel.csrRowOffset(v + 1) : adjEnd[v];
-					for (int i = lo; i < hi; i++) {
-						int u = directCsr ? rel.csrColTarget(i) : adjNbrs[i];
-						if (u >= 0 && u < n && !removed[u] && deg[u] > dv) {
-							int du = deg[u];
-							int pu = pos[u];
-							int pw = bin[du];
-							int wv = vert[pw];
-							if (u != wv) {
-								pos[u] = pw;
-								vert[pu] = wv;
-								pos[wv] = pu;
-								vert[pw] = u;
-							}
-							bin[du]++;
-							deg[u] = du - 1;
-						}
-					}
-				}
-				long[] out = ws.arena.allocLongZeroed(n);
-				long[] valid = ws.arena.allocLongZeroed(words);
-				boolean anyPos = false;
-				for (int u = 0; u < n; u++) {
-					if (maskFrontier == null || maskFrontier.contains(u)) {
-						out[u] = core[u];
-						valid[u >>> 6] |= (1L << (u & 63));
-						if (core[u] > 0)
-							anyPos = true;
-					}
-				}
-				ws.vVectors[dst] = ws.arena.allocU64(out, n, valid);
-				ws.zf = !anyPos;
-				ws.pc++;
+				activeCount++;
 			}
-			case 2 -> { // .kcore_frontier — O(V + E) threshold queue peeling (no full decomposition!)
-				int kThresh = imm16Hi;
-				int[] deg = ws.arena.allocInt(Math.max(1, n));
-				int[] queue = ws.arena.allocInt(Math.max(1, n));
-				boolean[] removed = ws.arena.allocBoolZeroed(Math.max(1, n));
-				int qHead = 0, qTail = 0;
-				for (int u = 0; u < n; u++) {
-					if (maskFrontier != null && !maskFrontier.contains(u)) {
-						removed[u] = true;
-					} else {
-						int du = directCsr ? (rel.csrRowOffset(u + 1) - rel.csrRowOffset(u)) : (adjEnd[u] - adjOff[u]);
-						deg[u] = du;
-						if (du < kThresh) {
-							removed[u] = true;
-							queue[qTail++] = u;
-						}
+		}
+		int[] bin = ws.arena.allocIntZeroed(maxDeg + 1);
+		for (int u = 0; u < n; u++) {
+			if (!removed[u]) {
+				bin[deg[u]]++;
+			}
+		}
+		int startPos = 0;
+		for (int d = 0; d <= maxDeg; d++) {
+			int num = bin[d];
+			bin[d] = startPos;
+			startPos += num;
+		}
+		int[] pos = ws.arena.allocIntZeroed(Math.max(1, n));
+		int[] vert = ws.arena.allocIntZeroed(Math.max(1, activeCount));
+		for (int u = 0; u < n; u++) {
+			if (!removed[u]) {
+				int du = deg[u];
+				int p = bin[du]++;
+				pos[u] = p;
+				vert[p] = u;
+			}
+		}
+		for (int d = maxDeg; d >= 1; d--) {
+			bin[d] = bin[d - 1];
+		}
+		bin[0] = 0;
+		for (int idx = 0; idx < activeCount; idx++) {
+			int v = vert[idx];
+			int dv = deg[v];
+			core[v] = dv;
+			removed[v] = true;
+			int lo = directCsr ? rel.csrRowOffset(v) : adjOff[v];
+			int hi = directCsr ? rel.csrRowOffset(v + 1) : adjEnd[v];
+			for (int i = lo; i < hi; i++) {
+				int u = directCsr ? rel.csrColTarget(i) : adjNbrs[i];
+				if (u >= 0 && u < n && !removed[u] && deg[u] > dv) {
+					int du = deg[u];
+					int pu = pos[u];
+					int pw = bin[du];
+					int wv = vert[pw];
+					if (u != wv) {
+						pos[u] = pw;
+						vert[pu] = wv;
+						pos[wv] = pu;
+						vert[pw] = u;
+					}
+					bin[du]++;
+					deg[u] = du - 1;
+				}
+			}
+		}
+		long[] out = ws.arena.allocLongZeroed(n);
+		long[] valid = ws.arena.allocLongZeroed(words);
+		boolean anyPos = false;
+		for (int u = 0; u < n; u++) {
+			if (maskFrontier == null || maskFrontier.contains(u)) {
+				out[u] = core[u];
+				valid[u >>> 6] |= (1L << (u & 63));
+				if (core[u] > 0)
+					anyPos = true;
+			}
+		}
+		ws.vVectors[dst] = ws.arena.allocU64(out, n, valid);
+		ws.zf = !anyPos;
+		ws.pc++;
+	}
+
+	private static void gkKcoreFrontier(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel,
+			ImpulseFrontier maskFrontier, int dst, int dom, int n, int imm16Hi, boolean directCsr, int[] adjOff,
+			int[] adjNbrs, int[] adjEnd) {
+		int kThresh = imm16Hi;
+		int[] deg = ws.arena.allocInt(Math.max(1, n));
+		int[] queue = ws.arena.allocInt(Math.max(1, n));
+		boolean[] removed = ws.arena.allocBoolZeroed(Math.max(1, n));
+		int qHead = 0, qTail = 0;
+		for (int u = 0; u < n; u++) {
+			if (maskFrontier != null && !maskFrontier.contains(u)) {
+				removed[u] = true;
+			} else {
+				int du = directCsr ? (rel.csrRowOffset(u + 1) - rel.csrRowOffset(u)) : (adjEnd[u] - adjOff[u]);
+				deg[u] = du;
+				if (du < kThresh) {
+					removed[u] = true;
+					queue[qTail++] = u;
+				}
+			}
+		}
+		while (qHead < qTail) {
+			int u = queue[qHead++];
+			int lo = directCsr ? rel.csrRowOffset(u) : adjOff[u];
+			int hi = directCsr ? rel.csrRowOffset(u + 1) : adjEnd[u];
+			for (int i = lo; i < hi; i++) {
+				int v = directCsr ? rel.csrColTarget(i) : adjNbrs[i];
+				if (v >= 0 && v < n && !removed[v]) {
+					if (--deg[v] < kThresh) {
+						removed[v] = true;
+						queue[qTail++] = v;
 					}
 				}
-				while (qHead < qTail) {
-					int u = queue[qHead++];
-					int lo = directCsr ? rel.csrRowOffset(u) : adjOff[u];
-					int hi = directCsr ? rel.csrRowOffset(u + 1) : adjEnd[u];
-					for (int i = lo; i < hi; i++) {
-						int v = directCsr ? rel.csrColTarget(i) : adjNbrs[i];
-						if (v >= 0 && v < n && !removed[v]) {
-							if (--deg[v] < kThresh) {
-								removed[v] = true;
-								queue[qTail++] = v;
-							}
-						}
+			}
+		}
+		int cnt = 0;
+		for (int u = 0; u < n; u++) {
+			if (!removed[u]) {
+				queue[cnt++] = u;
+			}
+		}
+		ws.fRegs[dst].initFromValidatedIds(dom, n, queue, cnt, ws.geometry, true);
+		ws.setFInitialized(dst, true);
+		ws.zf = (cnt == 0);
+		ws.pc++;
+	}
+
+	private static void gkTriCount(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel, ImpulseFrontier maskFrontier,
+			int subop, int dst, int n, int words, boolean directCsr, int[] adjOff, int[] adjNbrs, int[] adjEnd) {
+		final long[] triU = (subop == 4) ? ws.arena.allocLongZeroed(n) : null;
+		final int effDop = ImpulseParallel.effectiveDop(ws, rel);
+		final ImpulseFrontier fmRef = maskFrontier;
+		final int[] aOff = adjOff;
+		final int[] aNbrs = adjNbrs;
+		final int[] aEnd = adjEnd;
+		final int[] dagOff = ws.arena.allocIntZeroed(n + 1);
+
+		// Pass 1: count DODG out-degree per vertex
+		if (effDop > 1 && n >= 2048) {
+			ImpulseParallel.parallelForChunks(effDop, n, 1024, (wid, uLoB, uHiB) -> {
+				for (int u = uLoB; u < uHiB; u++) {
+					if (fmRef != null && !fmRef.contains(u))
+						continue;
+					int uLo = directCsr ? rel.csrRowOffset(u) : aOff[u];
+					int uHi = directCsr ? rel.csrRowOffset(u + 1) : aEnd[u];
+					int lu = uHi - uLo;
+					if (lu < 2)
+						continue;
+					int cnt = 0;
+					for (int iv = uLo; iv < uHi; iv++) {
+						int v = directCsr ? rel.csrColTarget(iv) : aNbrs[iv];
+						if (v < 0 || v >= n)
+							continue;
+						int lv = directCsr ? (rel.csrRowOffset(v + 1) - rel.csrRowOffset(v)) : (aEnd[v] - aOff[v]);
+						if (lu < lv || (lu == lv && u < v))
+							cnt++;
 					}
+					dagOff[u + 1] = cnt;
 				}
+			});
+		} else {
+			for (int u = 0; u < n; u++) {
+				if (fmRef != null && !fmRef.contains(u))
+					continue;
+				int uLo = directCsr ? rel.csrRowOffset(u) : aOff[u];
+				int uHi = directCsr ? rel.csrRowOffset(u + 1) : aEnd[u];
+				int lu = uHi - uLo;
+				if (lu < 2)
+					continue;
 				int cnt = 0;
-				for (int u = 0; u < n; u++) {
-					if (!removed[u]) {
-						queue[cnt++] = u;
-					}
+				for (int iv = uLo; iv < uHi; iv++) {
+					int v = directCsr ? rel.csrColTarget(iv) : aNbrs[iv];
+					if (v < 0 || v >= n)
+						continue;
+					int lv = directCsr ? (rel.csrRowOffset(v + 1) - rel.csrRowOffset(v)) : (aEnd[v] - aOff[v]);
+					if (lu < lv || (lu == lv && u < v))
+						cnt++;
 				}
-				ws.fRegs[dst].initFromValidatedIds(dom, n, queue, cnt, ws.geometry, true);
-				ws.setFInitialized(dst, true);
-				ws.zf = (cnt == 0);
-				ws.pc++;
+				dagOff[u + 1] = cnt;
 			}
-			case 3, 4 -> { // .tri_count_total / .tri_count_vec — DODG + hybrid merge-join / binary-search
-				final long[] triU = (subop == 4) ? ws.arena.allocLongZeroed(n) : null;
-				final int effDop = ImpulseParallel.effectiveDop(ws, rel);
-				long totalTri;
-				if (effDop > 1 && n >= 2048) {
-					final long[] workerTris = ws.arena.allocLongZeroed(effDop * 8);
-					final ImpulseFrontier fmRef = maskFrontier;
-					final int[] aOff = adjOff;
-					final int[] aNbrs = adjNbrs;
-					final int[] aEnd = adjEnd;
-					ImpulseParallel.parallelForChunks(effDop, n, 64, (wid, uLoB, uHiB) -> {
-						long localTri = 0L;
-						for (int u = uLoB; u < uHiB; u++) {
-							if (fmRef != null && !fmRef.contains(u))
-								continue;
-							int uLo = directCsr ? rel.csrRowOffset(u) : aOff[u];
-							int uHi = directCsr ? rel.csrRowOffset(u + 1) : aEnd[u];
-							int lu = uHi - uLo;
-							if (lu < 2)
-								continue;
-							long uTris = 0L;
-							for (int iv = uLo; iv < uHi; iv++) {
-								int v = directCsr ? rel.csrColTarget(iv) : aNbrs[iv];
-								if (v < 0 || v >= n)
-									continue;
-								int vLo = directCsr ? rel.csrRowOffset(v) : aOff[v];
-								int vHi = directCsr ? rel.csrRowOffset(v + 1) : aEnd[v];
-								int lv = vHi - vLo;
-								if (lv < 2 || !(lu < lv || (lu == lv && u < v)))
-									continue;
-								long vTris = 0L;
-								if (lv > lu * 16) {
-									for (int iu = uLo; iu < uHi; iu++) {
-										int w = directCsr ? rel.csrColTarget(iu) : aNbrs[iu];
-										if (w < 0 || w >= n)
-											continue;
-										int lw = directCsr
-												? (rel.csrRowOffset(w + 1) - rel.csrRowOffset(w))
-												: (aEnd[w] - aOff[w]);
-										if (!(lv < lw || (lv == lw && v < w)))
-											continue;
-										boolean found = directCsr
-												? csrRowContains(rel, vLo, vHi, w)
-												: (Arrays.binarySearch(aNbrs, vLo, vHi, w) >= 0);
-										if (found) {
-											localTri++;
-											if (triU != null) {
-												uTris++;
-												vTris++;
-												ImpulseParallel.atomicAddLong(triU, w, 1L);
-											}
-										}
-									}
-								} else {
-									int iu = uLo, jv = vLo;
-									while (iu < uHi && jv < vHi) {
-										int wu = directCsr ? rel.csrColTarget(iu) : aNbrs[iu];
-										int wv = directCsr ? rel.csrColTarget(jv) : aNbrs[jv];
-										if (wu < wv) {
-											iu++;
-										} else if (wv < wu) {
-											jv++;
-										} else {
-											if (wu >= 0 && wu < n) {
-												int lw = directCsr
-														? (rel.csrRowOffset(wu + 1) - rel.csrRowOffset(wu))
-														: (aEnd[wu] - aOff[wu]);
-												if (lv < lw || (lv == lw && v < wu)) {
-													localTri++;
-													if (triU != null) {
-														uTris++;
-														vTris++;
-														ImpulseParallel.atomicAddLong(triU, wu, 1L);
-													}
-												}
-											}
-											iu++;
-											jv++;
-										}
-									}
-								}
-								if (triU != null && vTris > 0L) {
-									ImpulseParallel.atomicAddLong(triU, v, vTris);
-								}
-							}
-							if (triU != null && uTris > 0L) {
-								ImpulseParallel.atomicAddLong(triU, u, uTris);
-							}
-						}
-						if (localTri > 0L) {
-							workerTris[wid * 8] += localTri;
-						}
-					});
-					totalTri = 0L;
-					for (int w = 0; w < effDop; w++) {
-						totalTri += workerTris[w * 8];
-					}
-				} else {
-					totalTri = 0L;
-					for (int u = 0; u < n; u++) {
-						if (maskFrontier != null && !maskFrontier.contains(u))
+		}
+
+		long eDagLong = 0L;
+		for (int u = 0; u < n; u++) {
+			eDagLong += dagOff[u + 1];
+			dagOff[u + 1] = (int) eDagLong;
+		}
+		// Cap transient DODG allocation at 512 MB (128M edges); fall back gracefully to
+		// zero-O(E)-scratch streaming DODG-on-the-fly intersection on larger graphs.
+		final boolean useDodg = (eDagLong <= 128_000_000L);
+		final int eDag = useDodg ? (int) eDagLong : 0;
+		final int[] dagNbrs = (useDodg && eDag > 0) ? ws.arena.allocInt(eDag) : null;
+
+		// Pass 2: fill compact sorted N+(u) arrays
+		if (useDodg && eDag > 0) {
+			if (effDop > 1 && n >= 2048) {
+				ImpulseParallel.parallelForChunks(effDop, n, 1024, (wid, uLoB, uHiB) -> {
+					for (int u = uLoB; u < uHiB; u++) {
+						int pos = dagOff[u];
+						int endPos = dagOff[u + 1];
+						if (pos == endPos)
 							continue;
-						int uLo = directCsr ? rel.csrRowOffset(u) : adjOff[u];
-						int uHi = directCsr ? rel.csrRowOffset(u + 1) : adjEnd[u];
+						int uLo = directCsr ? rel.csrRowOffset(u) : aOff[u];
+						int uHi = directCsr ? rel.csrRowOffset(u + 1) : aEnd[u];
 						int lu = uHi - uLo;
-						if (lu < 2)
-							continue;
 						for (int iv = uLo; iv < uHi; iv++) {
-							int v = directCsr ? rel.csrColTarget(iv) : adjNbrs[iv];
+							int v = directCsr ? rel.csrColTarget(iv) : aNbrs[iv];
 							if (v < 0 || v >= n)
 								continue;
-							int vLo = directCsr ? rel.csrRowOffset(v) : adjOff[v];
-							int vHi = directCsr ? rel.csrRowOffset(v + 1) : adjEnd[v];
-							int lv = vHi - vLo;
-							if (lv < 2 || !(lu < lv || (lu == lv && u < v)))
-								continue;
+							int lv = directCsr ? (rel.csrRowOffset(v + 1) - rel.csrRowOffset(v)) : (aEnd[v] - aOff[v]);
+							if (lu < lv || (lu == lv && u < v))
+								dagNbrs[pos++] = v;
+						}
+					}
+				});
+			} else {
+				for (int u = 0; u < n; u++) {
+					int pos = dagOff[u];
+					int endPos = dagOff[u + 1];
+					if (pos == endPos)
+						continue;
+					int uLo = directCsr ? rel.csrRowOffset(u) : aOff[u];
+					int uHi = directCsr ? rel.csrRowOffset(u + 1) : aEnd[u];
+					int lu = uHi - uLo;
+					for (int iv = uLo; iv < uHi; iv++) {
+						int v = directCsr ? rel.csrColTarget(iv) : aNbrs[iv];
+						if (v < 0 || v >= n)
+							continue;
+						int lv = directCsr ? (rel.csrRowOffset(v + 1) - rel.csrRowOffset(v)) : (aEnd[v] - aOff[v]);
+						if (lu < lv || (lu == lv && u < v))
+							dagNbrs[pos++] = v;
+					}
+				}
+			}
+		}
 
-							// Intersect sorted N(u) and N(v) (lu <= lv); count w with higher(v, w)
-							if (lv > lu * 16) {
-								for (int iu = uLo; iu < uHi; iu++) {
-									int w = directCsr ? rel.csrColTarget(iu) : adjNbrs[iu];
-									if (w < 0 || w >= n)
-										continue;
-									int lw = directCsr
-											? (rel.csrRowOffset(w + 1) - rel.csrRowOffset(w))
-											: (adjEnd[w] - adjOff[w]);
-									if (!(lv < lw || (lv == lw && v < w)))
-										continue;
-									boolean found;
-									if (directCsr) {
-										found = csrRowContains(rel, vLo, vHi, w);
-									} else {
-										found = Arrays.binarySearch(adjNbrs, vLo, vHi, w) >= 0;
-									}
-									if (found) {
-										totalTri++;
+		// Pass 3: intersect compact sorted N+(u) and N+(v) (or zero-O(E)-scratch
+		// streaming fallback)
+		long totalTri = 0L;
+		if (useDodg && eDag > 0) {
+			if (effDop > 1 && n >= 2048) {
+				final long[] workerTris = ws.arena.allocLongZeroed(effDop * 8);
+				ImpulseParallel.parallelForChunks(effDop, n, 64, (wid, uLoB, uHiB) -> {
+					long localTri = 0L;
+					for (int u = uLoB; u < uHiB; u++) {
+						int su = dagOff[u], eu = dagOff[u + 1];
+						int du = eu - su;
+						if (du < 2)
+							continue;
+						long uTris = 0L;
+						for (int iv = su; iv < eu; iv++) {
+							int v = dagNbrs[iv];
+							int sv = dagOff[v], ev = dagOff[v + 1];
+							int dv = ev - sv;
+							if (dv == 0)
+								continue;
+							long vTris = 0L;
+							if ((long) dv > (long) du * 16L) {
+								for (int iu = su; iu < eu; iu++) {
+									int w = dagNbrs[iu];
+									if (Arrays.binarySearch(dagNbrs, sv, ev, w) >= 0) {
+										localTri++;
 										if (triU != null) {
-											triU[u]++;
-											triU[v]++;
-											triU[w]++;
+											uTris++;
+											vTris++;
+											ImpulseParallel.atomicAddLong(triU, w, 1L);
+										}
+									}
+								}
+							} else if ((long) du > (long) dv * 16L) {
+								for (int jv = sv; jv < ev; jv++) {
+									int w = dagNbrs[jv];
+									if (Arrays.binarySearch(dagNbrs, su, eu, w) >= 0) {
+										localTri++;
+										if (triU != null) {
+											uTris++;
+											vTris++;
+											ImpulseParallel.atomicAddLong(triU, w, 1L);
 										}
 									}
 								}
 							} else {
-								int iu = uLo, jv = vLo;
-								while (iu < uHi && jv < vHi) {
-									int wu = directCsr ? rel.csrColTarget(iu) : adjNbrs[iu];
-									int wv = directCsr ? rel.csrColTarget(jv) : adjNbrs[jv];
+								int iu = su, jv = sv;
+								while (iu < eu && jv < ev) {
+									int wu = dagNbrs[iu];
+									int wv = dagNbrs[jv];
 									if (wu < wv) {
 										iu++;
 									} else if (wv < wu) {
 										jv++;
 									} else {
-										if (wu >= 0 && wu < n) {
-											int lw = directCsr
-													? (rel.csrRowOffset(wu + 1) - rel.csrRowOffset(wu))
-													: (adjEnd[wu] - adjOff[wu]);
-											if (lv < lw || (lv == lw && v < wu)) {
-												totalTri++;
-												if (triU != null) {
-													triU[u]++;
-													triU[v]++;
-													triU[wu]++;
-												}
-											}
+										localTri++;
+										if (triU != null) {
+											uTris++;
+											vTris++;
+											ImpulseParallel.atomicAddLong(triU, wu, 1L);
 										}
 										iu++;
 										jv++;
 									}
 								}
 							}
+							if (triU != null && vTris > 0L) {
+								ImpulseParallel.atomicAddLong(triU, v, vTris);
+							}
+						}
+						if (triU != null && uTris > 0L) {
+							ImpulseParallel.atomicAddLong(triU, u, uTris);
 						}
 					}
+					if (localTri > 0L) {
+						workerTris[wid * 8] += localTri;
+					}
+				});
+				for (int w = 0; w < effDop; w++) {
+					totalTri += workerTris[w * 8];
 				}
-				if (subop == 3) {
-					ws.writeR(dst, SCALAR_U64, totalTri);
-					setScalarFlags(ws, true, totalTri);
-					ws.pc++;
-				} else {
-					long[] valid = ws.arena.allocLongZeroed(words);
-					for (int u = 0; u < n; u++) {
-						if (maskFrontier == null || maskFrontier.contains(u)) {
-							valid[u >>> 6] |= (1L << (u & 63));
+			} else {
+				for (int u = 0; u < n; u++) {
+					int su = dagOff[u], eu = dagOff[u + 1];
+					int du = eu - su;
+					if (du < 2)
+						continue;
+					for (int iv = su; iv < eu; iv++) {
+						int v = dagNbrs[iv];
+						int sv = dagOff[v], ev = dagOff[v + 1];
+						int dv = ev - sv;
+						if (dv == 0)
+							continue;
+						if ((long) dv > (long) du * 16L) {
+							for (int iu = su; iu < eu; iu++) {
+								int w = dagNbrs[iu];
+								if (Arrays.binarySearch(dagNbrs, sv, ev, w) >= 0) {
+									totalTri++;
+									if (triU != null) {
+										triU[u]++;
+										triU[v]++;
+										triU[w]++;
+									}
+								}
+							}
+						} else if ((long) du > (long) dv * 16L) {
+							for (int jv = sv; jv < ev; jv++) {
+								int w = dagNbrs[jv];
+								if (Arrays.binarySearch(dagNbrs, su, eu, w) >= 0) {
+									totalTri++;
+									if (triU != null) {
+										triU[u]++;
+										triU[v]++;
+										triU[w]++;
+									}
+								}
+							}
+						} else {
+							int iu = su, jv = sv;
+							while (iu < eu && jv < ev) {
+								int wu = dagNbrs[iu];
+								int wv = dagNbrs[jv];
+								if (wu < wv) {
+									iu++;
+								} else if (wv < wu) {
+									jv++;
+								} else {
+									totalTri++;
+									if (triU != null) {
+										triU[u]++;
+										triU[v]++;
+										triU[wu]++;
+									}
+									iu++;
+									jv++;
+								}
+							}
 						}
 					}
-					ws.vVectors[dst] = ws.arena.allocU64(triU, n, valid);
-					ws.zf = (totalTri == 0L);
-					ws.pc++;
 				}
 			}
-			default -> ws.status = IMPULSE_VM_ERR_INVALID_OPCODE;
+		} else if (!useDodg) {
+			totalTri = gkTriCountStreamingFallback(ws, rel, fmRef, directCsr, aOff, aNbrs, aEnd, triU, effDop, n);
 		}
+		if (subop == 3) {
+			ws.writeR(dst, SCALAR_U64, totalTri);
+			setScalarFlags(ws, true, totalTri);
+			ws.pc++;
+		} else {
+			long[] valid = ws.arena.allocLongZeroed(words);
+			for (int u = 0; u < n; u++) {
+				if (maskFrontier == null || maskFrontier.contains(u)) {
+					valid[u >>> 6] |= (1L << (u & 63));
+				}
+			}
+			ws.vVectors[dst] = ws.arena.allocU64(triU, n, valid);
+			ws.zf = (totalTri == 0L);
+			ws.pc++;
+		}
+	}
+
+	private static long gkTriCountStreamingFallback(ImpulseWorkspace ws, ImpulseSnapshotView.RelView rel,
+			ImpulseFrontier fmRef, boolean directCsr, int[] aOff, int[] aNbrs, int[] aEnd, long[] triU, int effDop,
+			int n) {
+		if (effDop > 1 && n >= 2048) {
+			final long[] workerTris = ws.arena.allocLongZeroed(effDop * 8);
+			ImpulseParallel.parallelForChunks(effDop, n, 64, (wid, uLoB, uHiB) -> {
+				long localTri = 0L;
+				for (int u = uLoB; u < uHiB; u++) {
+					if (fmRef != null && !fmRef.contains(u))
+						continue;
+					int uLo = directCsr ? rel.csrRowOffset(u) : aOff[u];
+					int uHi = directCsr ? rel.csrRowOffset(u + 1) : aEnd[u];
+					int lu = uHi - uLo;
+					if (lu < 2)
+						continue;
+					long uTris = 0L;
+					for (int iv = uLo; iv < uHi; iv++) {
+						int v = directCsr ? rel.csrColTarget(iv) : aNbrs[iv];
+						if (v < 0 || v >= n)
+							continue;
+						int vLo = directCsr ? rel.csrRowOffset(v) : aOff[v];
+						int vHi = directCsr ? rel.csrRowOffset(v + 1) : aEnd[v];
+						int lv = vHi - vLo;
+						if (lv < 2 || !(lu < lv || (lu == lv && u < v)))
+							continue;
+						long vTris = 0L;
+						if ((long) lv > (long) lu * 16L) {
+							for (int iu = uLo; iu < uHi; iu++) {
+								int w = directCsr ? rel.csrColTarget(iu) : aNbrs[iu];
+								if (w < 0 || w >= n)
+									continue;
+								int lw = directCsr
+										? (rel.csrRowOffset(w + 1) - rel.csrRowOffset(w))
+										: (aEnd[w] - aOff[w]);
+								if (!(lv < lw || (lv == lw && v < w)))
+									continue;
+								boolean found = directCsr
+										? csrRowContains(rel, vLo, vHi, w)
+										: (Arrays.binarySearch(aNbrs, vLo, vHi, w) >= 0);
+								if (found) {
+									localTri++;
+									if (triU != null) {
+										uTris++;
+										vTris++;
+										ImpulseParallel.atomicAddLong(triU, w, 1L);
+									}
+								}
+							}
+						} else {
+							int iu = uLo, jv = vLo;
+							while (iu < uHi && jv < vHi) {
+								int wu = directCsr ? rel.csrColTarget(iu) : aNbrs[iu];
+								int wv = directCsr ? rel.csrColTarget(jv) : aNbrs[jv];
+								if (wu < wv) {
+									iu++;
+								} else if (wv < wu) {
+									jv++;
+								} else {
+									if (wu >= 0 && wu < n) {
+										int lw = directCsr
+												? (rel.csrRowOffset(wu + 1) - rel.csrRowOffset(wu))
+												: (aEnd[wu] - aOff[wu]);
+										if (lv < lw || (lv == lw && v < wu)) {
+											localTri++;
+											if (triU != null) {
+												uTris++;
+												vTris++;
+												ImpulseParallel.atomicAddLong(triU, wu, 1L);
+											}
+										}
+									}
+									iu++;
+									jv++;
+								}
+							}
+						}
+						if (triU != null && vTris > 0L) {
+							ImpulseParallel.atomicAddLong(triU, v, vTris);
+						}
+					}
+					if (triU != null && uTris > 0L) {
+						ImpulseParallel.atomicAddLong(triU, u, uTris);
+					}
+				}
+				if (localTri > 0L) {
+					workerTris[wid * 8] += localTri;
+				}
+			});
+			long total = 0L;
+			for (int w = 0; w < effDop; w++) {
+				total += workerTris[w * 8];
+			}
+			return total;
+		}
+		long totalTri = 0L;
+		for (int u = 0; u < n; u++) {
+			if (fmRef != null && !fmRef.contains(u))
+				continue;
+			int uLo = directCsr ? rel.csrRowOffset(u) : aOff[u];
+			int uHi = directCsr ? rel.csrRowOffset(u + 1) : aEnd[u];
+			int lu = uHi - uLo;
+			if (lu < 2)
+				continue;
+			for (int iv = uLo; iv < uHi; iv++) {
+				int v = directCsr ? rel.csrColTarget(iv) : aNbrs[iv];
+				if (v < 0 || v >= n)
+					continue;
+				int vLo = directCsr ? rel.csrRowOffset(v) : aOff[v];
+				int vHi = directCsr ? rel.csrRowOffset(v + 1) : aEnd[v];
+				int lv = vHi - vLo;
+				if (lv < 2 || !(lu < lv || (lu == lv && u < v)))
+					continue;
+				if ((long) lv > (long) lu * 16L) {
+					for (int iu = uLo; iu < uHi; iu++) {
+						int w = directCsr ? rel.csrColTarget(iu) : aNbrs[iu];
+						if (w < 0 || w >= n)
+							continue;
+						int lw = directCsr ? (rel.csrRowOffset(w + 1) - rel.csrRowOffset(w)) : (aEnd[w] - aOff[w]);
+						if (!(lv < lw || (lv == lw && v < w)))
+							continue;
+						boolean found = directCsr
+								? csrRowContains(rel, vLo, vHi, w)
+								: (Arrays.binarySearch(aNbrs, vLo, vHi, w) >= 0);
+						if (found) {
+							totalTri++;
+							if (triU != null) {
+								triU[u]++;
+								triU[v]++;
+								triU[w]++;
+							}
+						}
+					}
+				} else {
+					int iu = uLo, jv = vLo;
+					while (iu < uHi && jv < vHi) {
+						int wu = directCsr ? rel.csrColTarget(iu) : aNbrs[iu];
+						int wv = directCsr ? rel.csrColTarget(jv) : aNbrs[jv];
+						if (wu < wv) {
+							iu++;
+						} else if (wv < wu) {
+							jv++;
+						} else {
+							if (wu >= 0 && wu < n) {
+								int lw = directCsr
+										? (rel.csrRowOffset(wu + 1) - rel.csrRowOffset(wu))
+										: (aEnd[wu] - aOff[wu]);
+								if (lv < lw || (lv == lw && v < wu)) {
+									totalTri++;
+									if (triU != null) {
+										triU[u]++;
+										triU[v]++;
+										triU[wu]++;
+									}
+								}
+							}
+							iu++;
+							jv++;
+						}
+					}
+				}
+			}
+		}
+		return totalTri;
 	}
 
 	private static void parUfLink(int[] parent, int u, int v) {

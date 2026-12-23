@@ -132,6 +132,18 @@ final class ImpulseParallel {
 		LONG_ARRAY_VH.getAndAdd(arr, idx, delta);
 	}
 
+	static long atomicLoadLong(long[] arr, int idx) {
+		return (long) LONG_ARRAY_VH.getOpaque(arr, idx);
+	}
+
+	static void atomicStoreLong(long[] arr, int idx, long val) {
+		LONG_ARRAY_VH.setOpaque(arr, idx, val);
+	}
+
+	static void atomicStoreReleaseInt(int[] arr, int idx, int val) {
+		INT_ARRAY_VH.setRelease(arr, idx, val);
+	}
+
 	@FunctionalInterface
 	interface ChunkTask {
 		void run(int workerId, int lo, int hi);
