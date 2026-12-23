@@ -94,6 +94,99 @@ public final class ImpLogCompiler {
 	private ImpLogCompiler() {
 	}
 
+	private static List<String> splitLogicalStatements(String source) {
+		List<String> out = new ArrayList<>();
+		StringBuilder cur = new StringBuilder();
+		int parenDepth = 0;
+		for (String rawLine : source.split("\\r?\\n")) {
+			String trimmed = stripInlineComment(rawLine).trim();
+			if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("%") || trimmed.startsWith("#")) {
+				continue;
+			}
+			if (cur.length() > 0) {
+				cur.append(' ');
+			}
+			cur.append(trimmed);
+			boolean inStr = false;
+			for (int i = 0; i < trimmed.length(); i++) {
+				char c = trimmed.charAt(i);
+				if (c == '"' && (i == 0 || trimmed.charAt(i - 1) != '\\')) {
+					inStr = !inStr;
+				} else if (!inStr) {
+					if (c == '(')
+						parenDepth++;
+					else if (c == ')')
+						parenDepth = Math.max(0, parenDepth - 1);
+				}
+			}
+			// Complete statement if parens are balanced and line ends with '.' OR does not
+			// end with ',' / ':-' / ';'
+			boolean continues = parenDepth > 0 || trimmed.endsWith(",") || trimmed.endsWith(":-")
+					|| trimmed.endsWith(";");
+			if (!continues) {
+				out.add(cur.toString().trim());
+				cur.setLength(0);
+			}
+		}
+		if (cur.length() > 0) {
+			out.add(cur.toString().trim());
+		}
+		return out;
+	}
+
+	private static void validateDeclAgainstSnapshot(String declLine, ImpulseGraphSnapshot snapshot) {
+		if (snapshot == null) {
+			return;
+		}
+		String rest = declLine.substring(5).trim();
+		while (rest.endsWith(".")) {
+			rest = rest.substring(0, rest.length() - 1).trim();
+		}
+		int lp = rest.indexOf('(');
+		int rp = rest.lastIndexOf(')');
+		if (lp <= 0 || rp < lp) {
+			throw new IllegalArgumentException("PARSE_ERROR: malformed .decl directive '" + declLine + "'");
+		}
+		String relName = rest.substring(0, lp).trim();
+		String argsStr = rest.substring(lp + 1, rp).trim();
+		RelationSnapshot rel = snapshot.getRelationSnapshot(relName);
+		if (rel == null) {
+			// .decl may declare an IDB predicate; only validate domains if explicitly typed
+			for (String part : argsStr.split(",")) {
+				int colon = part.indexOf(':');
+				if (colon >= 0) {
+					String dom = part.substring(colon + 1).trim();
+					if (!dom.isEmpty() && !snapshot.getDomainNames().contains(dom)) {
+						throw new IllegalArgumentException(
+								"DOMAIN_MISMATCH: unknown domain '" + dom + "' in .decl '" + declLine + "'");
+					}
+				}
+			}
+			return;
+		}
+		String[] parts = argsStr.split(",");
+		if (parts.length >= 2) {
+			int c0 = parts[0].indexOf(':');
+			int c1 = parts[1].indexOf(':');
+			if (c0 >= 0) {
+				String d0 = parts[0].substring(c0 + 1).trim();
+				String srcDom = resolveRelSrcDom(relName, snapshot);
+				if (!d0.isEmpty() && !d0.equals(srcDom)) {
+					throw new IllegalArgumentException("DOMAIN_MISMATCH: .decl '" + relName + "' source domain '" + d0
+							+ "' does not match snapshot '" + srcDom + "'");
+				}
+			}
+			if (c1 >= 0) {
+				String d1 = parts[1].substring(c1 + 1).trim();
+				String tgtDom = resolveRelTgtDom(relName, snapshot);
+				if (!d1.isEmpty() && !d1.equals(tgtDom)) {
+					throw new IllegalArgumentException("DOMAIN_MISMATCH: .decl '" + relName + "' target domain '" + d1
+							+ "' does not match snapshot '" + tgtDom + "'");
+				}
+			}
+		}
+	}
+
 	/**
 	 * Parses all Datalog rules (including comparison predicates with
 	 * {@code DECIMAL(P, S)} literals and {@code CAST(...)}) from the given ImpLog
@@ -102,11 +195,8 @@ public final class ImpLogCompiler {
 	public static List<ParsedRule> parseRules(String source) {
 		Objects.requireNonNull(source, "source must not be null");
 		List<ParsedRule> rules = new ArrayList<>();
-		String[] lines = source.split("\\r?\\n");
-		for (String rawLine : lines) {
-			String trimmed = stripInlineComment(rawLine).trim();
-			if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("%") || trimmed.startsWith("#")
-					|| trimmed.startsWith(".decl")) {
+		for (String trimmed : splitLogicalStatements(source)) {
+			if (trimmed.isEmpty() || trimmed.startsWith(".decl")) {
 				continue;
 			}
 			if (trimmed.startsWith("?-")) {
@@ -186,15 +276,18 @@ public final class ImpLogCompiler {
 			throw new IllegalArgumentException("PARSE_ERROR: no Datalog rules found");
 		}
 
-		// Extract directives (.seed, .denied, ?- query target)
+		// Extract directives (.decl, .seed, .denied, ?- query target)
 		List<Long> seeds = new ArrayList<>();
 		List<Long> groupPairs = new ArrayList<>();
 		List<Long> denyNodes = new ArrayList<>();
 		String explicitQueryTarget = null;
-		for (String rawLine : source.split("\\r?\\n")) {
-			String trimmed = stripInlineComment(rawLine).trim();
-			if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("%") || trimmed.startsWith("#")
-					|| trimmed.startsWith(".decl")) {
+		String goalSeedParam = null;
+		for (String trimmed : splitLogicalStatements(source)) {
+			if (trimmed.isEmpty()) {
+				continue;
+			}
+			if (trimmed.startsWith(".decl")) {
+				validateDeclAgainstSnapshot(trimmed, snapshot);
 				continue;
 			}
 			if (trimmed.startsWith("?-")) {
@@ -205,6 +298,13 @@ public final class ImpLogCompiler {
 				ParsedAtom qAtom = parseAtomStrict(qStr);
 				ExprLowerer.validateIdentifier(qAtom.predicate(), "predicate");
 				explicitQueryTarget = qAtom.predicate();
+				for (String arg : qAtom.args()) {
+					if (arg.startsWith("$") || arg.startsWith("@")) {
+						ExprLowerer.validateParamName(arg);
+						goalSeedParam = arg;
+						break;
+					}
+				}
 				continue;
 			}
 			if (!trimmed.contains(":-")) {
@@ -257,12 +357,15 @@ public final class ImpLogCompiler {
 			}
 		}
 
-		// Compute topological stratum order of reachable IDB predicates (reject mutual
-		// recursion)
-		List<String> topoOrder = topoSortReachableIdb(rulesByHead, depEdges, reachable);
+		// Compute topological SCC order of reachable IDB predicates (supports mutual
+		// recursion via fixpoint-multi)
+		List<List<String>> sccOrder = topoSortReachableIdbSccs(rulesByHead, depEdges, reachable);
 
 		Map<String, String> paramDecls = new LinkedHashMap<>();
 		Map<String, String> nodeOrFrontierHints = new LinkedHashMap<>();
+		if (goalSeedParam != null) {
+			nodeOrFrontierHints.put(goalSeedParam, "NODE");
+		}
 		if (explicitParamTypes != null) {
 			for (Map.Entry<String, String> e : explicitParamTypes.entrySet()) {
 				if (e.getKey() == null || e.getKey().isBlank()) {
@@ -281,13 +384,18 @@ public final class ImpLogCompiler {
 		}
 
 		ScmEmitCtx ctx = new ScmEmitCtx(snapshot, paramDecls, nodeOrFrontierHints, seeds, denyNodes);
-		for (String pred : topoOrder) {
-			List<ParsedRule> predRules = rulesByHead.get(pred);
-			boolean isSelfRec = StratificationValidator.isRecursive(pred, depEdges);
-			LoweredFrontier lf = isSelfRec
-					? lowerRecursivePredicate(pred, predRules, ctx)
-					: lowerNonRecursivePredicate(pred, predRules, ctx, null);
-			ctx.idbFrontiers.put(pred, lf);
+		for (List<String> scc : sccOrder) {
+			if (scc.size() == 1) {
+				String pred = scc.get(0);
+				List<ParsedRule> predRules = rulesByHead.get(pred);
+				boolean isSelfRec = StratificationValidator.isRecursive(pred, depEdges);
+				LoweredFrontier lf = isSelfRec
+						? lowerRecursivePredicate(pred, predRules, ctx)
+						: lowerNonRecursivePredicate(pred, predRules, ctx, null);
+				ctx.idbFrontiers.put(pred, lf);
+			} else {
+				lowerMutuallyRecursiveScc(scc, rulesByHead, ctx);
+			}
 		}
 
 		LoweredFrontier targetRes = ctx.idbFrontiers.get(targetPred);
@@ -316,7 +424,7 @@ public final class ImpLogCompiler {
 		return scm.toString();
 	}
 
-	private static List<String> topoSortReachableIdb(Map<String, List<ParsedRule>> rulesByHead,
+	private static List<List<String>> topoSortReachableIdbSccs(Map<String, List<ParsedRule>> rulesByHead,
 			List<DependencyEdge> depEdges, Set<String> reachable) {
 		Set<String> idbNodes = new LinkedHashSet<>();
 		for (String head : rulesByHead.keySet()) {
@@ -325,44 +433,167 @@ public final class ImpLogCompiler {
 			}
 		}
 		Map<String, Set<String>> deps = new LinkedHashMap<>();
-		Map<String, Set<String>> revDeps = new LinkedHashMap<>();
-		Map<String, Integer> inDegree = new LinkedHashMap<>();
 		for (String p : idbNodes) {
 			deps.put(p, new LinkedHashSet<>());
-			revDeps.put(p, new LinkedHashSet<>());
-			inDegree.put(p, 0);
 		}
 		for (DependencyEdge e : depEdges) {
-			if (idbNodes.contains(e.from()) && idbNodes.contains(e.to()) && !e.from().equals(e.to())) {
-				if (deps.get(e.from()).add(e.to())) {
-					revDeps.get(e.to()).add(e.from());
-					inDegree.put(e.from(), inDegree.get(e.from()) + 1);
+			if (idbNodes.contains(e.from()) && idbNodes.contains(e.to())) {
+				deps.get(e.from()).add(e.to());
+			}
+		}
+		// Tarjan SCC on dependency graph (from -> to means 'from' depends on 'to').
+		// Tarjan emits SCCs in reverse topological order of edges, i.e., dependencies
+		// first!
+		Map<String, Integer> indexMap = new LinkedHashMap<>();
+		Map<String, Integer> lowlink = new LinkedHashMap<>();
+		Set<String> onStack = new LinkedHashSet<>();
+		Deque<String> stack = new ArrayDeque<>();
+		List<List<String>> sccs = new ArrayList<>();
+		int[] nextIndex = {0};
+		for (String v : idbNodes) {
+			if (!indexMap.containsKey(v)) {
+				tarjanScc(v, deps, indexMap, lowlink, onStack, stack, sccs, nextIndex);
+			}
+		}
+		return sccs;
+	}
+
+	private static void tarjanScc(String v, Map<String, Set<String>> deps, Map<String, Integer> indexMap,
+			Map<String, Integer> lowlink, Set<String> onStack, Deque<String> stack, List<List<String>> sccs,
+			int[] nextIndex) {
+		int idx = nextIndex[0]++;
+		indexMap.put(v, idx);
+		lowlink.put(v, idx);
+		stack.push(v);
+		onStack.add(v);
+		for (String w : deps.getOrDefault(v, Set.of())) {
+			if (!indexMap.containsKey(w)) {
+				tarjanScc(w, deps, indexMap, lowlink, onStack, stack, sccs, nextIndex);
+				lowlink.put(v, Math.min(lowlink.get(v), lowlink.get(w)));
+			} else if (onStack.contains(w)) {
+				lowlink.put(v, Math.min(lowlink.get(v), indexMap.get(w)));
+			}
+		}
+		if (lowlink.get(v).equals(indexMap.get(v))) {
+			List<String> comp = new ArrayList<>();
+			while (true) {
+				String w = stack.pop();
+				onStack.remove(w);
+				comp.add(w);
+				if (w.equals(v)) {
+					break;
+				}
+			}
+			sccs.add(comp);
+		}
+	}
+
+	private static void lowerMutuallyRecursiveScc(List<String> scc, Map<String, List<ParsedRule>> rulesByHead,
+			ScmEmitCtx ctx) {
+		Set<String> sccSet = new LinkedHashSet<>(scc);
+		// Infer each SCC predicate's output domain from its non-SCC base rules or EDB
+		// relations
+		Map<String, String> domByPred = new LinkedHashMap<>();
+		Map<String, String> baseVarByPred = new LinkedHashMap<>();
+		for (String pred : scc) {
+			List<ParsedRule> baseRules = new ArrayList<>();
+			for (ParsedRule r : rulesByHead.get(pred)) {
+				boolean refsScc = r.body().stream().anyMatch(a -> sccSet.contains(a.predicate()));
+				if (!refsScc) {
+					baseRules.add(r);
+				}
+			}
+			if (!baseRules.isEmpty()) {
+				LoweredFrontier bf = lowerNonRecursivePredicate(pred + "_base", baseRules, ctx, null);
+				domByPred.put(pred, bf.domainName());
+				baseVarByPred.put(pred, bf.varName());
+			}
+		}
+		// Infer remaining domains from EDB relations in recursive rules
+		boolean progress = true;
+		while (progress && domByPred.size() < scc.size()) {
+			progress = false;
+			for (String pred : scc) {
+				if (domByPred.containsKey(pred)) {
+					continue;
+				}
+				for (ParsedRule r : rulesByHead.get(pred)) {
+					for (int i = r.body().size() - 1; i >= 0; i--) {
+						ParsedAtom a = r.body().get(i);
+						if (!a.negated() && !sccSet.contains(a.predicate())
+								&& !ctx.idbFrontiers.containsKey(a.predicate())) {
+							ResolvedRelation rr = resolveRelation(a.predicate(), ctx.snapshot);
+							if (rr != null) {
+								boolean rev = a.reverseDirection() || rr.strippedRevSuffix();
+								String outDom = rev
+										? resolveRelSrcDom(rr.name(), ctx.snapshot)
+										: resolveRelTgtDom(rr.name(), ctx.snapshot);
+								domByPred.put(pred, outDom);
+								baseVarByPred.put(pred, ctx.bind("empty", "(empty-frontier " + q(outDom) + ")"));
+								progress = true;
+								break;
+							}
+						}
+					}
+					if (domByPred.containsKey(pred)) {
+						break;
+					}
 				}
 			}
 		}
-		Deque<String> queue = new ArrayDeque<>();
-		for (Map.Entry<String, Integer> e : inDegree.entrySet()) {
-			if (e.getValue() == 0) {
-				queue.add(e.getKey());
-			}
-		}
-		List<String> order = new ArrayList<>();
-		while (!queue.isEmpty()) {
-			String cur = queue.poll();
-			order.add(cur);
-			for (String nxt : revDeps.get(cur)) {
-				int d = inDegree.get(nxt) - 1;
-				inDegree.put(nxt, d);
-				if (d == 0) {
-					queue.add(nxt);
-				}
-			}
-		}
-		if (order.size() != idbNodes.size()) {
+		if (domByPred.size() < scc.size()) {
 			throw new UnsupportedOperationException(
-					"Mutually recursive Datalog predicates are not supported in ImpScm v0.11");
+					"UNSUPPORTED_DATALOG_FRAGMENT: unable to infer domain for mutually recursive SCC " + scc);
 		}
-		return order;
+		// Bind loop state variables inside a sub-context to construct each step
+		// expression
+		Map<String, String> loopVars = new LinkedHashMap<>();
+		for (String pred : scc) {
+			String lv = ctx.fresh("scc_" + pred);
+			loopVars.put(pred, lv);
+			ctx.idbFrontiers.put(pred, new LoweredFrontier(lv, domByPred.get(pred)));
+		}
+		List<String> stepExprs = new ArrayList<>();
+		for (String pred : scc) {
+			List<String> stepLets = new ArrayList<>();
+			ScmEmitCtx subCtx = new ScmEmitCtx(ctx.snapshot, ctx.paramDecls, ctx.nodeOrFrontierHints, ctx.seeds,
+					ctx.denyNodes);
+			subCtx.idbFrontiers.putAll(ctx.idbFrontiers);
+			subCtx.seedDomain = ctx.seedDomain;
+			subCtx.tmpCounter = ctx.tmpCounter;
+			LoweredFrontier stepF = lowerNonRecursivePredicate(pred + "_step", rulesByHead.get(pred), subCtx, null);
+			ctx.tmpCounter = subCtx.tmpCounter;
+			String unionVar = subCtx.bind("scc_u", "(set-union " + loopVars.get(pred) + " " + stepF.varName() + ")");
+			stepLets.addAll(subCtx.letBindings);
+			StringBuilder sb = new StringBuilder("(let (");
+			for (int i = 0; i < stepLets.size(); i++) {
+				if (i > 0)
+					sb.append(' ');
+				sb.append(stepLets.get(i));
+			}
+			sb.append(") ").append(unionVar).append(')');
+			stepExprs.add(sb.toString());
+		}
+		// Emit fixpoint-multi for each SCC predicate (converged frontiers bound in
+		// ctx.idbFrontiers)
+		StringBuilder bindsSb = new StringBuilder("(");
+		for (int i = 0; i < scc.size(); i++) {
+			if (i > 0)
+				bindsSb.append(' ');
+			String p = scc.get(i);
+			bindsSb.append('(').append(loopVars.get(p)).append(' ').append(baseVarByPred.get(p)).append(')');
+		}
+		bindsSb.append(')');
+		StringBuilder stepSb = new StringBuilder("(step");
+		for (String se : stepExprs) {
+			stepSb.append(' ').append(se);
+		}
+		stepSb.append(')');
+		for (String pred : scc) {
+			String fpExpr = "(fixpoint-multi " + bindsSb + " :max-iters 100 " + stepSb + " " + loopVars.get(pred) + ")";
+			String resVar = ctx.bind("fp_" + pred, fpExpr);
+			ctx.idbFrontiers.put(pred, new LoweredFrontier(resVar, domByPred.get(pred)));
+		}
 	}
 
 	private static LoweredFrontier lowerNonRecursivePredicate(String pred, List<ParsedRule> predRules, ScmEmitCtx ctx,
@@ -577,8 +808,8 @@ public final class ImpLogCompiler {
 	private static LoweredFrontier lowerSingleRule(ParsedRule rule, ScmEmitCtx ctx, LoweredFrontier overrideStart) {
 		int headArity = rule.headArgs().size();
 		if (headArity < 1 || headArity > 2) {
-			throw new UnsupportedOperationException(
-					"Unsupported Datalog head arity " + headArity + " for '" + rule.headPredicate() + "'");
+			throw new UnsupportedOperationException("UNSUPPORTED_DATALOG_FRAGMENT: Unsupported Datalog head arity "
+					+ headArity + " for '" + rule.headPredicate() + "'");
 		}
 		for (String ha : rule.headArgs()) {
 			if (parseLongOpt(ha).isEmpty()) {
@@ -660,6 +891,21 @@ public final class ImpLogCompiler {
 		String startF = null;
 		String startDom = null;
 		boolean startIsSingleton = false;
+
+		// If the rule begins by chaining through a previously-lowered or SCC IDB
+		// predicate (e.g., even(X, Z) :- odd(X, Y), NEXT(Y, Z)), seed curF/curVar
+		// from that IDB frontier before stepping through remEdges.
+		for (int i = 0; i < remIdb.size(); i++) {
+			ParsedAtom ia = remIdb.get(i);
+			LoweredFrontier lf = ctx.idbFrontiers.get(ia.predicate());
+			if (lf != null && ia.args().size() == 2 && ia.args().get(0).equals(curVar)) {
+				remIdb.remove(i);
+				curF = lf.varName();
+				curDom = lf.domainName();
+				curVar = ia.args().get(1);
+				break;
+			}
+		}
 
 		while (!remEdges.isEmpty()) {
 			// Find the unique edge atom connected to curVar
