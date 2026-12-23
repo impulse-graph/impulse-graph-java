@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -1118,10 +1119,6 @@ public final class ImpKCompiler {
 	public static String lowerToImpScheme(String script, ImpulseGraphSnapshot snapshot,
 			Map<String, String> explicitParamTypes) {
 		Objects.requireNonNull(script, "script must not be null");
-		List<ImpKStatement> stmts = parse(script);
-		if (stmts.isEmpty()) {
-			throw new IllegalArgumentException("PARSE_ERROR: empty ImpK script");
-		}
 		Map<String, String> paramDecls = new LinkedHashMap<>();
 		Set<String> vectorParams = new LinkedHashSet<>();
 		if (explicitParamTypes != null) {
@@ -1138,6 +1135,65 @@ public final class ImpKCompiler {
 					vectorParams.add(pname);
 				}
 			}
+		}
+
+		// Pre-extract v1 directives & orthogonal forms (param, collect, spmv,
+		// vec_fill, repeat, fixpoint, implog, impscm) while preserving statement order.
+		List<String> rawLines = splitV1Lines(script);
+		String explicitCollectVar = null;
+		String explicitCollectMode = null;
+		Map<String, String> v1DirectBindings = new LinkedHashMap<>();
+		Map<String, ValKind> v1DirectKinds = new LinkedHashMap<>();
+		StringBuilder filteredScript = new StringBuilder();
+		int v1Idx = 0;
+		for (String rawLine : rawLines) {
+			String trimmed = rawLine.trim();
+			if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("//")) {
+				continue;
+			}
+			if (trimmed.startsWith("param ")) {
+				String rest = trimmed.substring(6).trim();
+				int colon = rest.indexOf(':');
+				if (colon <= 0) {
+					throw new IllegalArgumentException("PARSE_ERROR: param expects 'param $name : type'");
+				}
+				String pname = rest.substring(0, colon).trim();
+				if (!pname.startsWith("$"))
+					pname = "$" + pname;
+				ExprLowerer.validateParamName(pname);
+				String ty = normalizeV1ParamType(rest.substring(colon + 1).trim());
+				paramDecls.put(pname, ty);
+				if (ty.startsWith("(vec "))
+					vectorParams.add(pname);
+				continue;
+			}
+			if (trimmed.startsWith("collect ")) {
+				String rest = trimmed.substring(8).trim();
+				while (rest.endsWith(";"))
+					rest = rest.substring(0, rest.length() - 1).trim();
+				String[] toks = rest.split("\\s+");
+				explicitCollectVar = ExprLowerer.validateIdentifier(toks[0], "collect target");
+				if (toks.length >= 2 && toks[1].startsWith(":")) {
+					explicitCollectMode = toks[1];
+				}
+				continue;
+			}
+			V1ParsedLine v1 = tryLowerV1Assignment(trimmed, snapshot, paramDecls);
+			if (v1 != null) {
+				String marker = "__v1_" + (++v1Idx) + "_" + v1.target;
+				v1DirectBindings.put(marker, v1.scmRhs);
+				v1DirectKinds.put(marker, v1.kind);
+				// Emit a harmless placeholder assignment so ordering with standard statements
+				// is preserved 100%
+				filteredScript.append(v1.target).append(" = ").append(marker).append('\n');
+				continue;
+			}
+			filteredScript.append(trimmed).append('\n');
+		}
+
+		List<ImpKStatement> stmts = parse(filteredScript.toString());
+		if (stmts.isEmpty()) {
+			throw new IllegalArgumentException("PARSE_ERROR: empty ImpK script");
 		}
 
 		List<String> letBindings = new ArrayList<>();
@@ -1157,6 +1213,20 @@ public final class ImpKCompiler {
 			String loweredRhs;
 			ValKind kind;
 			String outDom = null;
+
+			String v1Marker = (s.exprText() != null) ? s.exprText().trim() : "";
+			if (v1DirectBindings.containsKey(v1Marker)) {
+				loweredRhs = v1DirectBindings.get(v1Marker);
+				kind = v1DirectKinds.get(v1Marker);
+				letBindings.add("[" + target + " " + loweredRhs + "]");
+				varKinds.put(target, kind);
+				if (kind == ValKind.VEC) {
+					vectorVars.add(target);
+				}
+				lastTarget = target;
+				lastKind = kind;
+				continue;
+			}
 
 			switch (s.opType()) {
 				case LOAD_ATTR -> {
@@ -1588,12 +1658,20 @@ public final class ImpKCompiler {
 			}
 			scm.append(letBindings.get(i));
 		}
+		if (explicitCollectVar != null) {
+			if (!varKinds.containsKey(explicitCollectVar)) {
+				throw new IllegalArgumentException(
+						"PARSE_ERROR: collect target '" + explicitCollectVar + "' is not defined");
+			}
+			lastTarget = explicitCollectVar;
+			lastKind = varKinds.get(explicitCollectVar);
+		}
 		if (lastKind == ValKind.LANE_FRONTIER) {
 			// Return final LANE_FRONTIER directly without invalid 1-bit (collect ...);
 			// ImpScmCompiler records finalFReg for DefaultQueryResult.
 			scm.append(")\n    ").append(lastTarget).append("))");
 		} else {
-			String collectMode = switch (lastKind) {
+			String collectMode = (explicitCollectMode != null) ? explicitCollectMode : switch (lastKind) {
 				case FRONTIER -> ":frontier-bitset";
 				case VEC -> ":vec";
 				case SCALAR -> ":scalar";
@@ -1603,6 +1681,244 @@ public final class ImpKCompiler {
 					.append(lastTarget).append(")))");
 		}
 		return scm.toString();
+	}
+
+	private record V1ParsedLine(String target, String scmRhs, ValKind kind) {
+	}
+
+	private static List<String> splitV1Lines(String script) {
+		List<String> out = new ArrayList<>();
+		StringBuilder cur = new StringBuilder();
+		int paren = 0;
+		boolean inStr = false;
+		for (String line : script.split("\\r?\\n")) {
+			if (cur.length() > 0)
+				cur.append('\n');
+			cur.append(line);
+			for (int i = 0; i < line.length(); i++) {
+				char c = line.charAt(i);
+				if (c == '"' && (i == 0 || line.charAt(i - 1) != '\\')) {
+					inStr = !inStr;
+				} else if (!inStr) {
+					if (c == '(')
+						paren++;
+					else if (c == ')' && paren > 0)
+						paren--;
+				}
+			}
+			if (!inStr && paren == 0) {
+				out.add(cur.toString());
+				cur.setLength(0);
+			}
+		}
+		if (cur.length() > 0)
+			out.add(cur.toString());
+		return out;
+	}
+
+	private static String normalizeV1ParamType(String raw) {
+		String t = raw.trim();
+		if (t.startsWith("("))
+			return t;
+		if (t.startsWith("id(") && t.endsWith(")")) {
+			String inner = t.substring(3, t.length() - 1).trim();
+			return "(id " + (inner.startsWith("\"") ? inner : q(inner)) + ")";
+		}
+		if (t.startsWith("frontier(") && t.endsWith(")")) {
+			String inner = t.substring(9, t.length() - 1).trim();
+			return "(frontier " + (inner.startsWith("\"") ? inner : q(inner)) + ")";
+		}
+		if (t.startsWith("vec(") && t.endsWith(")")) {
+			String inner = t.substring(4, t.length() - 1).trim();
+			String[] parts = inner.split(",");
+			if (parts.length == 2) {
+				String a = parts[0].trim(), b = parts[1].trim();
+				return "(vec " + a + " " + (b.startsWith("\"") ? b : q(b)) + ")";
+			}
+			return "(vec " + inner + ")";
+		}
+		return ExprLowerer.normalizeParamType(t);
+	}
+
+	private static List<String> splitV1Args(String s) {
+		List<String> out = new ArrayList<>();
+		StringBuilder cur = new StringBuilder();
+		int depth = 0;
+		boolean inStr = false;
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (c == '"' && (i == 0 || s.charAt(i - 1) != '\\'))
+				inStr = !inStr;
+			if (!inStr) {
+				if (c == '(' || c == '[')
+					depth++;
+				else if ((c == ')' || c == ']') && depth > 0)
+					depth--;
+				else if ((c == ',' || c == ';') && depth == 0) {
+					out.add(cur.toString().trim());
+					cur.setLength(0);
+					continue;
+				}
+			}
+			cur.append(c);
+		}
+		if (cur.length() > 0)
+			out.add(cur.toString().trim());
+		return out;
+	}
+
+	private static String unquoteStr(String s) {
+		String t = s.trim();
+		if (t.length() >= 2 && t.startsWith("\"") && t.endsWith("\"")) {
+			StringBuilder out = new StringBuilder(t.length() - 2);
+			for (int i = 1; i + 1 < t.length(); i++) {
+				char c = t.charAt(i);
+				if (c == '\\' && i + 2 < t.length()) {
+					char esc = t.charAt(++i);
+					switch (esc) {
+						case 'n' -> out.append('\n');
+						case 'r' -> out.append('\r');
+						case 't' -> out.append('\t');
+						default -> out.append(esc);
+					}
+				} else {
+					out.append(c);
+				}
+			}
+			return out.toString();
+		}
+		return t;
+	}
+
+	private static V1ParsedLine tryLowerV1Assignment(String line, ImpulseGraphSnapshot snapshot,
+			Map<String, String> paramDecls) {
+		int eq = line.indexOf('=');
+		if (eq <= 0 || (eq + 1 < line.length() && line.charAt(eq + 1) == '='))
+			return null;
+		String lhs = line.substring(0, eq).trim();
+		if (lhs.contains(":") || lhs.contains(" ") || lhs.contains("("))
+			return null;
+		String rhs = line.substring(eq + 1).trim();
+		while (rhs.endsWith(";"))
+			rhs = rhs.substring(0, rhs.length() - 1).trim();
+		int lp = rhs.indexOf('(');
+		if (lp <= 0 || !rhs.endsWith(")"))
+			return null;
+		String fn = rhs.substring(0, lp).trim().toLowerCase(Locale.ROOT);
+		String inner = rhs.substring(lp + 1, rhs.length() - 1).trim();
+
+		if ("implog".equals(fn)) {
+			String src = unquoteStr(inner);
+			return new V1ParsedLine(lhs, "(implog " + q(src) + ")", ValKind.FRONTIER);
+		}
+		if ("impscm".equals(fn)) {
+			String expr = unquoteStr(inner);
+			ValKind k = expr.startsWith("(seed ") || expr.startsWith("(domain-all ") || expr.startsWith("(walk ")
+					|| expr.startsWith("(set-") || expr.startsWith("(node-filter ") ? ValKind.FRONTIER : ValKind.VEC;
+			return new V1ParsedLine(lhs, expr, k);
+		}
+		if ("vec_fill".equals(fn)) {
+			List<String> args = splitV1Args(inner);
+			if (args.size() != 3)
+				throw new IllegalArgumentException("PARSE_ERROR: vec_fill(\"Dom\", type, val)");
+			String dom = unquoteStr(args.get(0));
+			return new V1ParsedLine(lhs, "(vec-fill " + q(dom) + " " + args.get(1) + " " + args.get(2) + ")",
+					ValKind.VEC);
+		}
+		if ("spmv".equals(fn)) {
+			List<String> args = splitV1Args(inner);
+			if (args.size() < 2)
+				throw new IllegalArgumentException("PARSE_ERROR: spmv(REL, vec, ...)");
+			String rel = resolveRequiredRelation(unquoteStr(args.get(0)), snapshot);
+			String vecArg = args.get(1).trim();
+			String dir = ":fwd";
+			String semiring = ":plus-times";
+			String edgeAttr = null;
+			String maskArg = null;
+			String accumArg = null;
+			boolean isDag = false;
+			for (int i = 2; i < args.size(); i++) {
+				String a = args.get(i);
+				int aeq = a.indexOf('=');
+				if (aeq > 0) {
+					String k = a.substring(0, aeq).trim().toLowerCase(Locale.ROOT);
+					String v = unquoteStr(a.substring(aeq + 1).trim());
+					switch (k) {
+						case "dir" -> dir = v.startsWith(":") ? v : ":" + v;
+						case "semiring" -> semiring = ":" + v.replace('_', '-').replaceFirst("^:", "");
+						case "edge_attr", "weight" -> edgeAttr = v;
+						case "mask" -> maskArg = v;
+						case "accum" -> accumArg = v;
+						case "dag" -> isDag = "true".equalsIgnoreCase(v);
+						default -> throw new IllegalArgumentException("PARSE_ERROR: unknown spmv option '" + k + "'");
+					}
+				}
+			}
+			String dom = ":rev".equals(dir) ? resolveRelTgtDom(rel, snapshot) : resolveRelSrcDom(rel, snapshot);
+			StringBuilder sb = new StringBuilder("(spmv ").append(dir).append(' ').append(semiring).append(' ')
+					.append(q(rel)).append(" (domain-all ").append(q(dom)).append(") ").append(vecArg);
+			if (edgeAttr != null)
+				sb.append(" :edge-attr ").append(q(edgeAttr));
+			if (maskArg != null)
+				sb.append(" :mask ").append(maskArg);
+			if (accumArg != null)
+				sb.append(" :accum ").append(accumArg);
+			if (isDag)
+				sb.append(" :dag");
+			sb.append(')');
+			return new V1ParsedLine(lhs, sb.toString(), ValKind.VEC);
+		}
+		if ("repeat".equals(fn)) {
+			List<String> args = splitV1Args(inner);
+			if (args.size() != 4)
+				throw new IllegalArgumentException("PARSE_ERROR: repeat(count, var, init, body)");
+			String countExpr = args.get(0);
+			String vname = ExprLowerer.validateIdentifier(args.get(1), "loop var");
+			String initExpr = lowerInlineV1Expr(args.get(2), snapshot, paramDecls);
+			String bodyExpr = lowerInlineV1Expr(args.get(3), snapshot, paramDecls);
+			return new V1ParsedLine(lhs, "(repeat " + countExpr + " (" + vname + " " + initExpr + ") " + bodyExpr + ")",
+					ValKind.VEC);
+		}
+		if ("fixpoint".equals(fn)) {
+			List<String> args = splitV1Args(inner);
+			if (args.size() < 3)
+				throw new IllegalArgumentException("PARSE_ERROR: fixpoint(var, init, body [, max_iters=N] [, eps=E])");
+			String vname = ExprLowerer.validateIdentifier(args.get(0), "loop var");
+			String initExpr = lowerInlineV1Expr(args.get(1), snapshot, paramDecls);
+			String bodyExpr = lowerInlineV1Expr(args.get(2), snapshot, paramDecls);
+			String maxIters = "100";
+			String eps = null;
+			for (int i = 3; i < args.size(); i++) {
+				String a = args.get(i);
+				int aeq = a.indexOf('=');
+				if (aeq > 0) {
+					String k = a.substring(0, aeq).trim().toLowerCase(Locale.ROOT);
+					String v = a.substring(aeq + 1).trim();
+					if ("max_iters".equals(k))
+						maxIters = v;
+					else if ("eps".equals(k))
+						eps = v;
+				}
+			}
+			StringBuilder sb = new StringBuilder("(fixpoint (").append(vname).append(' ').append(initExpr)
+					.append(") :max-iters ").append(maxIters);
+			if (eps != null)
+				sb.append(" :eps ").append(eps);
+			sb.append(' ').append(bodyExpr).append(')');
+			return new V1ParsedLine(lhs, sb.toString(), ValKind.VEC);
+		}
+		return null;
+	}
+
+	private static String lowerInlineV1Expr(String expr, ImpulseGraphSnapshot snapshot,
+			Map<String, String> paramDecls) {
+		String t = expr.trim();
+		if (t.startsWith("(") && t.endsWith(")"))
+			return t;
+		V1ParsedLine nested = tryLowerV1Assignment("__tmp = " + t, snapshot, paramDecls);
+		if (nested != null)
+			return nested.scmRhs;
+		return ExprLowerer.lowerExpr(t, id -> id, (v, m) -> "(attr " + v + " " + q(m) + ")");
 	}
 
 	private static String validateVarOrParam(String name, String kind) {

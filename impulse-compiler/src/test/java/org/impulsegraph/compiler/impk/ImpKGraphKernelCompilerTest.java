@@ -235,4 +235,83 @@ public class ImpKGraphKernelCompilerTest {
 			}
 		}
 	}
+
+	@Test
+	@DisplayName("ImpK v1 structured loops (repeat + fixpoint), ImpLog v1 mutual recursion, and cross-DSL composition")
+	void testImpKAndImpLogV1AndCrossDsl() {
+		try (OffHeapArena arena = OffHeapArena.ofConfined()) {
+			GraphSnapshot dag = buildDirectedChain(arena);
+			GraphSnapshot undir = buildUndirectedTriangleTail(arena);
+
+			// 1. ImpK v1 repeat + fixpoint + vec_fill + spmv + collect
+			String repeatSrc = """
+					r0 = vec_fill("Node", f64, 1.0)
+					r = repeat(3, v, r0, spmv(NEXT, v, dir=fwd, semiring=plus_times))
+					collect r :vec
+					""";
+			ImpulseWorkspace wsRep = runImpK(repeatSrc, dag);
+			assertThat(Arrays.copyOf(wsRep.outputs.get(0).f64Data, 4)).containsExactly(0.0, 0.0, 0.0, 1.0);
+
+			String fixSrc = """
+					r0 = vec_fill("Node", f64, 1.0)
+					r = fixpoint(v, r0, spmv(NEXT, v, dir=fwd, semiring=plus_times), max_iters=10, eps=1e-9)
+					collect r :vec
+					""";
+			ImpulseWorkspace wsFix = runImpK(fixSrc, dag);
+			assertThat(Arrays.copyOf(wsFix.outputs.get(0).f64Data, 4)).containsExactly(0.0, 0.0, 0.0, 0.0);
+
+			// 2. ImpLog v1 mutual recursion (Tarjan SCC -> fixpoint-multi) + multi-line +
+			// .decl + ?-
+			String mutualSrc = """
+					.decl NEXT(X: Node, Y: Node)
+					.seed(0)
+					odd(X, Y) :-
+					  NEXT(X, Y).
+					odd(X, Z) :- even(X, Y), NEXT(Y, Z).
+					even(X, Z) :- odd(X, Y), NEXT(Y, Z).
+					?- even(0, Y).
+					""";
+			String logScm = org.impulsegraph.compiler.datalog.ImpLogCompiler.lowerToImpScheme(mutualSrc, dag);
+			ImpScmCompiler.CompileResult logProg = ImpScmCompiler.compile(logScm, dag);
+			ImpulseSnapshotView dagView = ImpulseSnapshotAdapter.from(dag);
+			ImpulseInterpreter.SnapshotBinding dagBinding = new ImpulseInterpreter.SnapshotBinding(
+					new int[]{(int) dag.getDomain("Node").nodeCount()}, dagView);
+			ImpulseWorkspace wsLog = new ImpulseWorkspace(16);
+			ImpulseInterpreter.execute(logProg.codeWords(), dagBinding, wsLog);
+			assertThat(wsLog.status).isEqualTo(ImpulseIsaTables.IMPULSE_VM_OK);
+			assertThat(wsLog.outputs.get(0).length).isEqualTo(1);
+			assertThat(wsLog.outputs.get(0).i64Data[0]).isEqualTo(2L);
+
+			// Negative: 3-ary head -> UNSUPPORTED_DATALOG_FRAGMENT
+			assertThatThrownBy(() -> org.impulsegraph.compiler.datalog.ImpLogCompiler
+					.lowerToImpScheme(".seed(0)\ntri(X, Y, Z) :- NEXT(X, Y), NEXT(Y, Z).", dag))
+					.isInstanceOf(UnsupportedOperationException.class)
+					.hasMessageContaining("UNSUPPORTED_DATALOG_FRAGMENT");
+
+			// 3. Cross-DSL: ImpK embedding ImpLog -> bfs_levels
+			String crossImpK = """
+					s = implog(".seed(0)\\nstart(X, Y) :- NEXT(X, Y).")
+					d = bfs_levels(NEXT, s)
+					collect d :vec
+					""";
+			ImpulseWorkspace wsCross = runImpK(crossImpK, dag);
+			assertThat(Arrays.copyOf(wsCross.outputs.get(0).i64Data, 4)).containsExactly(-1L, 0L, 1L, 2L);
+
+			// 4. Cross-DSL: ImpScheme embedding ImpLog + ImpK
+			String crossScm = """
+					(query
+					  (let ([f (implog ".seed(0)\\nstart(X, Y) :- EDGE(X, Y).")]
+					        [t (impk "t = triangles(EDGE)")])
+					    (collect :scalar "t" t)))
+					""";
+			ImpScmCompiler.CompileResult scmProg = ImpScmCompiler.compile(crossScm, undir);
+			ImpulseSnapshotView undirView = ImpulseSnapshotAdapter.from(undir);
+			ImpulseInterpreter.SnapshotBinding undirBinding = new ImpulseInterpreter.SnapshotBinding(
+					new int[]{(int) undir.getDomain("Node").nodeCount()}, undirView);
+			ImpulseWorkspace wsScm = new ImpulseWorkspace(16);
+			ImpulseInterpreter.execute(scmProg.codeWords(), undirBinding, wsScm);
+			assertThat(wsScm.status).isEqualTo(ImpulseIsaTables.IMPULSE_VM_OK);
+			assertThat(wsScm.outputs.get(0).i64Data[0]).isEqualTo(1L);
+		}
+	}
 }

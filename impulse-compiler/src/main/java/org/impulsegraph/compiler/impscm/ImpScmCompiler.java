@@ -3998,6 +3998,45 @@ public final class ImpScmCompiler {
 				}
 				return;
 			}
+			if (h.kind == Kind.SYMBOL && "repeat".equals(h.text) && node.elems.size() == 4
+					&& node.elems.get(2).kind == Kind.LIST && node.elems.get(2).elems.size() == 2) {
+				recordSymbolLastUse(node.elems.get(1), stepIdx, lastUse, shadowed);
+				recordSymbolLastUse(node.elems.get(2).elems.get(1), stepIdx, lastUse, shadowed);
+				Set<String> inner = (shadowed == null) ? new HashSet<>() : new HashSet<>(shadowed);
+				if (node.elems.get(2).elems.get(0).kind == Kind.SYMBOL) {
+					inner.add(node.elems.get(2).elems.get(0).text);
+				}
+				recordSymbolLastUse(node.elems.get(3), stepIdx, lastUse, inner);
+				return;
+			}
+			if (h.kind == Kind.SYMBOL && "fixpoint".equals(h.text) && node.elems.size() >= 3
+					&& node.elems.get(1).kind == Kind.LIST && node.elems.get(1).elems.size() == 2) {
+				recordSymbolLastUse(node.elems.get(1).elems.get(1), stepIdx, lastUse, shadowed);
+				Set<String> inner = (shadowed == null) ? new HashSet<>() : new HashSet<>(shadowed);
+				if (node.elems.get(1).elems.get(0).kind == Kind.SYMBOL) {
+					inner.add(node.elems.get(1).elems.get(0).text);
+				}
+				for (int i = 2; i < node.elems.size(); i++) {
+					recordSymbolLastUse(node.elems.get(i), stepIdx, lastUse, inner);
+				}
+				return;
+			}
+			if (h.kind == Kind.SYMBOL && "fixpoint-multi".equals(h.text) && node.elems.size() >= 4
+					&& node.elems.get(1).kind == Kind.LIST) {
+				Set<String> inner = (shadowed == null) ? new HashSet<>() : new HashSet<>(shadowed);
+				for (SExpr bnd : node.elems.get(1).elems) {
+					if (bnd.kind == Kind.LIST && bnd.elems.size() == 2) {
+						recordSymbolLastUse(bnd.elems.get(1), stepIdx, lastUse, shadowed);
+						if (bnd.elems.get(0).kind == Kind.SYMBOL) {
+							inner.add(bnd.elems.get(0).text);
+						}
+					}
+				}
+				for (int i = 2; i < node.elems.size(); i++) {
+					recordSymbolLastUse(node.elems.get(i), stepIdx, lastUse, inner);
+				}
+				return;
+			}
 			if (h.kind == Kind.SYMBOL && "lambda".equals(h.text) && node.elems.size() >= 3
 					&& node.elems.get(1).kind == Kind.LIST) {
 				Set<String> inner = (shadowed == null) ? new HashSet<>() : new HashSet<>(shadowed);
@@ -6541,7 +6580,363 @@ public final class ImpScmCompiler {
 					pinnedFMask = savedPinF;
 				}
 			}
+			if ("repeat".equals(head)) {
+				// (repeat count (var init-expr) body-expr)
+				requireArity(e, 4, "repeat");
+				SExpr bind = e.elems.get(2);
+				if (bind.kind != Kind.LIST || bind.elems.size() != 2 || bind.elems.get(0).kind != Kind.SYMBOL) {
+					throw new IllegalArgumentException("PARSE_ERROR: (repeat count (var init-expr) body-expr)");
+				}
+				String vname = bind.elems.get(0).text;
+				int savedPinR = pinnedRMask, savedPinF = pinnedFMask, savedPinV = pinnedVMask;
+				try {
+					TypedVal initV = eval(bind.elems.get(1));
+					if (e.elems.get(1).kind == Kind.INT && e.elems.get(1).iVal == 0L) {
+						return initV;
+					}
+					if (initV.bank.isAnyFrontier())
+						pinF(initV);
+					else if (initV.bank.isVec())
+						pinV(initV);
+					else
+						pinR(initV);
+					TypedVal stateV;
+					if (initV.bank.isAnyFrontier()) {
+						int sr = allocPinnedF();
+						b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_F, 0, sr, initV.reg, 0, 0, 0);
+						stateV = (initV.bank == ValBank.LANE_FRONTIER)
+								? TypedVal.laneFrontier(sr, initV.domId)
+								: TypedVal.frontier(sr, initV.domId);
+					} else if (initV.bank.isVec()) {
+						int sr = allocPinnedV();
+						b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_V, 0, sr, initV.reg, 0, 0, 0);
+						stateV = initV.bank.isDecimal()
+								? TypedVal.vecDecimal(sr, initV.domId, initV.precision, initV.scale)
+								: TypedVal.vec(initV.bank, sr, initV.domId);
+					} else {
+						int sr = allocPinnedR();
+						b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_R, 0, sr, initV.reg, 0, 0, 0);
+						stateV = initV.bank.isDecimal()
+								? TypedVal.decimal(sr, initV.precision, initV.scale)
+								: TypedVal.scalar(initV.bank, sr);
+					}
+					int cntR = allocPinnedR();
+					int jccSkipPc = -1;
+					if (e.elems.get(1).kind == Kind.INT) {
+						if (e.elems.get(1).iVal < 0L) {
+							throw new IllegalArgumentException("PARSE_ERROR: repeat count must be >= 0");
+						}
+						b.emitLoadConstI64(cntR, e.elems.get(1).iVal);
+					} else {
+						TypedVal cv = eval(e.elems.get(1));
+						if (!cv.bank.isScalar() || !cv.bank.isInt()) {
+							throw new IllegalArgumentException("TYPE_MISMATCH: repeat count must be scalar integer");
+						}
+						b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_R, 0, cntR, cv.reg, 0, 0, 0);
+						jccSkipPc = b.pc();
+						b.emit(ImpulseIsaTables.OP_JCC, ImpulseIsaTables.SUBOP_JCC_JFALSE_OR_NULL_R, 0, 0, cntR, 0, 0,
+								0);
+					}
+					int loopHead = b.pc();
+					TypedVal prev = env.put(vname, stateV);
+					TypedVal nextV;
+					try {
+						nextV = eval(e.elems.get(3));
+					} finally {
+						if (prev != null)
+							env.put(vname, prev);
+						else
+							env.remove(vname);
+					}
+					if (nextV.bank != stateV.bank || nextV.domId != stateV.domId) {
+						throw new IllegalArgumentException("TYPE_MISMATCH: repeat body type/domain must match state");
+					}
+					int movSub = stateV.bank.isAnyFrontier()
+							? ImpulseIsaTables.SUBOP_MOV_F
+							: (stateV.bank.isVec() ? ImpulseIsaTables.SUBOP_MOV_V : ImpulseIsaTables.SUBOP_MOV_R);
+					b.emit(ImpulseIsaTables.OP_MOV, movSub, 0, stateV.reg, nextV.reg, 0, 0, 0);
+					int decrPc = b.pc();
+					b.emit(ImpulseIsaTables.OP_LOOP_DECR, ImpulseIsaTables.SUBOP_LOOP_DECR_DECR, 0, cntR, 0, 0, 0,
+							loopHead - decrPc);
+					if (jccSkipPc >= 0) {
+						b.patchImm32(jccSkipPc, b.pc() - jccSkipPc);
+					}
+					return stateV;
+				} finally {
+					pinnedRMask = savedPinR;
+					pinnedFMask = savedPinF;
+					pinnedVMask = savedPinV;
+				}
+			}
+			if ("fixpoint".equals(head)) {
+				// (fixpoint (var init-expr) [:max-iters N] [:eps E] body-expr)
+				requireMinArity(e, 3, "fixpoint");
+				SExpr bind = e.elems.get(1);
+				if (bind.kind != Kind.LIST || bind.elems.size() != 2 || bind.elems.get(0).kind != Kind.SYMBOL) {
+					throw new IllegalArgumentException(
+							"PARSE_ERROR: (fixpoint (var init-expr) [:max-iters N] [:eps E] body-expr)");
+				}
+				String vname = bind.elems.get(0).text;
+				long maxIters = 100L;
+				double eps = 0.0;
+				int idx = 2;
+				while (idx + 2 < e.elems.size() && e.elems.get(idx).kind == Kind.KEYWORD) {
+					String kw = e.elems.get(idx).text;
+					if (":max-iters".equals(kw)) {
+						maxIters = requireInt(e.elems.get(idx + 1), "fixpoint :max-iters");
+						if (maxIters <= 0L) {
+							throw new IllegalArgumentException("PARSE_ERROR: :max-iters must be positive");
+						}
+						idx += 2;
+					} else if (":eps".equals(kw)) {
+						SExpr ev = e.elems.get(idx + 1);
+						if (ev.kind == Kind.FLOAT)
+							eps = ev.fVal;
+						else if (ev.kind == Kind.INT)
+							eps = (double) ev.iVal;
+						else
+							throw new IllegalArgumentException("PARSE_ERROR: :eps must be numeric literal");
+						idx += 2;
+					} else {
+						throw new IllegalArgumentException("PARSE_ERROR: unknown fixpoint option '" + kw + "'");
+					}
+				}
+				if (idx + 1 != e.elems.size()) {
+					throw new IllegalArgumentException("PARSE_ERROR: fixpoint expects single body expression");
+				}
+				int savedPinR = pinnedRMask, savedPinF = pinnedFMask, savedPinV = pinnedVMask;
+				try {
+					TypedVal initV = eval(bind.elems.get(1));
+					if (initV.bank.isAnyFrontier())
+						pinF(initV);
+					else if (initV.bank.isVec())
+						pinV(initV);
+					else
+						pinR(initV);
+					boolean isF = initV.bank.isAnyFrontier();
+					boolean isV = initV.bank.isVec()
+							&& (initV.bank.isFloat() || initV.bank.isInt() || initV.bank.isDecimal());
+					if (!isF && !isV) {
+						throw new IllegalArgumentException(
+								"TYPE_MISMATCH: fixpoint state must be frontier, lane-frontier, or numeric vector");
+					}
+					TypedVal stateV;
+					if (isF) {
+						int sr = allocPinnedF();
+						b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_F, 0, sr, initV.reg, 0, 0, 0);
+						stateV = (initV.bank == ValBank.LANE_FRONTIER)
+								? TypedVal.laneFrontier(sr, initV.domId)
+								: TypedVal.frontier(sr, initV.domId);
+					} else {
+						int sr = allocPinnedV();
+						b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_V, 0, sr, initV.reg, 0, 0, 0);
+						stateV = initV.bank.isDecimal()
+								? TypedVal.vecDecimal(sr, initV.domId, initV.precision, initV.scale)
+								: TypedVal.vec(initV.bank, sr, initV.domId);
+					}
+					int cntR = allocPinnedR();
+					b.emitLoadConstI64(cntR, maxIters);
+					int epsR = 0, l1R = 0;
+					if (isV) {
+						epsR = allocPinnedR();
+						l1R = allocPinnedR();
+						b.emitLoadConstF64(epsR, eps);
+					}
+					int loopHead = b.pc();
+					TypedVal prev = env.put(vname, stateV);
+					TypedVal nextV;
+					try {
+						nextV = eval(e.elems.get(idx));
+					} finally {
+						if (prev != null)
+							env.put(vname, prev);
+						else
+							env.remove(vname);
+					}
+					if (nextV.bank != stateV.bank || nextV.domId != stateV.domId) {
+						throw new IllegalArgumentException("TYPE_MISMATCH: fixpoint body type/domain must match state");
+					}
+					if (isF) {
+						b.emit(ImpulseIsaTables.OP_STABLE_CHECK, ImpulseIsaTables.SUBOP_STABLE_CHECK_FRONTIER_EQ, 0, 0,
+								stateV.reg, nextV.reg, 0, 0);
+						b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_F, 0, stateV.reg, nextV.reg, 0, 0,
+								0);
+					} else {
+						b.emit(ImpulseIsaTables.OP_STABLE_CHECK, ImpulseIsaTables.SUBOP_STABLE_CHECK_VEC_L1, 0, l1R,
+								stateV.reg, nextV.reg, epsR, 0);
+						b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_V, 0, stateV.reg, nextV.reg, 0, 0,
+								0);
+					}
+					int jccExitPc = b.pc();
+					b.emit(ImpulseIsaTables.OP_JCC, ImpulseIsaTables.SUBOP_JCC_JST, 0, 0, 0, 0, 0, 0);
+					int decrPc = b.pc();
+					b.emit(ImpulseIsaTables.OP_LOOP_DECR, ImpulseIsaTables.SUBOP_LOOP_DECR_DECR, 0, cntR, 0, 0, 0,
+							loopHead - decrPc);
+					b.patchImm32(jccExitPc, b.pc() - jccExitPc);
+					return stateV;
+				} finally {
+					pinnedRMask = savedPinR;
+					pinnedFMask = savedPinF;
+					pinnedVMask = savedPinV;
+				}
+			}
+			if ("fixpoint-multi".equals(head)) {
+				// (fixpoint-multi ((v1 init1) ...) [:max-iters N] (step next1 ...) result-expr)
+				requireMinArity(e, 4, "fixpoint-multi");
+				SExpr bindsNode = e.elems.get(1);
+				if (bindsNode.kind != Kind.LIST || bindsNode.elems.isEmpty()) {
+					throw new IllegalArgumentException(
+							"PARSE_ERROR: (fixpoint-multi ((v1 init1) ...) [:max-iters N] (step next1 ...) result)");
+				}
+				long maxIters = 100L;
+				int idx = 2;
+				if (idx + 2 < e.elems.size() && e.elems.get(idx).kind == Kind.KEYWORD
+						&& ":max-iters".equals(e.elems.get(idx).text)) {
+					maxIters = requireInt(e.elems.get(idx + 1), "fixpoint-multi :max-iters");
+					if (maxIters <= 0L) {
+						throw new IllegalArgumentException("PARSE_ERROR: :max-iters must be positive");
+					}
+					idx += 2;
+				}
+				if (idx + 2 != e.elems.size() || e.elems.get(idx).kind != Kind.LIST || e.elems.get(idx).elems.isEmpty()
+						|| e.elems.get(idx).elems.get(0).kind != Kind.SYMBOL
+						|| !"step".equals(e.elems.get(idx).elems.get(0).text)) {
+					throw new IllegalArgumentException(
+							"PARSE_ERROR: fixpoint-multi expects (step next1 ...) and result-expr");
+				}
+				List<SExpr> binds = bindsNode.elems;
+				List<SExpr> stepElems = e.elems.get(idx).elems;
+				if (stepElems.size() != binds.size() + 1) {
+					throw new IllegalArgumentException(
+							"PARSE_ERROR: fixpoint-multi step count must match binding count");
+				}
+				int savedPinR = pinnedRMask, savedPinF = pinnedFMask, savedPinV = pinnedVMask;
+				String[] names = new String[binds.size()];
+				TypedVal[] states = new TypedVal[binds.size()];
+				TypedVal[] prevs = new TypedVal[binds.size()];
+				try {
+					for (int i = 0; i < binds.size(); i++) {
+						SExpr bind = binds.get(i);
+						if (bind.kind != Kind.LIST || bind.elems.size() != 2 || bind.elems.get(0).kind != Kind.SYMBOL) {
+							throw new IllegalArgumentException("PARSE_ERROR: malformed fixpoint-multi binding");
+						}
+						names[i] = bind.elems.get(0).text;
+						TypedVal iv = eval(bind.elems.get(1));
+						if (!iv.bank.isAnyFrontier()) {
+							throw new IllegalArgumentException(
+									"TYPE_MISMATCH: fixpoint-multi bindings must be frontiers");
+						}
+						int sr = allocPinnedF();
+						b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_F, 0, sr, iv.reg, 0, 0, 0);
+						states[i] = (iv.bank == ValBank.LANE_FRONTIER)
+								? TypedVal.laneFrontier(sr, iv.domId)
+								: TypedVal.frontier(sr, iv.domId);
+					}
+					int cntR = allocPinnedR();
+					b.emitLoadConstI64(cntR, maxIters);
+					int chgR = allocPinnedR();
+					for (int i = 0; i < names.length; i++) {
+						prevs[i] = env.put(names[i], states[i]);
+					}
+					int loopHead = b.pc();
+					b.emitLoadConstI64(chgR, 0L);
+					int stepPinR = pinnedRMask, stepPinF = pinnedFMask, stepPinV = pinnedVMask;
+					try {
+						TypedVal[] nexts = new TypedVal[names.length];
+						for (int i = 0; i < names.length; i++) {
+							TypedVal nv = eval(stepElems.get(i + 1));
+							if (nv.bank != states[i].bank || nv.domId != states[i].domId) {
+								throw new IllegalArgumentException(
+										"TYPE_MISMATCH: fixpoint-multi step type/domain mismatch");
+							}
+							pinF(nv);
+							nexts[i] = nv;
+						}
+						for (int i = 0; i < names.length; i++) {
+							b.emit(ImpulseIsaTables.OP_STABLE_CHECK, ImpulseIsaTables.SUBOP_STABLE_CHECK_FRONTIER_EQ, 0,
+									0, states[i].reg, nexts[i].reg, 0, 0);
+							b.emit(ImpulseIsaTables.OP_MOV, ImpulseIsaTables.SUBOP_MOV_F, 0, states[i].reg,
+									nexts[i].reg, 0, 0, 0);
+							int jstPc = b.pc();
+							b.emit(ImpulseIsaTables.OP_JCC, ImpulseIsaTables.SUBOP_JCC_JST, 0, 0, 0, 0, 0, 0);
+							b.emitLoadConstI64(chgR, 1L);
+							b.patchImm32(jstPc, b.pc() - jstPc);
+						}
+					} finally {
+						pinnedRMask = stepPinR;
+						pinnedFMask = stepPinF;
+						pinnedVMask = stepPinV;
+					}
+					int jccExitPc = b.pc();
+					b.emit(ImpulseIsaTables.OP_JCC, ImpulseIsaTables.SUBOP_JCC_JFALSE_OR_NULL_R, 0, 0, chgR, 0, 0, 0);
+					int decrPc = b.pc();
+					b.emit(ImpulseIsaTables.OP_LOOP_DECR, ImpulseIsaTables.SUBOP_LOOP_DECR_DECR, 0, cntR, 0, 0, 0,
+							loopHead - decrPc);
+					b.patchImm32(jccExitPc, b.pc() - jccExitPc);
+					return eval(e.elems.get(idx + 1));
+				} finally {
+					for (int i = 0; i < names.length; i++) {
+						if (names[i] != null) {
+							if (prevs[i] != null)
+								env.put(names[i], prevs[i]);
+							else
+								env.remove(names[i]);
+						}
+					}
+					pinnedRMask = savedPinR;
+					pinnedFMask = savedPinF;
+					pinnedVMask = savedPinV;
+				}
+			}
+			if ("implog".equals(head) || "impk".equals(head)) {
+				// Cross-DSL inline splicing: (implog "...") or (impk "...")
+				requireArity(e, 2, head);
+				String src = requireString(e.elems.get(1), head + " source");
+				String lowered = "implog".equals(head)
+						? org.impulsegraph.compiler.datalog.ImpLogCompiler.lowerToImpScheme(src, snap)
+						: org.impulsegraph.compiler.impk.ImpKCompiler.lowerToImpScheme(src, snap);
+				Parser p = new Parser(lowered);
+				SExpr parsed = p.parseOne();
+				p.expectEof();
+				if (parsed.kind != Kind.LIST || parsed.elems.isEmpty() || !"query".equals(parsed.elems.get(0).text)) {
+					throw new IllegalArgumentException(
+							"PARSE_ERROR: embedded " + head + " did not lower to (query ...)");
+				}
+				SExpr bodyExpr = parsed.elems.get(parsed.elems.size() - 1);
+				return evalEmbeddedQueryBody(bodyExpr);
+			}
 			throw new IllegalArgumentException("PARSE_ERROR: unsupported ImpScheme v0.11 form '" + head + "'");
+		}
+
+		private TypedVal evalEmbeddedQueryBody(SExpr node) {
+			if (node.kind == Kind.LIST && !node.elems.isEmpty() && node.elems.get(0).kind == Kind.SYMBOL) {
+				String h = node.elems.get(0).text;
+				if ("let".equals(h) && node.elems.size() == 3) {
+					SExpr binds = node.elems.get(1);
+					Map<String, TypedVal> saved = new LinkedHashMap<>();
+					List<String> added = new ArrayList<>();
+					try {
+						for (SExpr bnd : binds.elems) {
+							String vn = bnd.elems.get(0).text;
+							TypedVal vv = eval(bnd.elems.get(1));
+							if (env.containsKey(vn))
+								saved.put(vn, env.get(vn));
+							else
+								added.add(vn);
+							env.put(vn, vv);
+						}
+						return evalEmbeddedQueryBody(node.elems.get(2));
+					} finally {
+						for (String vn : added)
+							env.remove(vn);
+						env.putAll(saved);
+					}
+				}
+				if ("collect".equals(h) && node.elems.size() >= 2) {
+					return eval(node.elems.get(node.elems.size() - 1));
+				}
+			}
+			return eval(node);
 		}
 	}
 
