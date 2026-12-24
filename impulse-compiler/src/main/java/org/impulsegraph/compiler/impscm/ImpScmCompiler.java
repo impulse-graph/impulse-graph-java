@@ -3683,7 +3683,8 @@ public final class ImpScmCompiler {
 													+ ")");
 								}
 								TypedVal valExpr = eval(stmt.elems.get(3));
-								int flags = (this.morsel.predReg >= 0) ? ImpulseIsaTables.FLAG_MASKED_S3 : 0;
+								int flags = ImpulseIsaTables.FLAG_ACCUM
+									| ((this.morsel.predReg >= 0) ? ImpulseIsaTables.FLAG_MASKED_S3 : 0);
 								int predR = (this.morsel.predReg >= 0) ? this.morsel.predReg : 0;
 								if (outVec.bank.isDecimal() || valExpr.bank.isDecimal()) {
 									TypedVal decVal = ensureDecimal(valExpr, "scatter-add");
@@ -3743,7 +3744,8 @@ public final class ImpScmCompiler {
 										"DOMAIN_MISMATCH: yield-frontier output domain (" + outF.domId
 												+ ") does not match cursor '" + idxSym + "' domain (" + idxDom + ")");
 							}
-							int flags = (this.morsel.predReg >= 0) ? ImpulseIsaTables.FLAG_MASKED_S3 : 0;
+							int flags = ImpulseIsaTables.FLAG_ACCUM
+									| ((this.morsel.predReg >= 0) ? ImpulseIsaTables.FLAG_MASKED_S3 : 0);
 							int predR = (this.morsel.predReg >= 0) ? this.morsel.predReg : 0;
 							b.emitU16(ImpulseIsaTables.OP_MORSEL_COMMIT,
 									ImpulseIsaTables.SUBOP_MORSEL_COMMIT_YIELD_FRONTIER, flags, outF.reg, idxReg, 0,
@@ -5058,8 +5060,11 @@ public final class ImpScmCompiler {
 								default -> ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_ADD;
 							};
 							b.emit(ImpulseIsaTables.OP_SCALAR_INT_ALU, asub, 0, dst, lhs.reg, rhs.reg, 0, 0);
-							return TypedVal.scalar(
-									(bothU64 && "/".equals(head)) ? ValBank.SCALAR_U64 : ValBank.SCALAR_I64, dst);
+							if (bothU64 && !"/".equals(head)) {
+								b.emit(ImpulseIsaTables.OP_SCALAR_INT_ALU,
+										ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_SHR_U, 0, dst, dst, 0, 1, 0);
+							}
+							return TypedVal.scalar(bothU64 ? ValBank.SCALAR_U64 : ValBank.SCALAR_I64, dst);
 						}
 						// OP_SCALAR_FP_ALU.DIV already returns NULL on /0; SAFE_DIV is 3-operand
 						// fallback (a/b)??s3.

@@ -294,34 +294,48 @@ public final class ImpulseWorkspace {
 	private final ImpulseVector[] spmvF64Pool = new ImpulseVector[SPMV_F64_POOL_CAP];
 	private int spmvF64PoolCount = 0;
 
+	private static boolean aliasesVec(ImpulseVector a, ImpulseVector b) {
+		if (a == null || b == null)
+			return false;
+		if (a == b)
+			return true;
+		if (a.f64Data != null && a.f64Data == b.f64Data)
+			return true;
+		if (a.validBits != null && a.validBits == b.validBits)
+			return true;
+		if (a.i64Data != null && a.i64Data == b.i64Data)
+			return true;
+		return false;
+	}
+
 	public boolean isVecReferenced(ImpulseVector cand) {
 		if (cand == null)
 			return false;
 		for (int i = 0; i < 16; i++) {
-			if (vVectors[i] == cand)
+			if (aliasesVec(vVectors[i], cand))
 				return true;
 		}
 		for (int d = 0; d < callDepth; d++) {
 			for (int i = 0; i < 16; i++) {
-				if (savedV[d][i] == cand)
+				if (aliasesVec(savedV[d][i], cand))
 					return true;
 			}
 		}
 		int maxSpill = (callDepth + 1) * SPILL_PER_FRAME;
 		for (int i = 0; i < maxSpill; i++) {
-			if (spillKind[i] == SPILL_V && spillV[i] == cand)
+			if (spillKind[i] == SPILL_V && aliasesVec(spillV[i], cand))
 				return true;
 		}
 		int om = outputSlotMask;
 		while (om != 0) {
 			int slot = Integer.numberOfTrailingZeros(om);
 			om &= (om - 1);
-			if (outputSlots[slot] == cand)
+			if (aliasesVec(outputSlots[slot], cand))
 				return true;
 		}
 		if (overflowOutputs != null) {
 			for (ImpulseVector ov : overflowOutputs.values()) {
-				if (ov == cand)
+				if (aliasesVec(ov, cand))
 					return true;
 			}
 		}
