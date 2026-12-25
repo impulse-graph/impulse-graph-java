@@ -3684,7 +3684,7 @@ public final class ImpScmCompiler {
 								}
 								TypedVal valExpr = eval(stmt.elems.get(3));
 								int flags = ImpulseIsaTables.FLAG_ACCUM
-									| ((this.morsel.predReg >= 0) ? ImpulseIsaTables.FLAG_MASKED_S3 : 0);
+										| ((this.morsel.predReg >= 0) ? ImpulseIsaTables.FLAG_MASKED_S3 : 0);
 								int predR = (this.morsel.predReg >= 0) ? this.morsel.predReg : 0;
 								if (outVec.bank.isDecimal() || valExpr.bank.isDecimal()) {
 									TypedVal decVal = ensureDecimal(valExpr, "scatter-add");
@@ -5061,8 +5061,8 @@ public final class ImpScmCompiler {
 							};
 							b.emit(ImpulseIsaTables.OP_SCALAR_INT_ALU, asub, 0, dst, lhs.reg, rhs.reg, 0, 0);
 							if (bothU64 && !"/".equals(head)) {
-								b.emit(ImpulseIsaTables.OP_SCALAR_INT_ALU,
-										ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_SHR_U, 0, dst, dst, 0, 1, 0);
+								b.emit(ImpulseIsaTables.OP_SCALAR_INT_ALU, ImpulseIsaTables.SUBOP_SCALAR_INT_ALU_SHR_U,
+										0, dst, dst, 0, 1, 0);
 							}
 							return TypedVal.scalar(bothU64 ? ValBank.SCALAR_U64 : ValBank.SCALAR_I64, dst);
 						}
