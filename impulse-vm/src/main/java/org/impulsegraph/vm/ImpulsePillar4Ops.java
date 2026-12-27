@@ -3647,13 +3647,17 @@ public final class ImpulsePillar4Ops {
 		return Double.isFinite(d) && d >= 0.0 && d <= 4294967295.0 && Math.floor(d) == d;
 	}
 
-	private static int validateLutTable(ImpulseVector vlut, double[] slab, int slabLen, int numTables, int tid, int[] outMeta) {
-		if (tid < 0 || tid >= numTables) return IMPULSE_VM_ERR_OUT_OF_BOUNDS;
-		if (!vlut.isValidAt(1 + tid) || !isExactNonNegInt(slab[1 + tid])) return IMPULSE_VM_ERR_INVALID_OPERAND;
+	private static int validateLutTable(ImpulseVector vlut, double[] slab, int slabLen, int numTables, int tid,
+			int[] outMeta) {
+		if (tid < 0 || tid >= numTables)
+			return IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+		if (!vlut.isValidAt(1 + tid) || !isExactNonNegInt(slab[1 + tid]))
+			return IMPULSE_VM_ERR_INVALID_OPERAND;
 		int base = (int) (long) slab[1 + tid];
-		if ((long) base + 2L > slabLen) return IMPULSE_VM_ERR_INVALID_OPERAND;
-		if (!vlut.isValidAt(base) || !vlut.isValidAt(base + 1)
-				|| !isExactNonNegInt(slab[base]) || !isExactNonNegInt(slab[base + 1])) {
+		if ((long) base + 2L > slabLen)
+			return IMPULSE_VM_ERR_INVALID_OPERAND;
+		if (!vlut.isValidAt(base) || !vlut.isValidAt(base + 1) || !isExactNonNegInt(slab[base])
+				|| !isExactNonNegInt(slab[base + 1])) {
 			return IMPULSE_VM_ERR_INVALID_OPERAND;
 		}
 		int M = (int) (long) slab[base];
@@ -3662,16 +3666,21 @@ public final class ImpulsePillar4Ops {
 			return IMPULSE_VM_ERR_INVALID_OPERAND;
 		}
 		long need = (long) base + 2L + M + N + (long) M * N;
-		if (need > slabLen) return IMPULSE_VM_ERR_INVALID_OPERAND;
+		if (need > slabLen)
+			return IMPULSE_VM_ERR_INVALID_OPERAND;
 		int xOff = base + 2;
 		int yOff = xOff + M;
 		for (int i = 0; i < M; i++) {
-			if (!vlut.isValidAt(xOff + i) || !Double.isFinite(slab[xOff + i])) return IMPULSE_VM_ERR_INVALID_OPERAND;
-			if (i > 0 && !(slab[xOff + i - 1] < slab[xOff + i])) return IMPULSE_VM_ERR_INVALID_OPERAND;
+			if (!vlut.isValidAt(xOff + i) || !Double.isFinite(slab[xOff + i]))
+				return IMPULSE_VM_ERR_INVALID_OPERAND;
+			if (i > 0 && !(slab[xOff + i - 1] < slab[xOff + i]))
+				return IMPULSE_VM_ERR_INVALID_OPERAND;
 		}
 		for (int j = 0; j < N; j++) {
-			if (!vlut.isValidAt(yOff + j) || !Double.isFinite(slab[yOff + j])) return IMPULSE_VM_ERR_INVALID_OPERAND;
-			if (j > 0 && !(slab[yOff + j - 1] < slab[yOff + j])) return IMPULSE_VM_ERR_INVALID_OPERAND;
+			if (!vlut.isValidAt(yOff + j) || !Double.isFinite(slab[yOff + j]))
+				return IMPULSE_VM_ERR_INVALID_OPERAND;
+			if (j > 0 && !(slab[yOff + j - 1] < slab[yOff + j]))
+				return IMPULSE_VM_ERR_INVALID_OPERAND;
 		}
 		outMeta[0] = base;
 		outMeta[1] = M;
@@ -3707,13 +3716,16 @@ public final class ImpulsePillar4Ops {
 		}
 		int lo = 0;
 		if (len <= 16) {
-			while (lo + 1 < len - 1 && slab[off + lo + 1] <= q) lo++;
+			while (lo + 1 < len - 1 && slab[off + lo + 1] <= q)
+				lo++;
 		} else {
 			int hi = len - 1;
 			while (lo + 1 < hi) {
 				int mid = lo + ((hi - lo) >>> 1);
-				if (slab[off + mid] <= q) lo = mid;
-				else hi = mid;
+				if (slab[off + mid] <= q)
+					lo = mid;
+				else
+					hi = mid;
 			}
 		}
 		outIdx[0] = lo;
@@ -3742,11 +3754,13 @@ public final class ImpulsePillar4Ops {
 		int sTbl = (extHi >>> 4) & 0xF;
 
 		ImpulseFrontier mask = ImpulsePillar4MathOps.getMaskFrontier(ws, flags, s3);
-		if (ws.status != IMPULSE_VM_OK) return;
+		if (ws.status != IMPULSE_VM_OK)
+			return;
 
 		ImpulseVector vx = ws.vVectors[s1];
 		ImpulseVector vlut = ws.vVectors[sLut];
-		if (vx == null || vlut == null || !ImpulsePillar4MathOps.isNumericVec(vx) || vlut.elemTag != ImpulseVector.TAG_F64) {
+		if (vx == null || vlut == null || !ImpulsePillar4MathOps.isNumericVec(vx)
+				|| vlut.elemTag != ImpulseVector.TAG_F64) {
 			ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
 			return;
 		}
@@ -3830,26 +3844,34 @@ public final class ImpulsePillar4Ops {
 		int validCnt = 0;
 
 		for (int idx = 0; idx < n; idx++) {
-			if (mask != null && !mask.contains(idx)) continue;
-			if (!vx.isValidAt(idx)) continue;
+			if (mask != null && !mask.contains(idx))
+				continue;
+			if (!vx.isValidAt(idx))
+				continue;
 			double x = ImpulsePillar4MathOps.vecToF64(vx, idx);
-			if (Double.isNaN(x)) continue;
+			if (Double.isNaN(x))
+				continue;
 
 			double y;
 			if (scalar) {
-				if (!scalarYValid || Double.isNaN(scalarYVal)) continue;
+				if (!scalarYValid || Double.isNaN(scalarYVal))
+					continue;
 				y = scalarYVal;
 			} else {
-				if (!vy.isValidAt(idx)) continue;
+				if (!vy.isValidAt(idx))
+					continue;
 				y = ImpulsePillar4MathOps.vecToF64(vy, idx);
-				if (Double.isNaN(y)) continue;
+				if (Double.isNaN(y))
+					continue;
 			}
 
 			if (indexed) {
-				if (!vtbl.isValidAt(idx)) continue;
+				if (!vtbl.isValidAt(idx))
+					continue;
 				long rawTid = vtbl.i64Data[idx];
 				if (vtbl.elemTag == ImpulseVector.TAG_I64) {
-					if (rawTid < 0L) continue;
+					if (rawTid < 0L)
+						continue;
 					if (rawTid >= numTables) {
 						ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
 						return;
@@ -3887,7 +3909,8 @@ public final class ImpulsePillar4Ops {
 			double r0 = z00 + tx * (z10 - z00);
 			double r1 = z01 + tx * (z11 - z01);
 			double resVal = r0 + ty * (r1 - r0);
-			if (Double.isNaN(resVal)) continue;
+			if (Double.isNaN(resVal))
+				continue;
 
 			out[idx] = resVal;
 			vbits[idx >>> 6] |= (1L << (idx & 63));
