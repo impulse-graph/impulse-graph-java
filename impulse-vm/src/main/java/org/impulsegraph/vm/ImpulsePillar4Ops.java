@@ -3640,4 +3640,285 @@ public final class ImpulsePillar4Ops {
 			default -> ws.status = IMPULSE_VM_ERR_INVALID_OPCODE;
 		}
 	}
+
+	// --- 0x59 OP_VEC_LUT2D ---
+
+	private static boolean isExactNonNegInt(double d) {
+		return Double.isFinite(d) && d >= 0.0 && d <= 4294967295.0 && Math.floor(d) == d;
+	}
+
+	private static int validateLutTable(ImpulseVector vlut, double[] slab, int slabLen, int numTables, int tid,
+			int[] outMeta) {
+		if (tid < 0 || tid >= numTables)
+			return IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+		if (!vlut.isValidAt(1 + tid) || !isExactNonNegInt(slab[1 + tid]))
+			return IMPULSE_VM_ERR_INVALID_OPERAND;
+		int base = (int) (long) slab[1 + tid];
+		if ((long) base + 2L > slabLen)
+			return IMPULSE_VM_ERR_INVALID_OPERAND;
+		if (!vlut.isValidAt(base) || !vlut.isValidAt(base + 1) || !isExactNonNegInt(slab[base])
+				|| !isExactNonNegInt(slab[base + 1])) {
+			return IMPULSE_VM_ERR_INVALID_OPERAND;
+		}
+		int M = (int) (long) slab[base];
+		int N = (int) (long) slab[base + 1];
+		if (M < 1 || M > 256 || N < 1 || N > 256 || (long) M * N > 65536L) {
+			return IMPULSE_VM_ERR_INVALID_OPERAND;
+		}
+		long need = (long) base + 2L + M + N + (long) M * N;
+		if (need > slabLen)
+			return IMPULSE_VM_ERR_INVALID_OPERAND;
+		int xOff = base + 2;
+		int yOff = xOff + M;
+		for (int i = 0; i < M; i++) {
+			if (!vlut.isValidAt(xOff + i) || !Double.isFinite(slab[xOff + i]))
+				return IMPULSE_VM_ERR_INVALID_OPERAND;
+			if (i > 0 && !(slab[xOff + i - 1] < slab[xOff + i]))
+				return IMPULSE_VM_ERR_INVALID_OPERAND;
+		}
+		for (int j = 0; j < N; j++) {
+			if (!vlut.isValidAt(yOff + j) || !Double.isFinite(slab[yOff + j]))
+				return IMPULSE_VM_ERR_INVALID_OPERAND;
+			if (j > 0 && !(slab[yOff + j - 1] < slab[yOff + j]))
+				return IMPULSE_VM_ERR_INVALID_OPERAND;
+		}
+		outMeta[0] = base;
+		outMeta[1] = M;
+		outMeta[2] = N;
+		return IMPULSE_VM_OK;
+	}
+
+	private static double findLutBracket(double[] slab, int off, int len, double q, boolean extrap, int[] outIdx) {
+		if (len == 1) {
+			outIdx[0] = 0;
+			outIdx[1] = 0;
+			return 0.0;
+		}
+		if (q <= slab[off]) {
+			if (!extrap) {
+				outIdx[0] = 0;
+				outIdx[1] = 0;
+				return 0.0;
+			}
+			outIdx[0] = 0;
+			outIdx[1] = 1;
+			return (q - slab[off]) / (slab[off + 1] - slab[off]);
+		}
+		if (q >= slab[off + len - 1]) {
+			if (!extrap) {
+				outIdx[0] = len - 1;
+				outIdx[1] = len - 1;
+				return 0.0;
+			}
+			outIdx[0] = len - 2;
+			outIdx[1] = len - 1;
+			return (q - slab[off + len - 2]) / (slab[off + len - 1] - slab[off + len - 2]);
+		}
+		int lo = 0;
+		if (len <= 16) {
+			while (lo + 1 < len - 1 && slab[off + lo + 1] <= q)
+				lo++;
+		} else {
+			int hi = len - 1;
+			while (lo + 1 < hi) {
+				int mid = lo + ((hi - lo) >>> 1);
+				if (slab[off + mid] <= q)
+					lo = mid;
+				else
+					hi = mid;
+			}
+		}
+		outIdx[0] = lo;
+		outIdx[1] = lo + 1;
+		return (q - slab[off + lo]) / (slab[off + lo + 1] - slab[off + lo]);
+	}
+
+	public static void execVecLut2d(ImpulseWorkspace ws, long[] program, long w) {
+		int subop = (int) ((w >>> 8) & 0xFL);
+		int flags = (int) ((w >>> 12) & 0xFL);
+		int s1 = (int) ((w >>> 16) & 0xFL);
+		int dst = (int) ((w >>> 20) & 0xFL);
+		int s3 = (int) ((w >>> 24) & 0xFL);
+		int s2 = (int) ((w >>> 28) & 0xFL);
+		int immLo = (int) ((w >>> 32) & 0xFFFFL);
+		boolean scalar = (flags & FLAG_SCALAR_RHS) != 0;
+		boolean extrap = (subop == 1 || subop == 3);
+		boolean indexed = (subop == 2 || subop == 3);
+
+		if ((flags & FLAG_EXTENDED) == 0 || ws.pc + 1 >= program.length) {
+			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+			return;
+		}
+		int extHi = (int) (program[ws.pc + 1] >>> 32);
+		int sLut = extHi & 0xF;
+		int sTbl = (extHi >>> 4) & 0xF;
+
+		ImpulseFrontier mask = ImpulsePillar4MathOps.getMaskFrontier(ws, flags, s3);
+		if (ws.status != IMPULSE_VM_OK)
+			return;
+
+		ImpulseVector vx = ws.vVectors[s1];
+		ImpulseVector vlut = ws.vVectors[sLut];
+		if (vx == null || vlut == null || !ImpulsePillar4MathOps.isNumericVec(vx)
+				|| vlut.elemTag != ImpulseVector.TAG_F64) {
+			ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+			return;
+		}
+
+		int n = vx.length;
+		ImpulseVector vy = null;
+		boolean scalarYValid = false;
+		double scalarYVal = 0.0;
+		if (scalar) {
+			if (ws.isRValid(s2)) {
+				int ty = ws.readRType(s2);
+				long raw = ws.rRegs[s2];
+				if (ty == SCALAR_F64) {
+					scalarYVal = Double.longBitsToDouble(raw);
+					scalarYValid = true;
+				} else if (ty == SCALAR_I64) {
+					scalarYVal = (double) raw;
+					scalarYValid = true;
+				} else if (ty == SCALAR_U64) {
+					scalarYVal = (raw >= 0L) ? (double) raw : ((double) (raw >>> 1) * 2.0 + (raw & 1L));
+					scalarYValid = true;
+				} else if (ty == SCALAR_F32_RAW) {
+					scalarYVal = Float.intBitsToFloat((int) raw);
+					scalarYValid = true;
+				} else {
+					ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+					return;
+				}
+			}
+		} else {
+			vy = ws.vVectors[s2];
+			if (vy == null || !ImpulsePillar4MathOps.isNumericVec(vy)) {
+				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+				return;
+			}
+			if (vy.length != n) {
+				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+				return;
+			}
+		}
+
+		ImpulseVector vtbl = null;
+		if (indexed) {
+			vtbl = ws.vVectors[sTbl];
+			if (vtbl == null || (vtbl.elemTag != ImpulseVector.TAG_I64 && vtbl.elemTag != ImpulseVector.TAG_U64)) {
+				ws.status = IMPULSE_VM_ERR_TYPE_MISMATCH;
+				return;
+			}
+			if (vtbl.length != n) {
+				ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+				return;
+			}
+		}
+
+		int slabLen = vlut.length;
+		double[] slab = vlut.f64Data;
+		if (slabLen < 2 || slab == null || !vlut.isValidAt(0) || !isExactNonNegInt(slab[0])) {
+			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+			return;
+		}
+		int numTables = (int) (long) slab[0];
+		if (numTables == 0 || (long) numTables + 1L > slabLen) {
+			ws.status = IMPULSE_VM_ERR_INVALID_OPERAND;
+			return;
+		}
+
+		int[] meta = ws.arena.allocInt(3);
+		if (!indexed) {
+			int vst = validateLutTable(vlut, slab, slabLen, numTables, immLo, meta);
+			if (vst != IMPULSE_VM_OK) {
+				ws.status = vst;
+				return;
+			}
+		}
+
+		int vwords = Math.max(1, (n + 63) >>> 6);
+		double[] out = ws.arena.allocDoubleZeroed(n);
+		long[] vbits = ws.arena.allocLongZeroed(vwords);
+		int[] bx = ws.arena.allocInt(2);
+		int[] by = ws.arena.allocInt(2);
+		int validCnt = 0;
+
+		for (int idx = 0; idx < n; idx++) {
+			if (mask != null && !mask.contains(idx))
+				continue;
+			if (!vx.isValidAt(idx))
+				continue;
+			double x = ImpulsePillar4MathOps.vecToF64(vx, idx);
+			if (Double.isNaN(x))
+				continue;
+
+			double y;
+			if (scalar) {
+				if (!scalarYValid || Double.isNaN(scalarYVal))
+					continue;
+				y = scalarYVal;
+			} else {
+				if (!vy.isValidAt(idx))
+					continue;
+				y = ImpulsePillar4MathOps.vecToF64(vy, idx);
+				if (Double.isNaN(y))
+					continue;
+			}
+
+			if (indexed) {
+				if (!vtbl.isValidAt(idx))
+					continue;
+				long rawTid = vtbl.i64Data[idx];
+				if (vtbl.elemTag == ImpulseVector.TAG_I64) {
+					if (rawTid < 0L)
+						continue;
+					if (rawTid >= numTables) {
+						ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+						return;
+					}
+				} else {
+					if (Long.compareUnsigned(rawTid, numTables) >= 0) {
+						ws.status = IMPULSE_VM_ERR_OUT_OF_BOUNDS;
+						return;
+					}
+				}
+				int vst = validateLutTable(vlut, slab, slabLen, numTables, (int) rawTid, meta);
+				if (vst != IMPULSE_VM_OK) {
+					ws.status = vst;
+					return;
+				}
+			}
+
+			int base = meta[0];
+			int M = meta[1];
+			int N = meta[2];
+			int xOff = base + 2;
+			int yOff = xOff + M;
+			int zOff = yOff + N;
+
+			double tx = findLutBracket(slab, xOff, M, x, extrap, bx);
+			double ty = findLutBracket(slab, yOff, N, y, extrap, by);
+			int p00 = zOff + bx[0] * N + by[0];
+			int p01 = zOff + bx[0] * N + by[1];
+			int p10 = zOff + bx[1] * N + by[0];
+			int p11 = zOff + bx[1] * N + by[1];
+			if (!vlut.isValidAt(p00) || !vlut.isValidAt(p01) || !vlut.isValidAt(p10) || !vlut.isValidAt(p11)) {
+				continue;
+			}
+			double z00 = slab[p00], z01 = slab[p01], z10 = slab[p10], z11 = slab[p11];
+			double r0 = z00 + tx * (z10 - z00);
+			double r1 = z01 + tx * (z11 - z01);
+			double resVal = r0 + ty * (r1 - r0);
+			if (Double.isNaN(resVal))
+				continue;
+
+			out[idx] = resVal;
+			vbits[idx >>> 6] |= (1L << (idx & 63));
+			validCnt++;
+		}
+
+		ws.vVectors[dst] = ws.arena.allocF64(out, n, vbits);
+		ws.zf = (validCnt == 0);
+		ws.pc += 2;
+	}
 }

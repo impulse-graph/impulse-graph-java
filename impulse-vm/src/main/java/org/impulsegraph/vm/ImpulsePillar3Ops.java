@@ -3704,6 +3704,9 @@ public final class ImpulsePillar3Ops {
 					OP_VEC_POINT -> {
 				ImpulsePillar4Ops.step(ws, bind, w);
 			}
+			case OP_VEC_LUT2D -> {
+				ImpulsePillar4Ops.execVecLut2d(ws, sess.program, w);
+			}
 			case OP_VECTOR_RERANK -> {
 				ImpulsePillar5Ops.step(ws, bind, w);
 			}

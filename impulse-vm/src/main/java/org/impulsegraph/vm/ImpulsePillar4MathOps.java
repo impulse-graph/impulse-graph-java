@@ -81,12 +81,12 @@ public final class ImpulsePillar4MathOps {
 		return mask == null || mask.contains(i);
 	}
 
-	private static boolean isNumericVec(ImpulseVector v) {
+	static boolean isNumericVec(ImpulseVector v) {
 		return v != null && (v.elemTag == ImpulseVector.TAG_F64 || v.elemTag == ImpulseVector.TAG_I64
 				|| v.elemTag == ImpulseVector.TAG_U64);
 	}
 
-	private static double vecToF64(ImpulseVector v, int i) {
+	static double vecToF64(ImpulseVector v, int i) {
 		if (v.elemTag == ImpulseVector.TAG_F64)
 			return v.readF64(i);
 		if (v.elemTag == ImpulseVector.TAG_U64)

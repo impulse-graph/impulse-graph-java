@@ -694,7 +694,7 @@ public final class ImpulseMemoryPlanner {
 					}
 					case OP_VEC_CMP, OP_VEC_3VL_OP, OP_VEC_STR_PRED, OP_VEC_MATH_ARITH, OP_VEC_MATH_EXP_LOG,
 							OP_VEC_MATH_TRIG_HYP, OP_VEC_MATH_ACT, OP_VEC_INT_BITWISE, OP_VEC_TERNARY, OP_VEC_BLEND,
-							OP_COALESCE, OP_VEC_DECIMAL_ALU -> {
+							OP_COALESCE, OP_VEC_DECIMAL_ALU, OP_VEC_LUT2D -> {
 						if (inMorsel && dst >= 8) {
 							changed |= markCard(vUsed, vDomKnown, vDomCard, dst, MORSEL_MAX, true, maxDom);
 						} else {
@@ -1152,7 +1152,7 @@ public final class ImpulseMemoryPlanner {
 					}
 					case OP_VEC_CMP, OP_VEC_3VL_OP, OP_VEC_STR_PRED, OP_VEC_MATH_ARITH, OP_VEC_MATH_EXP_LOG,
 							OP_VEC_MATH_TRIG_HYP, OP_VEC_MATH_ACT, OP_VEC_INT_BITWISE, OP_VEC_TERNARY, OP_VEC_BLEND,
-							OP_COALESCE, OP_VEC_DECIMAL_ALU, OP_VEC_INIT, OP_TOP_K, OP_MAP_DENSE_TO_KEYS,
+							OP_COALESCE, OP_VEC_DECIMAL_ALU, OP_VEC_LUT2D, OP_VEC_INIT, OP_TOP_K, OP_MAP_DENSE_TO_KEYS,
 							OP_LANE_REDUCE_ATTR, OP_VECTOR_ANN_SEARCH, OP_VECTOR_RERANK, OP_LANE_STATE_REDUCE -> {
 						long c = (inMorsel && dst >= 8) ? MORSEL_MAX : (vDomKnown[dst] ? vDomCard[dst] : maxDom);
 						instPersist = vSlotBoundFor(c, 0, 0);
