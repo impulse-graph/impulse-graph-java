@@ -21,6 +21,7 @@ public final class ImpulseMethodHandleCompiler {
 	private static final MethodHandle MH_LEAF_P2;
 	private static final MethodHandle MH_LEAF_P3;
 	private static final MethodHandle MH_LEAF_P4_MATH;
+	private static final MethodHandle MH_LEAF_P4_LUT2D;
 	private static final MethodHandle MH_LEAF_P4;
 	private static final MethodHandle MH_LEAF_P5;
 	private static final MethodHandle MH_LEAF_INVALID;
@@ -38,6 +39,8 @@ public final class ImpulseMethodHandleCompiler {
 							long.class, ImpulseWorkspace.class, long.class));
 			MH_LEAF_P4_MATH = LOOKUP.findStatic(ImpulseMethodHandleCompiler.class, "leafP4Math",
 					MethodType.methodType(void.class, long.class, ImpulseWorkspace.class, long.class));
+			MH_LEAF_P4_LUT2D = LOOKUP.findStatic(ImpulseMethodHandleCompiler.class, "leafP4Lut2d",
+					MethodType.methodType(void.class, long[].class, long.class, ImpulseWorkspace.class, long.class));
 			MH_LEAF_P4 = LOOKUP.findStatic(ImpulseMethodHandleCompiler.class, "leafP4",
 					MethodType.methodType(void.class, ImpulseInterpreter.SnapshotBinding.class, long.class,
 							ImpulseWorkspace.class, long.class));
@@ -209,10 +212,12 @@ public final class ImpulseMethodHandleCompiler {
 			case 1 -> MethodHandles.insertArguments(MH_LEAF_P1, 0, bind, program, w);
 			case 2 -> MethodHandles.insertArguments(MH_LEAF_P2, 0, bind, w);
 			case 3 -> MethodHandles.insertArguments(MH_LEAF_P3, 0, bind, program, w);
-			case 4 -> ((op >= ImpulseIsaTables.OP_VEC_MATH_ARITH && op <= ImpulseIsaTables.OP_VEC_TERNARY)
-					|| op == ImpulseIsaTables.OP_VEC_DECIMAL_ALU)
-							? MethodHandles.insertArguments(MH_LEAF_P4_MATH, 0, w)
-							: MethodHandles.insertArguments(MH_LEAF_P4, 0, bind, w);
+			case 4 -> (op == ImpulseIsaTables.OP_VEC_LUT2D)
+					? MethodHandles.insertArguments(MH_LEAF_P4_LUT2D, 0, program, w)
+					: (((op >= ImpulseIsaTables.OP_VEC_MATH_ARITH && op <= ImpulseIsaTables.OP_VEC_TERNARY)
+							|| op == ImpulseIsaTables.OP_VEC_DECIMAL_ALU)
+									? MethodHandles.insertArguments(MH_LEAF_P4_MATH, 0, w)
+									: MethodHandles.insertArguments(MH_LEAF_P4, 0, bind, w));
 			case 5 -> MethodHandles.insertArguments(MH_LEAF_P5, 0, bind, w);
 			default -> MH_LEAF_INVALID;
 		};
@@ -257,6 +262,12 @@ public final class ImpulseMethodHandleCompiler {
 		if (!preStep(ws, maxSteps))
 			return;
 		ImpulsePillar4MathOps.step(ws, w);
+	}
+
+	private static void leafP4Lut2d(long[] program, long w, ImpulseWorkspace ws, long maxSteps) {
+		if (!preStep(ws, maxSteps))
+			return;
+		ImpulsePillar4Ops.execVecLut2d(ws, program, w);
 	}
 
 	private static void leafP4(ImpulseInterpreter.SnapshotBinding bind, long w, ImpulseWorkspace ws, long maxSteps) {
