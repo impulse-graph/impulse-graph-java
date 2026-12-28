@@ -141,7 +141,12 @@ class ImpulseJitAndAllocationTest {
 						continue;
 					}
 					if (ev.getThread() != null && ev.getThread().getJavaThreadId() == self.threadId()) {
-						allocatedBytes += ev.getLong("allocationSize");
+						var st = ev.getStackTrace();
+						boolean isJfrInternal = st != null && st.getFrames().stream()
+								.anyMatch(f -> f.getMethod().getType().getName().startsWith("jdk.jfr."));
+						if (!isJfrInternal) {
+							allocatedBytes += ev.getLong("allocationSize");
+						}
 					}
 				}
 			}

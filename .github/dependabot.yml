@@ -9,6 +9,13 @@ updates:
       time: "05:00"
       timezone: "UTC"
     open-pull-requests-limit: 5
+    ignore:
+      # 1.9.4 requires Maven 3.9.16; GitHub ubuntu-latest currently ships 3.9.15
+      - dependency-name: "com.theoryinpractise:clojure-maven-plugin"
+        versions: [">= 1.9.4"]
+      # Hold below 2.4.30 while GitHub CodeQL Kotlin extractor supports < 2.4.30
+      - dependency-name: "org.jetbrains.kotlin:*"
+        versions: [">= 2.4.30"]
     groups:
       maven-minor-and-patch:
         patterns:
